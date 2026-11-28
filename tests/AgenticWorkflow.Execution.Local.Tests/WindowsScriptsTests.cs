@@ -1,6 +1,7 @@
 namespace AgenticWorkflow.Execution.Local.Tests;
 
 /// <summary>The pure rules of <see cref="WindowsScripts"/>: what counts as a script, where a bare name is searched, what cmd.exe is shown.</summary>
+[Collection(CurrentDirectoryCollection.Name)]
 public sealed class WindowsScriptsTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("aw-scripts-").FullName;

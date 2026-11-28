@@ -8,6 +8,7 @@ namespace AgenticWorkflow.Execution.Local.Tests;
 /// Real processes through the real Windows process stack (no mocked resolution): Windows toolchains such as Flutter are .bat/.cmd files
 /// that CreateProcess does not find by bare name, and that must never let an argument become a second cmd.exe command.
 /// </summary>
+[Collection(CurrentDirectoryCollection.Name)]
 public sealed class WindowsScriptExecutionTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("aw-exec-").FullName;
