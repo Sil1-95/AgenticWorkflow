@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Revisions;
 
 namespace AgenticWorkflow.Execution.Local;
@@ -26,8 +27,14 @@ namespace AgenticWorkflow.Execution.Local;
 /// A file the product itself changed for a person (<see cref="IAuthorizedFileChanges"/>) is reported as it was before that change;
 /// <see cref="ImplementationState.OnDiskFingerprint"/> is always the fingerprint of exactly what is there.
 /// </para>
+/// <para>
+/// A partitioned capture under a <see cref="SpecificationLayout"/> lists that layout's artifacts in a <see cref="SpecificationManifest"/> read from the file system
+/// (<see cref="SpecificationTreeReader"/>) and leaves those listed, and nothing else, out of the implementation. A deleted path is not listed, so it stays
+/// implementation whatever its name. The implementation fingerprint is computed the same way either way, so without a layout, or where no artifact changed, both
+/// captures agree.
+/// </para>
 /// </summary>
-public sealed class GitImplementationStateProvider : IImplementationStateProvider
+public sealed class GitImplementationStateProvider : IImplementationStateProvider, IWorkspaceStateProvider
 {
     public const string UnbornHead = "(unborn)";
     public const int MaxChangedPaths = 5000;
@@ -54,6 +61,9 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
     public static string ContentDigest(ReadOnlySpan<byte> content) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(content));
 
     public async Task<ImplementationState> CaptureAsync(string workspacePath, CancellationToken cancellationToken = default)
+        => (await CapturePartitionedAsync(workspacePath, null, cancellationToken).ConfigureAwait(false)).Implementation;
+
+    public async Task<WorkspaceState> CapturePartitionedAsync(string workspacePath, SpecificationLayout? layout, CancellationToken cancellationToken = default)
     {
         var root = Path.GetFullPath(workspacePath);
         if (!Directory.Exists(root))
@@ -94,18 +104,36 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
         foreach (var path in changed)
             digests[path] = await DigestAsync(root, path, cancellationToken).ConfigureAwait(false);
 
+        var specification = layout is null ? null : await SpecificationTreeReader.ReadAsync(root, layout, cancellationToken).ConfigureAwait(false);
+
+        if (specification is not null)
+            LeaveOutSpecification(digests, specification);
+
         var onDisk = Fingerprint(head, digests);
 
         if (_authorizedChanges is not null)
             await LeaveOutAuthorizedChangeAsync(root, head, digests, [_authorizedChanges.Find(root), recordedBefore], cancellationToken).ConfigureAwait(false);
 
-        return new ImplementationState(
+        var implementation = new ImplementationState(
             new ImplementationFingerprint(Fingerprint(head, digests)),
             head,
             digests)
         {
             OnDiskFingerprint = new ImplementationFingerprint(onDisk),
         };
+
+        return new WorkspaceState(implementation, specification);
+    }
+
+    /// <summary>
+    /// Takes out of the changed paths only the artifacts the manifest lists. Everything else stays implementation, including a deleted path with an artifact's name:
+    /// the name cannot tell whether an artifact was there or something else (a submodule, say). A deleted tracked artifact therefore shows on both sides: it is
+    /// missing from the manifest and is still an implementation change.
+    /// </summary>
+    private static void LeaveOutSpecification(SortedDictionary<string, string> digests, SpecificationManifest specification)
+    {
+        foreach (var path in digests.Keys.Where(k => specification.Find(k) is not null).ToList())
+            digests.Remove(path);
     }
 
     /// <summary>Puts a file back to what it was before the product changed it, in the capture only, while it holds exactly what the product wrote.</summary>

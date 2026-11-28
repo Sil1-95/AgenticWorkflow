@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
@@ -237,10 +238,31 @@ public sealed record ImplementationState(
     public ImplementationFingerprint OnDiskFingerprint { get; init; } = Fingerprint;
 }
 
-/// <summary>Captures the exact implementation state of a workspace without modifying it.</summary>
+/// <summary>Captures the exact implementation state of a workspace without modifying it. Everything observed counts as implementation, specification artifacts included.</summary>
 public interface IImplementationStateProvider
 {
     Task<ImplementationState> CaptureAsync(string workspacePath, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// A workspace observed as two partitions with identities of their own. <see cref="Implementation"/> covers everything observed except the artifacts in
+/// <see cref="Specification"/>, which lists every specification artifact that is there, whether or not it changed or the project ignores it.
+/// <see cref="Specification"/> is null when no layout applies, and <see cref="Implementation"/> then covers everything.
+/// A deletion is not partitioned: a deleted path stays in <see cref="Implementation"/> even when it has an artifact's name, because this capture alone cannot tell
+/// what was there. Only a comparison with an earlier <see cref="Specification"/> can.
+/// </summary>
+public sealed record WorkspaceState(ImplementationState Implementation, SpecificationManifest? Specification);
+
+/// <summary>
+/// Captures the partitions of a workspace without modifying it. This is observation only: it permits nothing, and a caller that judges what an agent changed must
+/// judge both partitions: <see cref="ImplementationState.Fingerprint"/> and <see cref="SpecificationManifest.WorkspaceFingerprint"/>.
+/// </summary>
+public interface IWorkspaceStateProvider
+{
+    /// <param name="workspacePath">The workspace.</param>
+    /// <param name="layout">Which files are specification artifacts, or null when the workspace has none that are treated apart.</param>
+    /// <param name="cancellationToken">Cancels the capture.</param>
+    Task<WorkspaceState> CapturePartitionedAsync(string workspacePath, SpecificationLayout? layout, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

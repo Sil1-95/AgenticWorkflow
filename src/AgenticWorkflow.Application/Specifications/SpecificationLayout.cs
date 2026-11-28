@@ -1,0 +1,149 @@
+using AgenticWorkflow.Application.Execution;
+
+namespace AgenticWorkflow.Application.Specifications;
+
+/// <summary>
+/// Which workspace files are a task's durable specification artifacts, following the OpenSpec project convention. Under <see cref="Root"/> they are exactly:
+/// <list type="bullet">
+/// <item><c>specs/&lt;capability&gt;/spec.md</c> and <c>specs/&lt;capability&gt;/design.md</c>: current truth;</item>
+/// <item><c>changes/&lt;active change&gt;/proposal.md</c>, <c>design.md</c> and <c>tasks.md</c>, and <c>changes/&lt;active change&gt;/specs/&lt;capability&gt;/spec.md</c>:
+/// what the active change proposes;</item>
+/// <item><c>changes/&lt;active change&gt;/.openspec.yaml</c>: the active change's metadata, which is not read here.</item>
+/// </list>
+/// A capability is one directory or several nested ones. Everything else is implementation, including every other file under the root, every other change and the
+/// archive. Classification is by name only and errs towards implementation: a path that is not plainly one of these files is not an artifact. Whether the file a
+/// name leads to is really there, inside the workspace, is for whoever observes the file system to establish.
+/// </summary>
+public sealed class SpecificationLayout
+{
+    public const string DefaultRoot = "openspec";
+
+    private const string SpecsDirectory = "specs";
+    private const string ChangesDirectory = "changes";
+    private const string ArchiveDirectory = "archive";
+    private const string WhatFile = "spec.md";
+    private const string HowFile = "design.md";
+    private const string ProposalFile = "proposal.md";
+    private const string TasksFile = "tasks.md";
+    private const string MetadataFile = ".openspec.yaml";
+    private const string GitDirectory = ".git";
+
+    /// <summary>Characters no segment may hold: separators, drive and stream markers, wildcards and what Windows refuses in a name.</summary>
+    private const string ForbiddenCharacters = "/\\:*?\"<>|";
+
+    private readonly string[] _rootSegments;
+
+    /// <param name="root">The workspace-relative directory the specifications are in. It may never be the workspace itself, leave it, or lie in a reserved directory.</param>
+    /// <param name="activeChange">The one change whose artifacts take part, or null when only current truth does.</param>
+    public SpecificationLayout(string root = DefaultRoot, string? activeChange = null)
+    {
+        _rootSegments = RootSegments(root);
+
+        if (activeChange is not null && (!IsPlainSegment(activeChange) || SameName(activeChange, ArchiveDirectory)))
+            throw new ArgumentException($"'{activeChange}' is not a change name: it must be the name of one directory under '{ChangesDirectory}', other than '{ArchiveDirectory}'.", nameof(activeChange));
+
+        Root = string.Join('/', _rootSegments);
+        ActiveChange = activeChange;
+    }
+
+    /// <summary>How names of files are compared: as the file system does, without regard to case on Windows.</summary>
+    public static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    /// <summary>Relative to the workspace, '/'-separated, without a trailing separator.</summary>
+    public string Root { get; }
+
+    public string? ActiveChange { get; }
+
+    /// <summary>The workspace-relative directories under which every artifact of this layout lies.</summary>
+    public IReadOnlyList<string> ArtifactDirectories => ActiveChange is null
+        ? [$"{Root}/{SpecsDirectory}"]
+        : [$"{Root}/{SpecsDirectory}", $"{Root}/{ChangesDirectory}/{ActiveChange}"];
+
+    /// <summary>What <paramref name="relativePath"/> (workspace-relative, '/'-separated) is as a specification artifact, or null when it is not one.</summary>
+    public SpecificationArtifactRole? Classify(string relativePath)
+    {
+        ArgumentNullException.ThrowIfNull(relativePath);
+
+        var segments = relativePath.Split('/');
+
+        if (segments.Length <= _rootSegments.Length || !segments.All(IsPlainSegment) || !_rootSegments.Zip(segments).All(pair => SameName(pair.First, pair.Second)))
+            return null;
+
+        ReadOnlySpan<string> inside = segments.AsSpan(_rootSegments.Length);
+
+        if (SameName(inside[0], SpecsDirectory))
+            return ClassifyCurrent(inside[1..]);
+
+        if (ActiveChange is not null && inside.Length > 2 && SameName(inside[0], ChangesDirectory) && SameName(inside[1], ActiveChange))
+            return ClassifyChange(inside[2..]);
+
+        return null;
+    }
+
+    /// <param name="inside">The path under <c>specs</c>: a capability and then a file.</param>
+    private static SpecificationArtifactRole? ClassifyCurrent(ReadOnlySpan<string> inside)
+    {
+        if (inside.Length < 2)
+            return null;
+
+        if (SameName(inside[^1], WhatFile))
+            return SpecificationArtifactRole.CurrentWhat;
+
+        return SameName(inside[^1], HowFile) ? SpecificationArtifactRole.CurrentHow : null;
+    }
+
+    /// <param name="inside">The path under the active change's directory.</param>
+    private static SpecificationArtifactRole? ClassifyChange(ReadOnlySpan<string> inside)
+    {
+        if (inside.Length >= 3)
+            return SameName(inside[0], SpecsDirectory) && SameName(inside[^1], WhatFile) ? SpecificationArtifactRole.ChangeWhat : null;
+
+        if (inside.Length != 1)
+            return null;
+
+        if (SameName(inside[0], ProposalFile))
+            return SpecificationArtifactRole.ChangeProposal;
+
+        if (SameName(inside[0], HowFile))
+            return SpecificationArtifactRole.ChangeHow;
+
+        if (SameName(inside[0], TasksFile))
+            return SpecificationArtifactRole.ChangeTasks;
+
+        return SameName(inside[0], MetadataFile) ? SpecificationArtifactRole.ChangeMetadata : null;
+    }
+
+    private static string[] RootSegments(string root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+
+        var normalized = root.Replace('\\', '/');
+
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+            normalized = normalized[2..];
+
+        // A leading separator or a drive leaves an empty or a forbidden segment, so an absolute path is refused with everything else that is not plain.
+        var segments = (normalized.EndsWith('/') ? normalized[..^1] : normalized).Split('/');
+
+        if (!segments.All(IsPlainSegment))
+            throw new ArgumentException($"The specification root '{root}' must be a relative path to a directory inside the workspace.", nameof(root));
+
+        // The reserved folder is protected whatever the case it is written in, so it is refused the same way.
+        if (string.Equals(segments[0], ProjectControlFiles.ReservedDirectory, StringComparison.OrdinalIgnoreCase)
+            || segments.Contains(GitDirectory, StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException($"The specification root '{root}' must not be in '{ProjectControlFiles.ReservedDirectory}' or in '{GitDirectory}'.", nameof(root));
+
+        return segments;
+    }
+
+    /// <summary>
+    /// One name that means itself: not empty, not a traversal, without forbidden or control characters, and not ending in a dot or a space, which Windows drops,
+    /// so that such a name would lead to another file than it says.
+    /// </summary>
+    private static bool IsPlainSegment(string segment)
+        => segment.Length > 0
+           && segment[^1] is not ('.' or ' ')
+           && !segment.Any(c => char.IsControl(c) || ForbiddenCharacters.Contains(c));
+
+    private static bool SameName(string a, string b) => PathComparer.Equals(a, b);
+}
