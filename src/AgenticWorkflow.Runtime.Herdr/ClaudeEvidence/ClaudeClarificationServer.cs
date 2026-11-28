@@ -1,11 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Reviews;
+using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
@@ -26,14 +28,19 @@ public static class ClaudeClarificationServer
 
     private const string ProtocolFallback = "2025-06-18";
 
-    // The root agent's signal tools (clarification, WHAT, HOW, reclassification, review request, prove request) are each fully described where they are listed (their tool description
+    // The working agent's signal tools (clarification, WHAT, HOW, reclassification, review request, prove request, delegation, handback, no change) are each fully described where they are listed (their tool description
     // says when to use them and when not to), and the direct-path prompt says when a signal is worth raising at all. These instructions therefore only orient: they are loaded
     // into the agent's context for every call of the session, so they say once what the tools are and who owns what happens after one, and repeat nothing.
     private const string SignalInstructions =
         "These tools are signals to the workflow controller; each tool's description says when to use it. Clear, fully specified work needs none. "
         + "When a tool's result says to stop, end your turn: the controller resumes your conversation once a person has decided.";
 
-    private const Tools SignalTools = Tools.Clarification | Tools.What | Tools.How | Tools.Reclassification | Tools.ReviewRequest | Tools.ProveRequest;
+    private const Tools SignalTools = Tools.Clarification | Tools.What | Tools.How | Tools.Reclassification | Tools.ReviewRequest | Tools.ProveRequest | Tools.Delegation | Tools.Handback | Tools.NoChange;
+
+    /// <summary>The answer to any call once the session's channel is gone: nothing can read the signal any more, so the agent must not be told it was sent.</summary>
+    internal const string NotListening =
+        "Nothing was recorded: the workflow controller is no longer waiting for this session (it ended, for example because the task is blocked or has moved on). "
+        + "Do not call this tool again. End your turn. The person can resume the workflow with \"Resume workflow\" in the Herdr cockpit or with `aw continue`.";
 
     private const string ReviewInstructions =
         "You are an independent reviewer. Read the implementation and decide; then call submit_review exactly once with your verdict (PASS or CHANGES_REQUIRED), a short "
@@ -78,6 +85,20 @@ public static class ClaudeClarificationServer
         public bool TryAcceptProof() => _proof.TryAccept();
     }
 
+    /// <summary>What one server process (one agent session) already did with the execution tools: one delegation, one handback and one no-change conclusion per turn.</summary>
+    internal sealed class ExecutionCalls(Func<long?>? latestTurnStart = null)
+    {
+        private readonly SubmissionLatch _delegation = new(latestTurnStart);
+        private readonly SubmissionLatch _handback = new(latestTurnStart);
+        private readonly SubmissionLatch _noChange = new(latestTurnStart);
+
+        public bool TryAcceptDelegation() => _delegation.TryAccept();
+
+        public bool TryAcceptHandback() => _handback.TryAccept();
+
+        public bool TryAcceptNoChange() => _noChange.TryAccept();
+    }
+
     /// <summary>What one server process (one agent session) already did with the review tools: the request is accepted once, never merged; a report once per turn.</summary>
     internal sealed class ReviewCalls(Func<long?>? latestTurnStart = null)
     {
@@ -103,6 +124,12 @@ public static class ClaudeClarificationServer
         Review = 32,
         ProveRequest = 64,
         Prove = 128,
+        Delegation = 256,
+
+        /// <summary>A delegation must state its concrete reason.</summary>
+        DelegationReason = 512,
+        Handback = 1024,
+        NoChange = 2048,
     }
 
     /// <summary>Which tools the session behind <paramref name="channelDirectory"/> was given, from the channel's own configuration. Unreadable means clarification only, the original contract.</summary>
@@ -117,7 +144,7 @@ public static class ClaudeClarificationServer
 
             return config is null
                 ? Tools.Clarification
-                : (config.Clarification ? Tools.Clarification : Tools.None) | (config.What ? Tools.What : Tools.None) | (config.How ? Tools.How : Tools.None) | (config.Reclassification ? Tools.Reclassification : Tools.None) | (config.ReviewRequest ? Tools.ReviewRequest : Tools.None) | (config.Review ? Tools.Review : Tools.None) | (config.ProveRequest ? Tools.ProveRequest : Tools.None) | (config.Prove ? Tools.Prove : Tools.None);
+                : (config.Clarification ? Tools.Clarification : Tools.None) | (config.What ? Tools.What : Tools.None) | (config.How ? Tools.How : Tools.None) | (config.Reclassification ? Tools.Reclassification : Tools.None) | (config.ReviewRequest ? Tools.ReviewRequest : Tools.None) | (config.Review ? Tools.Review : Tools.None) | (config.ProveRequest ? Tools.ProveRequest : Tools.None) | (config.Prove ? Tools.Prove : Tools.None) | (config.Delegation ? Tools.Delegation : Tools.None) | (config.DelegationReason ? Tools.DelegationReason : Tools.None) | (config.Handback ? Tools.Handback : Tools.None) | (config.NoChange ? Tools.NoChange : Tools.None);
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -128,7 +155,14 @@ public static class ClaudeClarificationServer
     /// <summary>Serves the tools the channel at <paramref name="channelDirectory"/> was configured with (clarification alone when it cannot be read).</summary>
     /// <returns>0 when the client closed the stream.</returns>
     public static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, string? channelDirectory, CancellationToken cancellationToken = default)
-        => await RunAsync(stdin, stdout, ToolsOf(channelDirectory), cancellationToken, channelDirectory is null ? null : () => LatestTurnStart(channelDirectory)).ConfigureAwait(false);
+        => await RunAsync(
+                stdin,
+                stdout,
+                ToolsOf(channelDirectory),
+                cancellationToken,
+                channelDirectory is null ? null : () => LatestTurnStart(channelDirectory),
+                channelDirectory is null ? null : () => File.Exists(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)))
+            .ConfigureAwait(false);
 
     /// <returns>0 when the client closed the stream.</returns>
     public static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, CancellationToken cancellationToken = default)
@@ -151,7 +185,8 @@ public static class ClaudeClarificationServer
         }
     }
 
-    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null)
+    /// <param name="listening">Whether anything can still read what a call records; null means it always can.</param>
+    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null, Func<bool>? listening = null)
     {
         var raised = false;
         var proposed = false;
@@ -159,13 +194,14 @@ public static class ClaudeClarificationServer
         var reported = false;
         var reviews = new ReviewCalls(latestTurnStart);
         var proves = new ProveCalls(latestTurnStart);
+        var execution = new ExecutionCalls(latestTurnStart);
 
         while (await stdin.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves);
+            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening);
 
             if (reply is not null)
             {
@@ -202,10 +238,11 @@ public static class ClaudeClarificationServer
     }
 
     /// <summary>The server's answer to one JSON-RPC line, or null for a notification (which is never answered).</summary>
-    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null)
+    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null, ExecutionCalls? execution = null, Func<bool>? listening = null)
     {
         reviews ??= new ReviewCalls();
         proves ??= new ProveCalls();
+        execution ??= new ExecutionCalls();
 
         JsonNode? message;
 
@@ -237,7 +274,8 @@ public static class ClaudeClarificationServer
                 ["instructions"] = InstructionsOf(tools),
             }),
             "tools/list" => Result(id, new JsonObject { ["tools"] = ToolList(tools) }),
-            "tools/call" => Result(id, Call(request["params"] as JsonObject, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves)),
+            "tools/call" when listening?.Invoke() == false => Result(id, Text(NotListening, isError: true)),
+            "tools/call" => Result(id, Call(request["params"] as JsonObject, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution)),
             "ping" => Result(id, new JsonObject()),
             _ => Error(id, -32601, $"method '{method}' is not supported"),
         };
@@ -334,12 +372,30 @@ public static class ClaudeClarificationServer
         if (tools.HasFlag(Tools.Prove))
             list.Add(ProofToolDefinition());
 
+        if (tools.HasFlag(Tools.Delegation))
+            list.Add(DelegationToolDefinition(tools.HasFlag(Tools.DelegationReason)));
+
+        if (tools.HasFlag(Tools.Handback))
+            list.Add(HandbackToolDefinition());
+
+        if (tools.HasFlag(Tools.NoChange))
+            list.Add(NoChangeToolDefinition());
+
         return list;
     }
 
-    private static JsonObject Call(JsonObject? parameters, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls reviews, ProveCalls proves)
+    private static JsonObject Call(JsonObject? parameters, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls reviews, ProveCalls proves, ExecutionCalls execution)
     {
         var name = parameters?["name"]?.GetValue<string>();
+
+        if (name == AgentDelegationSignal.ToolName && tools.HasFlag(Tools.Delegation))
+            return CallDelegation(parameters!, tools.HasFlag(Tools.DelegationReason), execution);
+
+        if (name == AgentHandbackSignal.ToolName && tools.HasFlag(Tools.Handback))
+            return CallHandback(parameters!, execution);
+
+        if (name == AgentNoChangeSignal.ToolName && tools.HasFlag(Tools.NoChange))
+            return CallNoChange(parameters!, execution);
 
         if (name == AgentReviewRequestSignal.ToolName && tools.HasFlag(Tools.ReviewRequest))
             return CallReviewRequest(parameters!, reviews);
@@ -435,7 +491,198 @@ public static class ClaudeClarificationServer
 
         reviews.Requested = true;
 
-        return Text("Recorded: an independent review of your verified work will happen before this task completes. Carry on with your work as normal; this changes nothing else.", isError: false);
+        return Text("Recorded: an independent review of your work will happen before this task completes. Carry on with your work as normal; this changes nothing else.", isError: false);
+    }
+
+    private static JsonObject CallDelegation(JsonObject parameters, bool requiresReason, ExecutionCalls execution)
+    {
+        using var document = JsonDocument.Parse((parameters["arguments"] ?? new JsonObject()).ToJsonString());
+
+        if (!TryReadDelegation(document.RootElement, requiresReason, out _, out var problem))
+            return Text($"Execution was not delegated: {problem}. Correct it and call the tool again.", isError: true);
+
+        if (!execution.TryAcceptDelegation())
+            return Text("Execution was already delegated in this turn; delegate only once.", isError: true);
+
+        return Text("Your delegation was sent to the workflow controller. Stop now: end your turn without doing anything further and do not change any file. The controller decides what happens next.", isError: false);
+    }
+
+    private static JsonObject CallHandback(JsonObject parameters, ExecutionCalls execution)
+    {
+        using var document = JsonDocument.Parse((parameters["arguments"] ?? new JsonObject()).ToJsonString());
+
+        if (!TryReadHandback(document.RootElement, out _, out var problem))
+            return Text($"The work was not handed back: {problem}. Correct it and call the tool again.", isError: true);
+
+        if (!execution.TryAcceptHandback())
+            return Text("The work was already handed back in this turn; once is enough.", isError: true);
+
+        return Text("Your handback was sent to the workflow controller. Stop now: end your turn without doing anything further and do not change any file. The Primary takes the work from here.", isError: false);
+    }
+
+    private static JsonObject CallNoChange(JsonObject parameters, ExecutionCalls execution)
+    {
+        using var document = JsonDocument.Parse((parameters["arguments"] ?? new JsonObject()).ToJsonString());
+
+        if (!TryReadNoChange(document.RootElement, out _, out var problem))
+            return Text($"The conclusion was not sent: {problem}. Correct it and call the tool again.", isError: true);
+
+        if (!execution.TryAcceptNoChange())
+            return Text("A no-change conclusion was already reported in this turn; once is enough.", isError: true);
+
+        return Text("Your conclusion that no project change is required was sent to the workflow controller. Stop now: end your turn without doing anything further and do not change any file. The controller decides what happens next.", isError: false);
+    }
+
+    private static readonly string[] NoChangeFields = ["category", "rationale", "evidence"];
+
+    /// <summary>The category named <paramref name="name"/>, or null when it is not one of the two.</summary>
+    internal static NoChangeCategory? NoChangeCategoryOf(string? name)
+        => Enum.GetValues<NoChangeCategory>().Where(category => NoChangeText.CategoryName(category) == name).Select(category => (NoChangeCategory?)category).FirstOrDefault();
+
+    /// <summary>The bounded content of a well-formed no-change conclusion, or why it is not one. Bounds are Core's own. Shared with the hook.</summary>
+    internal static bool TryReadNoChange(JsonElement input, out AgentNoChangeSignal signal, out string problem)
+    {
+        signal = new AgentNoChangeSignal(NoChangeCategory.AlreadySatisfied, string.Empty, string.Empty);
+
+        if (!TryReadSections(input, NoChangeFields, [], "no-change", out var values, out problem))
+            return false;
+
+        if (NoChangeCategoryOf(values["category"]) is not { } category)
+        {
+            problem = $"'category' must be exactly {string.Join(" or ", Enum.GetValues<NoChangeCategory>().Select(c => $"\"{NoChangeText.CategoryName(c)}\""))}";
+            return false;
+        }
+
+        if (NoChangeDisposition.TextProblem(values["rationale"], values["evidence"]) is { } textProblem)
+        {
+            problem = textProblem;
+            return false;
+        }
+
+        signal = new AgentNoChangeSignal(category, values["rationale"]!, values["evidence"]!);
+        return true;
+    }
+
+    private static JsonObject NoChangeToolDefinition() => new()
+    {
+        ["name"] = AgentNoChangeSignal.ToolName,
+        ["description"] =
+            "Conclude that this task needs NO project change, with evidence. Use it only when you have established that the requested outcome already holds (already_satisfied), or that the task, "
+            + "correctly done, modifies nothing in the project (no_project_change_required). Ending your turn with nothing changed does not count as done without it. Never use it for work that failed, "
+            + "that you could not do or that you are unsure about. The configured checks and any required review or proof still apply, and may reject the conclusion. After calling it, stop.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["category"] = new JsonObject
+                {
+                    ["type"] = "string",
+                    ["enum"] = new JsonArray([.. Enum.GetValues<NoChangeCategory>().Select(c => (JsonNode)NoChangeText.CategoryName(c))]),
+                },
+                ["rationale"] = new JsonObject { ["type"] = "string", ["description"] = "Why no project change is required.", ["maxLength"] = NoChangeDisposition.MaxRationaleLength },
+                ["evidence"] = new JsonObject { ["type"] = "string", ["description"] = "What you observed that shows it: concrete files, commands and their results.", ["maxLength"] = NoChangeDisposition.MaxEvidenceLength },
+            },
+            ["required"] = new JsonArray("category", "rationale", "evidence"),
+            ["additionalProperties"] = false,
+        },
+    };
+
+    /// <summary>
+    /// The bounded content of a well-formed delegation, or why it is not one: a brief, and with <paramref name="requiresReason"/> also the reason category and the
+    /// rationale. Bounds are Core's own. Shared with the hook.
+    /// </summary>
+    internal static bool TryReadDelegation(JsonElement input, bool requiresReason, out AgentDelegationSignal delegation, out string problem)
+    {
+        delegation = new AgentDelegationSignal(string.Empty);
+        problem = string.Empty;
+
+        var accepted = requiresReason ? new[] { "brief", "reason_category", "rationale" } : ["brief"];
+        var acceptedText = string.Join(", ", accepted.Select(name => $"'{name}'"));
+
+        if (input.ValueKind != JsonValueKind.Object)
+        {
+            problem = $"the tool input must be an object with {acceptedText}";
+            return false;
+        }
+
+        foreach (var property in input.EnumerateObject())
+        {
+            if (!accepted.Contains(property.Name))
+            {
+                problem = $"unexpected field '{property.Name}'; only {acceptedText} is accepted";
+                return false;
+            }
+        }
+
+        if (!TryField(input, "brief", ExecutionDelegation.MaxBriefLength, out var brief, out problem))
+            return false;
+
+        if (ExecutionDelegation.TextProblem(brief) is { } textProblem)
+        {
+            problem = textProblem;
+            return false;
+        }
+
+        if (!requiresReason)
+        {
+            delegation = new AgentDelegationSignal(brief);
+            return true;
+        }
+
+        if (!TryField(input, "reason_category", DelegationReasonNames.MaxLength, out var name, out problem))
+            return false;
+
+        if (DelegationReasonNames.Parse(name) is not { } category)
+        {
+            problem = $"'reason_category' must be one of {string.Join(", ", DelegationReasonNames.All)}";
+            return false;
+        }
+
+        if (!TryField(input, "rationale", ExecutionDelegation.MaxRationaleLength, out var rationale, out problem))
+            return false;
+
+        if (ExecutionDelegation.ReasonProblem(DelegationOrigin.Adaptive, category, rationale) is { } reasonProblem)
+        {
+            problem = reasonProblem;
+            return false;
+        }
+
+        delegation = new AgentDelegationSignal(brief, category, rationale);
+
+        return true;
+    }
+
+    /// <summary>The bounded reason of a well-formed handback, or why it is not one. Bounds are Core's own. Shared with the hook.</summary>
+    internal static bool TryReadHandback(JsonElement input, out string reason, out string problem)
+    {
+        reason = problem = string.Empty;
+
+        if (input.ValueKind != JsonValueKind.Object)
+        {
+            problem = "the tool input must be an object with a 'reason'";
+            return false;
+        }
+
+        foreach (var property in input.EnumerateObject())
+        {
+            if (property.Name != "reason")
+            {
+                problem = $"unexpected field '{property.Name}'; only 'reason' is accepted";
+                return false;
+            }
+        }
+
+        if (!TryField(input, "reason", ExecutionHandback.MaxReasonLength, out reason, out problem))
+            return false;
+
+        if (ExecutionHandback.TextProblem(reason) is { } textProblem)
+        {
+            problem = textProblem;
+            return false;
+        }
+
+        return true;
     }
 
     private static JsonObject CallReview(JsonObject parameters, ReviewCalls reviews)
@@ -1138,11 +1385,75 @@ public static class ClaudeClarificationServer
         };
     }
 
+    private static JsonObject DelegationToolDefinition(bool requiresReason)
+    {
+        JsonObject Field(string description, int maxLength) => new() { ["type"] = "string", ["description"] = description, ["maxLength"] = maxLength };
+
+        var properties = new JsonObject
+        {
+            ["brief"] = Field("The bounded work the Worker should do, and what it needs to know that the task, WHAT and HOW do not say.", ExecutionDelegation.MaxBriefLength),
+        };
+
+        var required = new JsonArray("brief");
+
+        if (requiresReason)
+        {
+            properties["reason_category"] = new JsonObject
+            {
+                ["type"] = "string",
+                ["description"] = "The concrete benefit of a separate session: specialization (a distinct capability the work needs), context_isolation (the work is better kept apart from this "
+                    + "context), context_capacity (this context is running short), decomposition (a bounded work unit worth splitting off), replacement (you are genuinely stalled).",
+                ["enum"] = new JsonArray([.. DelegationReasonNames.All.Select(name => (JsonNode?)name)]),
+            };
+            properties["rationale"] = Field("One or two sentences: why that benefit is real for this work and outweighs the cost of the handoff.", ExecutionDelegation.MaxRationaleLength);
+            required.Add("reason_category");
+            required.Add("rationale");
+        }
+
+        var when = requiresReason
+            ? "Do the work yourself by default. Call this only when a separate session has a concrete benefit; a configured Worker, a non-trivial task or a large change is not one. "
+            : "This task requires delegated execution: call it once the work is ready to be done (after any WHAT or HOW this task needs was approved). ";
+
+        return new JsonObject
+        {
+            ["name"] = AgentDelegationSignal.ToolName,
+            ["description"] =
+                "Hand execution to a Worker, a separate agent that does the work in a conversation of its own. " + when
+                + "The Worker receives the task, the approved WHAT and HOW and your brief, but not this conversation. Your turn ends when you call it. It approves and verifies nothing.",
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = properties,
+                ["required"] = required,
+                ["additionalProperties"] = false,
+            },
+        };
+    }
+
+    private static JsonObject HandbackToolDefinition() => new()
+    {
+        ["name"] = AgentHandbackSignal.ToolName,
+        ["description"] =
+            "Hand the delegated work back to the Primary when you cannot complete it as bounded: it needs more than the brief covers or something you do not have. "
+            + "Not for ordinary difficulty or a failing check: repair those yourself. If a requirement, the strategy or an assumption turned out to be wrong, report that as new "
+            + "evidence instead. Also use it when you think the work needs formal proof that it does not yet have: the Primary writes any Proof Contract. Your turn ends when you call it.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["reason"] = new JsonObject { ["type"] = "string", ["description"] = "Why the delegated work cannot be completed, and what state you leave it in.", ["maxLength"] = ExecutionHandback.MaxReasonLength },
+            },
+            ["required"] = new JsonArray("reason"),
+            ["additionalProperties"] = false,
+        },
+    };
+
     private static JsonObject ReviewRequestToolDefinition() => new()
     {
         ["name"] = AgentReviewRequestSignal.ToolName,
         ["description"] =
-            "Ask for an independent review of your verified work before this task completes, when the task carries a risk that a second pair of eyes is worth having. "
+            "Ask for an independent review of your work before this task completes, when the task carries a risk that a second pair of eyes is worth having. "
             + "It only adds rigor: it does not stop your turn, changes nothing else and cannot be withdrawn. Do not use it for routine work.",
         ["inputSchema"] = new JsonObject
         {

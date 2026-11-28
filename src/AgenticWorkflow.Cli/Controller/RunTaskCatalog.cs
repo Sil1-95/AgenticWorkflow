@@ -13,11 +13,18 @@ internal sealed class RunTaskCatalog(CliServices services, RunStore store) : ITa
 {
     private readonly RunReadModelReader _reader = new(services, store);
 
-    public async Task<TaskListing> ListAsync(int limit, CancellationToken cancellationToken)
+    public async Task<TaskListing> ListAsync(int limit, string? workspace, CancellationToken cancellationToken)
     {
         var all = store.ListRunIds()
             .Select(id => (Id: id, Metadata: store.ReadMetadata(id).Metadata))
             .ToList();
+
+        if (workspace is not null)
+        {
+            // Filtered before the limit: another project's newer tasks never push this one's out of its own list.
+            var belongs = OfProject(workspace);
+            all = [.. all.Where(run => run.Metadata is { } metadata && belongs(metadata.Workspace))];
+        }
 
         var recent = all
             .OrderByDescending(run => run.Metadata?.CreatedAt ?? DateTimeOffset.MinValue)
@@ -44,6 +51,21 @@ internal sealed class RunTaskCatalog(CliServices services, RunStore store) : ITa
         }
 
         return new TaskListing(all.Count, summaries);
+    }
+
+    /// <summary>Whether a recorded workspace is the project <paramref name="workspace"/> is, asking the file system once for each directory named.</summary>
+    private static Func<string, bool> OfProject(string workspace)
+    {
+        var project = WorkspaceIdentity.Of(workspace);
+        var known = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        return recorded =>
+        {
+            if (!known.TryGetValue(recorded, out var same))
+                known[recorded] = same = Path.IsPathFullyQualified(recorded) && WorkspaceIdentity.Of(recorded) == project;
+
+            return same;
+        };
     }
 
     public async Task<TaskReadOutcome> ReadAsync(TaskId taskId, CancellationToken cancellationToken)

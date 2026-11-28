@@ -24,17 +24,19 @@ internal sealed record ConversationRecord(
 }
 
 /// <summary>
-/// <see cref="IAgentConversationStore"/> over the run directory: <c>runs/&lt;run-id&gt;/conversation.json</c>, written atomically beside the run's other
+/// <see cref="IAgentConversationStore"/> over the run directory: <c>runs/&lt;run-id&gt;/conversation.json</c> (the Primary's) and,
+/// for a Worker, <c>worker-conversation.json</c>, written atomically beside the run's other
 /// per-run files and in no shared location, so one run can never see another's. Every read checks that the record names exactly this run; anything
 /// unreadable, unversioned, malformed or foreign is <see cref="InvalidAgentConversationException"/>, never a guess and never a reason to start fresh.
 /// </summary>
-internal sealed class RunConversationStore(RunStore store, IClock clock) : IAgentConversationStore
+internal sealed class RunConversationStore(RunStore store, IClock clock, string fileName = RunConversationStore.FileName) : IAgentConversationStore
 {
     public const string FileName = "conversation.json";
+    public const string WorkerFileName = "worker-conversation.json";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
 
-    public string PathOf(TaskId run) => Path.Combine(store.RunDirectory(run), FileName);
+    public string PathOf(TaskId run) => Path.Combine(store.RunDirectory(run), fileName);
 
     public Task<AgentConversationRecord?> FindAsync(TaskId task, CancellationToken cancellationToken = default)
         => Task.FromResult(Find(task));
@@ -76,18 +78,18 @@ internal sealed class RunConversationStore(RunStore store, IClock clock) : IAgen
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            throw new InvalidAgentConversationException($"'{FileName}' is unreadable ({e.GetType().Name})", e);
+            throw new InvalidAgentConversationException($"'{fileName}' is unreadable ({e.GetType().Name})", e);
         }
 
         if (persisted is null)
-            throw new InvalidAgentConversationException($"'{FileName}' is empty");
+            throw new InvalidAgentConversationException($"'{fileName}' is empty");
 
         if (persisted.ConversationVersion != ConversationRecord.CurrentVersion)
-            throw new InvalidAgentConversationException($"'{FileName}' has an unsupported version");
+            throw new InvalidAgentConversationException($"'{fileName}' has an unsupported version");
 
         // The record must name exactly the run whose directory holds it: a copied or edited file is refused, not followed.
         if (!string.Equals(persisted.RunId, run.ToString(), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidAgentConversationException($"'{FileName}' belongs to run {persisted.RunId}, not to run {run}");
+            throw new InvalidAgentConversationException($"'{fileName}' belongs to run {persisted.RunId}, not to run {run}");
 
         try
         {
@@ -95,7 +97,7 @@ internal sealed class RunConversationStore(RunStore store, IClock clock) : IAgen
         }
         catch (ArgumentException e)
         {
-            throw new InvalidAgentConversationException($"'{FileName}' holds an invalid conversation ({e.Message})", e);
+            throw new InvalidAgentConversationException($"'{fileName}' holds an invalid conversation ({e.Message})", e);
         }
     }
 }

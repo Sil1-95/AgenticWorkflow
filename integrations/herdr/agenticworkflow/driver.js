@@ -2,18 +2,43 @@
 //
 // Pointer and key automation on a real display is off limits, so a live acceptance run needs another way to press the cockpit's own buttons. This is that seam, and it is
 // deliberately narrow: it can only (a) invoke the handler of an element that is on screen right now, by its element id, exactly as a click would, (b) put text into an input that
-// is on screen, by its label, exactly as typing would, and (c) report what the cockpit shows. It has no access the buttons do not have: a decision still goes through the typed
+// is on screen, by its field key (or its label), exactly as typing would, and (c) report what the cockpit shows. It has no access the buttons do not have: a decision still goes through the typed
 // request built from the read model, so a stale or illegal one is refused exactly as when clicked, and nothing here can approve anything the buttons would not offer.
 //
 // Commands are numbered files: <herdr home>/agenticworkflow/driver/cmd-0001.json, cmd-0002.json, ... Each is answered by out-<same number>.json.
 
 import { registry } from "./ui.js";
+import { validateNewTask } from "./lib/forms.js";
+import { validateProject } from "./lib/project-form.js";
+import { rolesOf } from "./lib/roles.js";
+import { newTaskValues } from "./screens/new-task.js";
+import { projectValues } from "./screens/project.js";
 
 const pad = (n) => String(n).padStart(4, "0");
+
+/** What the form on screen holds, and the errors it shows: the same values and rules the screen draws from. */
+function formOf(view) {
+  const shown = (state, errors) => errors.map((e) => ({ field: e.field, message: state.errorFor(e.field, errors) })).filter((e) => e.message);
+  const f = view.newForm;
+  if (view.screen === "new" && f?.ctx?.ready) {
+    const values = newTaskValues(f);
+    return { workspace: f.workspace, values, errors: shown(f.state, validateNewTask(f.ctx, values)) };
+  }
+  const p = view.projectForm;
+  if (view.screen === "project" && p) {
+    const values = projectValues(p);
+    return { workspace: p.workspace, mode: p.mode, fingerprint: p.document?.fingerprint ?? null, conflict: p.conflict, values, errors: shown(p.state, validateProject(p.inspection, values, view.catalog)), catalog: view.catalog.status };
+  }
+  return null;
+}
 
 function snapshot(view) {
   return {
     screen: view.screen,
+    project: { workspace: view.scope.workspace, configured: view.scope.configured, resolving: view.scope.resolving },
+    form: formOf(view),
+    commands: view.screen === "trust" ? (view.trust?.commands ?? null) : view.screen === "new" ? (view.newForm?.ctx?.commands ?? null) : view.screen === "project" ? (view.projectForm?.inspection?.commands ?? null) : null,
+    roles: view.screen === "task" && view.task ? rolesOf(view.task, view.shownAgents(view.task)) : null,
     loaded: view.loaded,
     controllerError: view.controllerError ? { kind: view.controllerError.kind, message: view.controllerError.message } : null,
     flash: view.flash,
@@ -39,7 +64,7 @@ async function execute(view, cx, command) {
     }
     case "type": {
       const input = registry.inputs.get(command.label);
-      if (!input) return { error: `no input labelled '${command.label}' is on screen` };
+      if (!input) return { error: `no input called '${command.label}' is on screen` };
       input.set_value(String(command.text ?? ""));
       return {};
     }

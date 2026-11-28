@@ -21,7 +21,7 @@ namespace AgenticWorkflow.Cli.Commands;
 /// </para>
 /// <para>
 /// Everything that can be refused is refused before the approval is recorded (the gate is unknown, already decided, stale, not a WHAT proposal or not the open
-/// one; usage; configuration changed since the run; prerequisites; a conversation record that cannot be trusted; a missing workspace baseline; a run live in
+/// one; usage; execution settings the run recorded that cannot be trusted; prerequisites; a conversation record that cannot be trusted; a missing workspace baseline; a run live in
 /// another process), so a refusal never leaves the run RUNNING with nobody working on it, and a repeated approval can never add a second decision or revision.
 /// If the work then cannot run because the runtime failed, the run is BLOCKED and <c>aw continue</c> retries the same work.
 /// </para>
@@ -68,8 +68,8 @@ internal sealed class ApproveCommand(CliServices services)
         else
             await new WhatService(tasks).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
 
-        var project = ContinuationPreflight.ResolveProject(services, store, runId);
-        ContinuationPreflight.RequireUsableConversation(services, store, runId, project, snapshot.Task);
+        var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
+        ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
         // The workspace baseline recorded when the agent proposed (before the gate was opened): the work that follows is judged against the state before the
@@ -85,7 +85,7 @@ internal sealed class ApproveCommand(CliServices services)
         }
 
         // The workspace must be usable (a workspace that cannot be fingerprinted cannot be worked in).
-        await ContinuationPreflight.CaptureWorkspaceAsync(services, project, cancellationToken).ConfigureAwait(false);
+        await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
 
         // One process continues a run at a time; a second approval (or a live run) fails here and records nothing.
         var liveLock = TryAcquireLiveLock(store, runId);
@@ -106,7 +106,7 @@ internal sealed class ApproveCommand(CliServices services)
             banner.WriteLine();
 
             return new PreparedStretch(
-                new RunExecution(runId, project, project.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, RunStretch.AfterHumanInput, timing),
+                new RunExecution(runId, settings, settings.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, RunStretch.AfterHumanInput, timing),
                 liveLock);
         }
         catch

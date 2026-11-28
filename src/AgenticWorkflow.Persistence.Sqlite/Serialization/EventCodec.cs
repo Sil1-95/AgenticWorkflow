@@ -3,6 +3,8 @@ using System.Text.Json;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Serialization;
 
@@ -14,50 +16,19 @@ internal readonly record struct EncodedPayload(string Kind, int SchemaVersion, s
 /// both directions. Every Core event type is handled explicitly; an event type or stored kind/version this codec
 /// does not know fails loudly and is never skipped or approximated.
 /// <para>
-/// To evolve a payload: leave the existing version's DTO and decoder untouched, add a new DTO + decoder, and
-/// write the new version for new events. Old rows keep decoding through the old version.
+/// A payload version is read exactly when this build writes it. To change a shape, give it a new version: a row of a
+/// version that is not read is reported as unsupported, never converted or completed with defaults.
 /// </para>
 /// </summary>
 internal static class EventCodec
 {
-    /// <summary>The payload schema version written by this build for every event kind except <c>task_created</c> and <c>verification_recorded</c>.</summary>
+    /// <summary>The payload schema version of every event kind except <c>task_created</c> and <c>verification_recorded</c>.</summary>
     public const int CurrentPayloadVersion = 1;
 
-    /// <summary>
-    /// <c>task_created</c> is written at version 2 (the acceptance requirement). Version 1 rows still decode, as
-    /// <see cref="Core.Gates.AcceptanceRequirement.HumanRequired"/>: every task created before the requirement existed completed through the human's ACCEPT
-    /// (or, before the ACCEPT gate existed, by a plain recorded COMPLETED, which Core still replays).
-    /// </summary>
-    public const int TaskCreatedPayloadVersion = 2;
+    /// <summary><c>task_created</c> is written at version 8: the task, what the human required of it and its execution strategy.</summary>
+    public const int TaskCreatedPayloadVersion = 8;
 
-    /// <summary>
-    /// <c>task_created</c> is written at version 3 only when it must carry something version 2 cannot: the human's requirement that the WHAT be approved
-    /// before implementation. Every other new task keeps its version-2 payload exactly.
-    /// </summary>
-    public const int TaskCreatedWhatPayloadVersion = 3;
-
-    /// <summary>
-    /// <c>task_created</c> is written at version 4 only when the human also required the HOW (implementation strategy) approval, which version 3 cannot
-    /// carry. A task with no HOW requirement keeps its version-2 or version-3 payload exactly.
-    /// </summary>
-    public const int TaskCreatedHowPayloadVersion = 4;
-
-    /// <summary>
-    /// <c>task_created</c> is written at version 5 only when the human also required an independent REVIEW, which version 4 cannot carry. A task with no
-    /// REVIEW requirement keeps its version-2, -3 or -4 payload exactly.
-    /// </summary>
-    public const int TaskCreatedReviewPayloadVersion = 5;
-
-    /// <summary>
-    /// <c>task_created</c> is written at version 6 only when the human also required formal PROVE, which version 5 cannot carry. A task with no PROVE requirement keeps its
-    /// earlier payload exactly.
-    /// </summary>
-    public const int TaskCreatedProvePayloadVersion = 6;
-
-    /// <summary>
-    /// <c>verification_recorded</c> is written at version 3 (the recorded reason for reusing or executing each check). Version 2 (per-check
-    /// provenance) and version 1 rows still decode, as controller-executed checks without a recorded reason. Every other kind has only version 1.
-    /// </summary>
+    /// <summary><c>verification_recorded</c> is written at version 3: each check carries its provenance and the reason it was reused or executed.</summary>
     public const int VerificationPayloadVersion = 3;
 
     private static readonly JsonSerializerOptions Json = new()
@@ -85,18 +56,16 @@ internal static class EventCodec
         EventKinds.ReviewRecorded,
         EventKinds.ProofContractRecorded,
         EventKinds.ProofRecorded,
+        EventKinds.ExecutionDelegated,
+        EventKinds.ExecutionReturned,
+        EventKinds.RoleRebound,
+        EventKinds.RoleMaterialized,
+        EventKinds.NoChangeReported,
     ];
 
     public static EncodedPayload Encode(DomainEvent payload) => payload switch
     {
-        // a legacy task is written back exactly as it was recorded (version 1, no acceptance member), so its marker survives a round trip
-        TaskCreated { PredatesAcceptanceRequirement: true } e => Write(EventKinds.TaskCreated, 1, new TaskCreatedV1
-        {
-            Intent = e.Intent,
-            CompletionBoundary = e.CompletionBoundary.Value,
-            InitialSemanticRevision = PayloadMapper.ToDto(e.InitialSemanticRevision),
-        }),
-        TaskCreated { ProveRequired: true } e => Write(EventKinds.TaskCreated, TaskCreatedProvePayloadVersion, new TaskCreatedV6
+        TaskCreated e => Write(EventKinds.TaskCreated, new TaskCreatedV8
         {
             Intent = e.Intent,
             CompletionBoundary = e.CompletionBoundary.Value,
@@ -105,41 +74,8 @@ internal static class EventCodec
             WhatRequired = e.WhatRequired,
             HowRequired = e.HowRequired,
             ReviewRequired = e.ReviewRequired,
-            ProveRequired = true,
-        }),
-        TaskCreated { ReviewRequired: true } e => Write(EventKinds.TaskCreated, TaskCreatedReviewPayloadVersion, new TaskCreatedV5
-        {
-            Intent = e.Intent,
-            CompletionBoundary = e.CompletionBoundary.Value,
-            InitialSemanticRevision = PayloadMapper.ToDto(e.InitialSemanticRevision),
-            Acceptance = PayloadMapper.AcceptanceName(e.Acceptance),
-            WhatRequired = e.WhatRequired,
-            HowRequired = e.HowRequired,
-            ReviewRequired = true,
-        }),
-        TaskCreated { HowRequired: true } e => Write(EventKinds.TaskCreated, TaskCreatedHowPayloadVersion, new TaskCreatedV4
-        {
-            Intent = e.Intent,
-            CompletionBoundary = e.CompletionBoundary.Value,
-            InitialSemanticRevision = PayloadMapper.ToDto(e.InitialSemanticRevision),
-            Acceptance = PayloadMapper.AcceptanceName(e.Acceptance),
-            WhatRequired = e.WhatRequired,
-            HowRequired = true,
-        }),
-        TaskCreated { WhatRequired: true } e => Write(EventKinds.TaskCreated, TaskCreatedWhatPayloadVersion, new TaskCreatedV3
-        {
-            Intent = e.Intent,
-            CompletionBoundary = e.CompletionBoundary.Value,
-            InitialSemanticRevision = PayloadMapper.ToDto(e.InitialSemanticRevision),
-            Acceptance = PayloadMapper.AcceptanceName(e.Acceptance),
-            WhatRequired = true,
-        }),
-        TaskCreated e => Write(EventKinds.TaskCreated, TaskCreatedPayloadVersion, new TaskCreatedV2
-        {
-            Intent = e.Intent,
-            CompletionBoundary = e.CompletionBoundary.Value,
-            InitialSemanticRevision = PayloadMapper.ToDto(e.InitialSemanticRevision),
-            Acceptance = PayloadMapper.AcceptanceName(e.Acceptance),
+            ProveRequired = e.ProveRequired,
+            ExecutionStrategy = PayloadMapper.StrategyName(e.ExecutionStrategy),
         }),
         WorkflowStateChanged e => Write(EventKinds.WorkflowStateChanged, new WorkflowStateChangedV1
         {
@@ -159,6 +95,18 @@ internal static class EventCodec
         {
             Binding = PayloadMapper.ToDto(e.Binding),
         }),
+        RoleRebound e => Write(EventKinds.RoleRebound, new RoleReboundV1
+        {
+            Binding = PayloadMapper.ToDto(e.Binding),
+            PreviousProfile = e.PreviousProfile.Value,
+            Origin = PayloadMapper.BindingChangeOriginName(e.Origin),
+        }),
+        RoleMaterialized e => Write(EventKinds.RoleMaterialized, new RoleMaterializedV1
+        {
+            Role = e.Instance.Role.Value,
+            Profile = e.Instance.Profile.Value,
+            Session = e.Instance.Session,
+        }),
         AuthorityEnvelopeChanged e => Write(EventKinds.AuthorityEnvelopeChanged, new AuthorityEnvelopeChangedV1
         {
             SemanticRevisionId = PayloadMapper.Text(e.SemanticRevisionId.Value),
@@ -169,7 +117,7 @@ internal static class EventCodec
         {
             Decision = PayloadMapper.ToDto(e.Decision),
         }),
-        VerificationRecorded e => Write(EventKinds.VerificationRecorded, VerificationPayloadVersion, new VerificationRecordedV3
+        VerificationRecorded e => Write(EventKinds.VerificationRecorded, new VerificationRecordedV3
         {
             Run = PayloadMapper.ToDto(e.Run),
         }),
@@ -186,6 +134,11 @@ internal static class EventCodec
             Reclassification = PayloadMapper.ToDto(e.Reclassification),
             Revision = PayloadMapper.ToDto(e.Revision),
         }),
+        NoChangeReported e => Write(EventKinds.NoChangeReported, new NoChangeReportedV1
+        {
+            Disposition = PayloadMapper.ToDto(e.Disposition),
+            Revision = PayloadMapper.ToDto(e.Revision),
+        }),
         ReviewRequested e => Write(EventKinds.ReviewRequested, new ReviewRequestedV1
         {
             Request = PayloadMapper.ToDto(e.Request),
@@ -193,6 +146,14 @@ internal static class EventCodec
         ProofContractRecorded e => Write(EventKinds.ProofContractRecorded, new ProofContractRecordedV1
         {
             Contract = PayloadMapper.ToDto(e.Contract),
+        }),
+        ExecutionDelegated e => Write(EventKinds.ExecutionDelegated, new ExecutionDelegatedV1
+        {
+            Delegation = PayloadMapper.ToDto(e.Delegation),
+        }),
+        ExecutionReturned e => Write(EventKinds.ExecutionReturned, new ExecutionReturnedV1
+        {
+            Handback = PayloadMapper.ToDto(e.Handback),
         }),
         ProofRecorded e => Write(EventKinds.ProofRecorded, new ProofRecordedV1
         {
@@ -215,10 +176,10 @@ internal static class EventCodec
         if (!SupportedKinds.Contains(kind))
             throw new EventStoreCorruptionException($"Unknown event kind '{kind}'.", taskId, sequence);
 
-        var supported = SupportedVersions(kind);
-        if (!supported.Contains(schemaVersion))
+        var supported = VersionOf(kind);
+        if (schemaVersion != supported)
             throw new EventStoreCorruptionException(
-                $"Unsupported payload schema version {schemaVersion} for event kind '{kind}' (this build reads version {string.Join(" and ", supported)}).",
+                $"Unsupported payload schema version {schemaVersion} for event kind '{kind}' (this build reads version {supported}).",
                 taskId,
                 sequence);
 
@@ -226,13 +187,7 @@ internal static class EventCodec
         {
             return kind switch
             {
-                EventKinds.TaskCreated when schemaVersion == 1 => Read<TaskCreatedV1>(json, dto => new TaskCreated(
-                    dto.Intent,
-                    new(dto.CompletionBoundary),
-                    PayloadMapper.ToDomain(dto.InitialSemanticRevision),
-                    AcceptanceRequirement.HumanRequired,
-                    PredatesAcceptanceRequirement: true)),
-                EventKinds.TaskCreated when schemaVersion == TaskCreatedProvePayloadVersion => Read<TaskCreatedV6>(json, dto => new TaskCreated(
+                EventKinds.TaskCreated => Read<TaskCreatedV8>(json, dto => new TaskCreated(
                     dto.Intent,
                     new(dto.CompletionBoundary),
                     PayloadMapper.ToDomain(dto.InitialSemanticRevision),
@@ -240,33 +195,8 @@ internal static class EventCodec
                     WhatRequired: dto.WhatRequired,
                     HowRequired: dto.HowRequired,
                     ReviewRequired: dto.ReviewRequired,
-                    ProveRequired: dto.ProveRequired)),
-                EventKinds.TaskCreated when schemaVersion == TaskCreatedReviewPayloadVersion => Read<TaskCreatedV5>(json, dto => new TaskCreated(
-                    dto.Intent,
-                    new(dto.CompletionBoundary),
-                    PayloadMapper.ToDomain(dto.InitialSemanticRevision),
-                    PayloadMapper.ParseAcceptance(dto.Acceptance),
-                    WhatRequired: dto.WhatRequired,
-                    HowRequired: dto.HowRequired,
-                    ReviewRequired: dto.ReviewRequired)),
-                EventKinds.TaskCreated when schemaVersion == TaskCreatedHowPayloadVersion => Read<TaskCreatedV4>(json, dto => new TaskCreated(
-                    dto.Intent,
-                    new(dto.CompletionBoundary),
-                    PayloadMapper.ToDomain(dto.InitialSemanticRevision),
-                    PayloadMapper.ParseAcceptance(dto.Acceptance),
-                    WhatRequired: dto.WhatRequired,
-                    HowRequired: dto.HowRequired)),
-                EventKinds.TaskCreated when schemaVersion == TaskCreatedWhatPayloadVersion => Read<TaskCreatedV3>(json, dto => new TaskCreated(
-                    dto.Intent,
-                    new(dto.CompletionBoundary),
-                    PayloadMapper.ToDomain(dto.InitialSemanticRevision),
-                    PayloadMapper.ParseAcceptance(dto.Acceptance),
-                    WhatRequired: dto.WhatRequired)),
-                EventKinds.TaskCreated => Read<TaskCreatedV2>(json, dto => new TaskCreated(
-                    dto.Intent,
-                    new(dto.CompletionBoundary),
-                    PayloadMapper.ToDomain(dto.InitialSemanticRevision),
-                    PayloadMapper.ParseAcceptance(dto.Acceptance))),
+                    ProveRequired: dto.ProveRequired,
+                    ExecutionStrategy: PayloadMapper.ParseStrategy(dto.ExecutionStrategy))),
                 EventKinds.WorkflowStateChanged => Read<WorkflowStateChangedV1>(json, dto => new WorkflowStateChanged(
                     PayloadMapper.ParseState(dto.From),
                     PayloadMapper.ParseState(dto.To),
@@ -277,6 +207,12 @@ internal static class EventCodec
                     new ImplementationRevisionRecorded(PayloadMapper.ToDomain(dto.Revision))),
                 EventKinds.RoleBound => Read<RoleBoundV1>(json, dto =>
                     new RoleBound(PayloadMapper.ToDomain(dto.Binding))),
+                EventKinds.RoleRebound => Read<RoleReboundV1>(json, dto => new RoleRebound(
+                    PayloadMapper.ToDomain(dto.Binding),
+                    new ProfileId(dto.PreviousProfile),
+                    PayloadMapper.ParseBindingChangeOrigin(dto.Origin))),
+                EventKinds.RoleMaterialized => Read<RoleMaterializedV1>(json, dto =>
+                    new RoleMaterialized(new RoleInstance(new RoleId(dto.Role), new ProfileId(dto.Profile), dto.Session))),
                 EventKinds.AuthorityEnvelopeChanged => Read<AuthorityEnvelopeChangedV1>(json, dto =>
                     new AuthorityEnvelopeChanged(
                         new SemanticRevisionId(PayloadMapper.ParseGuid(dto.SemanticRevisionId)),
@@ -284,10 +220,6 @@ internal static class EventCodec
                         dto.Reason)),
                 EventKinds.PolicyDecisionRecorded => Read<PolicyDecisionRecordedV1>(json, dto =>
                     new PolicyDecisionRecorded(PayloadMapper.ToDomain(dto.Decision))),
-                EventKinds.VerificationRecorded when schemaVersion == 1 => Read<VerificationRecordedV1>(json, dto =>
-                    new VerificationRecorded(PayloadMapper.ToDomain(dto.Run))),
-                EventKinds.VerificationRecorded when schemaVersion == 2 => Read<VerificationRecordedV2>(json, dto =>
-                    new VerificationRecorded(PayloadMapper.ToDomain(dto.Run))),
                 EventKinds.VerificationRecorded => Read<VerificationRecordedV3>(json, dto =>
                     new VerificationRecorded(PayloadMapper.ToDomain(dto.Run))),
                 EventKinds.GateOpened => Read<GateOpenedV1>(json, dto =>
@@ -296,10 +228,16 @@ internal static class EventCodec
                     new GateDecided(PayloadMapper.ToDomain(dto.Decision))),
                 EventKinds.ReclassificationRecorded => Read<ReclassificationRecordedV1>(json, dto =>
                     new ReclassificationRecorded(PayloadMapper.ToDomain(dto.Reclassification), PayloadMapper.ToDomain(dto.Revision))),
+                EventKinds.NoChangeReported => Read<NoChangeReportedV1>(json, dto =>
+                    new NoChangeReported(PayloadMapper.ToDomain(dto.Disposition), PayloadMapper.ToDomain(dto.Revision))),
                 EventKinds.ReviewRequested => Read<ReviewRequestedV1>(json, dto =>
                     new ReviewRequested(PayloadMapper.ToDomain(dto.Request))),
                 EventKinds.ProofContractRecorded => Read<ProofContractRecordedV1>(json, dto =>
                     new ProofContractRecorded(PayloadMapper.ToDomain(dto.Contract))),
+                EventKinds.ExecutionDelegated => Read<ExecutionDelegatedV1>(json, dto =>
+                    new ExecutionDelegated(PayloadMapper.ToDomain(dto.Delegation))),
+                EventKinds.ExecutionReturned => Read<ExecutionReturnedV1>(json, dto =>
+                    new ExecutionReturned(PayloadMapper.ToDomain(dto.Handback))),
                 EventKinds.ProofRecorded => Read<ProofRecordedV1>(json, dto =>
                     new ProofRecorded(PayloadMapper.ToDomain(dto.Proof))),
                 EventKinds.ReviewRecorded => Read<ReviewRecordedV1>(json, dto =>
@@ -338,20 +276,18 @@ internal static class EventCodec
     }
 
     private static EncodedPayload Write<T>(string kind, T dto)
-        => Write(kind, CurrentPayloadVersion, dto);
+        => new(kind, VersionOf(kind), JsonSerializer.Serialize(dto, Json));
 
-    private static EncodedPayload Write<T>(string kind, int version, T dto)
-        => new(kind, version, JsonSerializer.Serialize(dto, Json));
-
-    private static int[] SupportedVersions(string kind)
+    /// <summary>The one payload version of a kind: what is written, and all that is read.</summary>
+    private static int VersionOf(string kind)
         => kind switch
         {
-            EventKinds.VerificationRecorded => [1, 2, VerificationPayloadVersion],
-            EventKinds.TaskCreated => [1, TaskCreatedPayloadVersion, TaskCreatedWhatPayloadVersion, TaskCreatedHowPayloadVersion, TaskCreatedReviewPayloadVersion, TaskCreatedProvePayloadVersion],
-            _ => [CurrentPayloadVersion],
+            EventKinds.TaskCreated => TaskCreatedPayloadVersion,
+            EventKinds.VerificationRecorded => VerificationPayloadVersion,
+            _ => CurrentPayloadVersion,
         };
 
-    // Decode dispatches on (kind, version) to the matching DTO type and mapping.
+    // Decode dispatches on the kind, whose version has been checked, to the matching DTO type and mapping.
     private static DomainEvent Read<TDto>(string json, Func<TDto, DomainEvent> map)
         where TDto : class
     {

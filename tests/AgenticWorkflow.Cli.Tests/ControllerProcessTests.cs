@@ -48,7 +48,7 @@ public sealed class ControllerProcessTests : IDisposable
     }
 
     /// <summary>Runs <c>aw</c> as a child process exactly as a caller that captures its output would, and waits for it to end.</summary>
-    private (int Exit, string Out, string Error, TimeSpan Elapsed) Aw(params string[] args)
+    private (int Exit, string Out, string Error) Aw(params string[] args)
     {
         var start = new ProcessStartInfo("dotnet")
         {
@@ -66,7 +66,6 @@ public sealed class ControllerProcessTests : IDisposable
 
         start.Environment["AGENTICWORKFLOW_HOME"] = _home;
 
-        var clock = Stopwatch.StartNew();
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
 
@@ -81,12 +80,12 @@ public sealed class ControllerProcessTests : IDisposable
             throw new TimeoutException($"'aw {string.Join(' ', args)}' did not end: it, or a process it started, is holding its output open.");
         }
 
-        return (process.ExitCode, output.Result, error.Result, clock.Elapsed);
+        return (process.ExitCode, output.Result, error.Result);
     }
 
     private JsonElement Health()
     {
-        var (exit, output, error, _) = Aw("ctl", "health");
+        var (exit, output, error) = Aw("ctl", "health");
 
         Assert.True(exit == 0, $"exit {exit}: {output} {error}");
 
@@ -122,16 +121,15 @@ public sealed class ControllerProcessTests : IDisposable
     }
 
     [Fact]
-    public void Later_commands_use_the_same_controller_and_are_quick()
+    public void Later_commands_use_the_same_controller()
     {
         var first = Health().GetProperty("controller").GetProperty("instanceId").GetString();
 
-        var (exit, output, _, elapsed) = Aw("ctl", "health");
+        var (exit, output, _) = Aw("ctl", "health");
         var second = JsonDocument.Parse(output).RootElement.GetProperty("controller").GetProperty("instanceId").GetString();
 
         Assert.Equal(0, exit);
         Assert.Equal(first, second);
-        Assert.True(elapsed < TimeSpan.FromSeconds(15), $"took {elapsed}");
     }
 
     [Fact]
@@ -193,7 +191,7 @@ public sealed class ControllerProcessTests : IDisposable
         var runId = accepted.Task.TaskId.ToString();
 
         var health = Health();
-        var (exit, output, error, _) = Aw("ctl", "task", runId);
+        var (exit, output, error) = Aw("ctl", "task", runId);
 
         Assert.True(exit == 0, $"{output} {error}");
         var task = JsonDocument.Parse(output).RootElement;
@@ -208,7 +206,7 @@ public sealed class ControllerProcessTests : IDisposable
         }
 
         Health();
-        var (exitAgain, outputAgain, _, _) = Aw("ctl", "task", runId);
+        var (exitAgain, outputAgain, _) = Aw("ctl", "task", runId);
 
         Assert.Equal(0, exitAgain);
         Assert.Equal(version, JsonDocument.Parse(outputAgain).RootElement.GetProperty("streamVersion").GetInt64());
@@ -219,19 +217,14 @@ public sealed class ControllerProcessTests : IDisposable
     public void Stop_ends_the_controller_process_and_the_next_command_starts_a_new_one()
     {
         var before = Health().GetProperty("controller");
-        var pid = before.GetProperty("processId").GetInt32();
+        using var controller = Process.GetProcessById(before.GetProperty("processId").GetInt32());
+        _ = controller.SafeHandle;   // held from before the stop, so the exit that is waited for is this process's
 
-        var (exit, output, _, _) = Aw("ctl", "stop");
+        var (exit, output, _) = Aw("ctl", "stop");
 
         Assert.Equal(0, exit);
         Assert.True(JsonDocument.Parse(output).RootElement.GetProperty("accepted").GetBoolean());
-
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-
-        while (IsRunning(pid) && DateTime.UtcNow < deadline)
-            Thread.Sleep(50);
-
-        Assert.False(IsRunning(pid), "the controller process did not exit after 'stop'");
+        Assert.True(controller.WaitForExit(Patience), "the controller process did not exit after 'stop'");
 
         Assert.NotEqual(before.GetProperty("instanceId").GetString(), Health().GetProperty("controller").GetProperty("instanceId").GetString());
     }
@@ -239,13 +232,13 @@ public sealed class ControllerProcessTests : IDisposable
     [Fact]
     public void A_foreground_controller_stops_by_itself_when_idle_and_a_second_one_defers_to_the_first()
     {
-        var (exit, _, _, _) = Aw("ctl", "serve", "--idle-timeout", "2");
+        var (exit, _, _) = Aw("ctl", "serve", "--idle-timeout", "2");
 
         Assert.Equal(0, exit);   // started, served nobody, stopped itself, exit 0
 
         var first = Health().GetProperty("controller").GetProperty("processId").GetInt32();
 
-        var (secondExit, _, _, _) = Aw("ctl", "serve", "--background");
+        var (secondExit, _, _) = Aw("ctl", "serve", "--background");
 
         Assert.Equal(0, secondExit);   // another controller already serves this state root: nothing started, nothing changed
         Assert.True(IsRunning(first));

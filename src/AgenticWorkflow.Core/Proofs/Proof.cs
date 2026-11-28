@@ -8,7 +8,7 @@ namespace AgenticWorkflow.Core.Proofs;
 /// One formal proof that was recorded: the <see cref="Report"/> the independent prover submitted over a Proof Contract, with the provenance that makes it count. It is
 /// bound to exactly the state it judged (the contract, the semantic revision, the implementation revision, the verification run and, when REVIEW is required, the review
 /// it was given); any change makes it historical, and a historical proof is never deleted and never satisfies the requirement. It records WHO proved (the prover's profile
-/// and its own native session, which must differ from the implementer's, from every reviewer's and from every earlier prover's) and what the proof cost. It holds no
+/// and its own native session, which must differ from the working agent's, from every reviewer's and from every earlier prover's) and what the proof cost. It holds no
 /// transcript and no hidden reasoning.
 /// </summary>
 public sealed record Proof
@@ -26,7 +26,7 @@ public sealed record Proof
         string reportHash,
         ProfileId proverProfile,
         string proverSession,
-        string implementerSession,
+        string workingAgentSession,
         SemanticRevisionId semanticRevisionId,
         ImplementationRevisionId implementationRevisionId,
         VerificationRunId verificationRunId,
@@ -59,7 +59,7 @@ public sealed record Proof
         ReportHash = reportHash;
         ProverProfile = Guard.NotNull(proverProfile, nameof(proverProfile));
         ProverSession = ProofText.Bounded(proverSession, MaxSessionLength, nameof(proverSession));
-        ImplementerSession = ProofText.Bounded(implementerSession, MaxSessionLength, nameof(implementerSession));
+        WorkingAgentSession = ProofText.Bounded(workingAgentSession, MaxSessionLength, nameof(workingAgentSession));
         SemanticRevisionId = semanticRevisionId;
         ImplementationRevisionId = implementationRevisionId;
         VerificationRunId = verificationRunId;
@@ -94,11 +94,11 @@ public sealed record Proof
     /// <summary>The profile the Prover role was explicitly bound to.</summary>
     public ProfileId ProverProfile { get; }
 
-    /// <summary>The prover's own native conversation. Never the implementer's, never a reviewer's, never an earlier prover's.</summary>
+    /// <summary>The prover's own native conversation. Never the working agent's, never a reviewer's, never an earlier prover's.</summary>
     public string ProverSession { get; }
 
-    /// <summary>The implementer's native conversation at the time, recorded so independence is checkable from the history alone.</summary>
-    public string ImplementerSession { get; }
+    /// <summary>The working agent's native conversation at the time, recorded so independence is checkable from the history alone.</summary>
+    public string WorkingAgentSession { get; }
 
     public SemanticRevisionId SemanticRevisionId { get; }
 
@@ -140,7 +140,7 @@ public sealed record Proof
            && ReportHash == other.ReportHash
            && ProverProfile == other.ProverProfile
            && ProverSession == other.ProverSession
-           && ImplementerSession == other.ImplementerSession
+           && WorkingAgentSession == other.WorkingAgentSession
            && SemanticRevisionId == other.SemanticRevisionId
            && ImplementationRevisionId == other.ImplementationRevisionId
            && VerificationRunId == other.VerificationRunId
@@ -167,10 +167,10 @@ public enum ProofStatus
     /// <summary>The latest proof passed but the task changed since (contract, semantics, implementation, verification or review): historical, it satisfies nothing.</summary>
     PassedStale,
 
-    /// <summary>The latest proof failed and still describes the task: the implementer has not yet answered it.</summary>
+    /// <summary>The latest proof failed and still describes the task: the working agent has not yet answered it.</summary>
     Failed,
 
-    /// <summary>The latest proof was inconclusive and still describes the task: the implementer has not yet answered it.</summary>
+    /// <summary>The latest proof was inconclusive and still describes the task: the working agent has not yet answered it.</summary>
     Inconclusive,
 
     /// <summary>The latest proof did not pass, and the task has changed since: a fresh proof is due once the work is verified (and reviewed, when required).</summary>

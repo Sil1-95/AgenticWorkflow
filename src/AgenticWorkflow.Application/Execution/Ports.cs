@@ -121,10 +121,10 @@ public sealed record AgentSessionRequest(ProfileId Profile, string WorkspacePath
 {
     /// <summary>
     /// What the session is for. A runtime launches a <see cref="AgentSessionPurpose.Review"/> session with the reviewer's own, read-only configuration and offers it
-    /// only the review-report capability, even when the reviewer profile is the very profile the implementer uses (the binding is explicit; the configuration is not shared).
+    /// only the review-report capability, even when the reviewer profile is the very profile the Primary or the Worker uses (the binding is explicit; the configuration is not shared).
     /// A <see cref="AgentSessionPurpose.Prove"/> session is the same for the prover: its own read-only configuration and only the proof-report capability.
     /// </summary>
-    public AgentSessionPurpose Purpose { get; init; } = AgentSessionPurpose.Implementation;
+    public AgentSessionPurpose Purpose { get; init; } = AgentSessionPurpose.Primary;
 
     /// <summary>
     /// Optional: the controller's checks, so a runtime that can observe the agent's own executions may report those that
@@ -155,14 +155,20 @@ public interface IAgentStartupInteractions
 /// <summary>What a requested session is for.</summary>
 public enum AgentSessionPurpose
 {
-    /// <summary>The working agent: edits, repairs, and may raise the workflow signals.</summary>
-    Implementation,
+    /// <summary>
+    /// The Primary: the continuous, resumable session that receives the task and owns it. It may raise the workflow signals and, when the task's execution
+    /// strategy allows, delegate execution; it edits unless that strategy requires delegation.
+    /// </summary>
+    Primary,
 
     /// <summary>The independent reviewer: a fresh conversation that reads the implementation and submits exactly one structured report.</summary>
     Review,
 
     /// <summary>The independent prover: a fresh, read-only conversation that judges the Proof Contract claim by claim and submits exactly one structured proof.</summary>
     Prove,
+
+    /// <summary>A Worker: a separate, resumable session that performs delegated execution. It edits, repairs, asks, reports evidence and may hand the work back.</summary>
+    Worker,
 }
 
 /// <summary>An agent runtime failed to start, drive or stop a session (as opposed to the agent reporting an outcome).</summary>
@@ -222,7 +228,14 @@ public interface IAgentRuntime
 public sealed record ImplementationState(
     ImplementationFingerprint Fingerprint,
     string BaseIdentity,
-    IReadOnlyDictionary<string, string> PathDigests);
+    IReadOnlyDictionary<string, string> PathDigests)
+{
+    /// <summary>
+    /// The fingerprint of exactly what is in the workspace, which is what an observer inside the agent's session records. It differs from <see cref="Fingerprint"/>
+    /// only where a change the product made for a person is left out of the implementation.
+    /// </summary>
+    public ImplementationFingerprint OnDiskFingerprint { get; init; } = Fingerprint;
+}
 
 /// <summary>Captures the exact implementation state of a workspace without modifying it.</summary>
 public interface IImplementationStateProvider

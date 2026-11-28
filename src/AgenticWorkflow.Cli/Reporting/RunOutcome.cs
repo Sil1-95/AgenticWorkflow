@@ -68,8 +68,20 @@ internal enum RunOutcome
     /// <summary>The proof still failed or was inconclusive after the last permitted agent turn.</summary>
     ProofUnresolved,
 
-    /// <summary>PROVE is required but the implementer never submitted a Proof Contract for the current semantics, even after the one reminder. The verified work is preserved.</summary>
+    /// <summary>PROVE is required and no Proof Contract was bound before implementation: none was submitted after the one reminder, or the project was changed before one existed. The workspace is preserved.</summary>
     ProofContractMissing,
+
+    /// <summary>The agent left the project unchanged and did not conclude that no change is required. Nothing was verified or completed.</summary>
+    UnchangedWithoutConclusion,
+
+    /// <summary>The task requires delegated execution, and the Primary changed the workspace or never delegated. The workflow is BLOCKED; nothing was recorded as implemented.</summary>
+    ExecutionStrategyViolation,
+
+    /// <summary>The Primary delegated execution and no Worker profile is selected, so no Worker could start. The workflow is BLOCKED and can be continued once the role is bound.</summary>
+    WorkerUnbound,
+
+    /// <summary>The Primary delegated execution and the selected Worker could not be started. Nothing was delegated; the workflow is BLOCKED and can be continued once it can be.</summary>
+    WorkerUnavailable,
 }
 
 /// <summary>
@@ -137,7 +149,7 @@ internal static class ExitCodes
     /// <summary>The HOW stage was violated (work before approval, or a required HOW never proposed): the run is BLOCKED and nothing was recorded as implemented.</summary>
     public const int HowStageViolation = 23;
 
-    /// <summary>An independent REVIEW is required and the reviewer role is not bound to a profile: nothing could review. Configure <c>reviewerProfile</c>, then <c>aw continue</c>.</summary>
+    /// <summary>An independent REVIEW is required and the reviewer role is not bound to a profile: nothing could review. Bind the role with <c>aw bind</c>, then <c>aw continue</c>.</summary>
     public const int ReviewerUnbound = 24;
 
     /// <summary>The independent reviewer changed the workspace: the run is BLOCKED and nothing was absorbed or reverted.</summary>
@@ -146,7 +158,7 @@ internal static class ExitCodes
     /// <summary>The independent review still required changes after the last permitted agent turn.</summary>
     public const int ReviewUnresolved = 26;
 
-    /// <summary>Formal PROVE is required and the prover role is not bound to a profile: nothing could prove. The work is preserved; late binding is unsupported.</summary>
+    /// <summary>Formal PROVE is required and the prover role is not bound to a profile: nothing could prove. The work is preserved. Bind the role with <c>aw bind</c>, then <c>aw continue</c>.</summary>
     public const int ProverUnbound = 27;
 
     /// <summary>The independent prover changed the workspace: the run is BLOCKED and nothing was absorbed or reverted.</summary>
@@ -155,7 +167,7 @@ internal static class ExitCodes
     /// <summary>The proof still failed or was inconclusive after the last permitted agent turn.</summary>
     public const int ProofUnresolved = 29;
 
-    /// <summary>PROVE is required but no Proof Contract was submitted for the current semantics after the one reminder: the run is BLOCKED, the work preserved.</summary>
+    /// <summary>PROVE is required and no Proof Contract was bound before implementation: the run is BLOCKED, the workspace preserved.</summary>
     public const int ProofContractMissing = 30;
 
     /// <summary>No healthy controller could be reached or started (<c>aw ctl</c>); nothing was changed.</summary>
@@ -166,6 +178,18 @@ internal static class ExitCodes
 
     /// <summary><c>aw doctor</c> found at least one failing check: something that prevents normal operation. Warnings alone exit 0.</summary>
     public const int DiagnosisFailed = 33;
+
+    /// <summary>The Primary of a task that requires delegation changed the workspace or never delegated: the run is BLOCKED and nothing was recorded as implemented.</summary>
+    public const int ExecutionStrategyViolation = 34;
+
+    /// <summary>The Primary delegated and no Worker profile is selected: the run is BLOCKED until the role is bound ('aw bind') or the work is continued without one.</summary>
+    public const int WorkerUnbound = 35;
+
+    /// <summary>The Primary delegated and the selected Worker could not be started: the run is BLOCKED, nothing delegated, until it can be launched and the work is continued.</summary>
+    public const int WorkerUnavailable = 36;
+
+    /// <summary>The agent left the project unchanged without concluding that no change is required: the run is BLOCKED and nothing was verified or completed.</summary>
+    public const int NoProjectChangeObserved = 37;
 
     /// <summary>The conventional "terminated by Ctrl+C" code.</summary>
     public const int Cancelled = 130;
@@ -193,6 +217,10 @@ internal static class ExitCodes
         RunOutcome.ProverModifiedWorkspace => ProverModifiedWorkspace,
         RunOutcome.ProofUnresolved => ProofUnresolved,
         RunOutcome.ProofContractMissing => ProofContractMissing,
+        RunOutcome.UnchangedWithoutConclusion => NoProjectChangeObserved,
+        RunOutcome.ExecutionStrategyViolation => ExecutionStrategyViolation,
+        RunOutcome.WorkerUnbound => WorkerUnbound,
+        RunOutcome.WorkerUnavailable => WorkerUnavailable,
         _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unknown run outcome."),
     };
 }
@@ -238,6 +266,10 @@ internal static class RunOutcomeClassifier
             DirectRunStatus.ProverModifiedWorkspace => RunOutcome.ProverModifiedWorkspace,
             DirectRunStatus.ProofUnresolved => RunOutcome.ProofUnresolved,
             DirectRunStatus.ProofContractMissing => RunOutcome.ProofContractMissing,
+            DirectRunStatus.UnchangedWithoutConclusion => RunOutcome.UnchangedWithoutConclusion,
+            DirectRunStatus.ExecutionStrategyViolation => RunOutcome.ExecutionStrategyViolation,
+            DirectRunStatus.WorkerUnbound => RunOutcome.WorkerUnbound,
+            DirectRunStatus.WorkerUnavailable => RunOutcome.WorkerUnavailable,
             _ => RunOutcome.RuntimeError,
         };
     }

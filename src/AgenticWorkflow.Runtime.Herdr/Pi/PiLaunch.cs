@@ -30,23 +30,19 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
     private readonly int _programLength;
     private readonly string? _expectedModel;
     private readonly string? _expectedReasoning;
-    private readonly IReadOnlyList<string> _deniedCommands;
     private readonly TimeSpan _reportTimeout;
 
     /// <param name="programLength">How many leading elements of the launch line are the program itself (the executable, and the script it runs).</param>
     /// <param name="expectedModel">The provider-qualified model the session was asked to start with, or null when the profile chose none (Pi's own setting applies).</param>
     /// <param name="expectedReasoning">The thinking level the session was asked to start with, or null when the profile chose none.</param>
-    /// <param name="deniedCommands">Shell command prefixes the session refuses before they run (lower case, words separated by single spaces).</param>
     /// <param name="reportTimeout">How long to wait for Pi's own start-up report once it is ready; 20 seconds when null.</param>
-    public PiChannelHarness(int programLength, string? expectedModel, string? expectedReasoning, IReadOnlyList<string> deniedCommands, TimeSpan? reportTimeout = null)
+    public PiChannelHarness(int programLength, string? expectedModel, string? expectedReasoning, TimeSpan? reportTimeout = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(programLength, 1);
-        ArgumentNullException.ThrowIfNull(deniedCommands);
 
         _programLength = programLength;
         _expectedModel = expectedModel;
         _expectedReasoning = expectedReasoning;
-        _deniedCommands = deniedCommands;
         _reportTimeout = reportTimeout ?? DefaultReportTimeout;
     }
 
@@ -64,7 +60,15 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
 
         File.WriteAllText(
             Path.Combine(directory, BridgeFile),
-            JsonSerializer.Serialize(new { hook = Path.GetFullPath(hookExecutable), channel = directory, mcp = offers.Any, deniedCommands = _deniedCommands }));
+            JsonSerializer.Serialize(new
+            {
+                hook = Path.GetFullPath(hookExecutable),
+                channel = directory,
+                mcp = offers.Any,
+
+                // The hook is asked before every shell command, and, in a session that can be locked, before every tool while the lock file exists.
+                guard = new { arguments = new[] { ToolGuardHook.ModeArgument }.Concat(offers.AlsoProhibited), lockFile = offers.Guard ? ImplementationLock.PathIn(directory) : null },
+            }));
 
         return new ChannelLaunchFiles(extensionPath, null);
     }
@@ -83,7 +87,7 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
     /// Pi accepts a model or thinking level it cannot honour by warning and using another (and clamps a thinking level the model does not support), so what it reports
     /// about itself is compared with what was asked for. A missing report is a failure too: a launch that cannot be verified is not used.
     /// </summary>
-    public async Task<string?> VerifyStartedAsync(string directory, string sessionId, CancellationToken cancellationToken)
+    public async Task<string?> VerifyStartedAsync(string directory, string sessionId, ChannelOffers offers, CancellationToken cancellationToken)
     {
         // Pi reports itself ready as soon as it is idle, which can be a moment before its extensions have run their start-up handlers: the report is waited for, boundedly.
         var deadline = DateTime.UtcNow + _reportTimeout;
@@ -118,6 +122,9 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
         if (_expectedReasoning is not null && !string.Equals(report.Thinking, _expectedReasoning, StringComparison.Ordinal))
             return $"Pi started with reasoning '{report.Thinking ?? "none"}', not the requested '{_expectedReasoning}'";
 
+        if (!report.Guard)
+            return "Pi's AgenticWorkflow extension could not reach its guard (can the hook program not be started?), so the session could not be held back";
+
         return null;
     }
 
@@ -131,6 +138,10 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
 
         [JsonPropertyName("thinking")]
         public string? Thinking { get; init; }
+
+        /// <summary>True when the extension asked the guard to refuse the workflow's own command line and it did.</summary>
+        [JsonPropertyName("guard")]
+        public bool Guard { get; init; }
     }
 }
 
@@ -170,19 +181,17 @@ public static class PiLaunch
     public static IReadOnlyList<string> ReadOnlyTools { get; } = ["read", "grep", "find", "ls"];
 
     /// <summary>
-    /// A native, interactive Pi session: the program, the profile's model and reasoning as separate arguments (exactly what was asked for, or nothing), and for a reviewer or
-    /// prover the read-only tool allowlist. Pi has no permission prompts to configure and none is bypassed; no prompt is passed (the session starts idle and every task arrives as a turn).
+    /// A native, interactive Pi session: the program, the profile's model and reasoning as separate arguments (exactly what was asked for, or nothing), and for a session that must not write
+    /// (a reviewer, a prover, a Primary that must delegate) the read-only tool allowlist. Pi has no permission prompts to configure and none is bypassed; no prompt is passed (the session starts idle and every task arrives as a turn).
     /// </summary>
     /// <param name="program">The executable and any script it runs (<c>node</c> and Pi's <c>cli.js</c>), resolved by the caller, never a shell shim.</param>
     /// <param name="evidence">The workflow signals this session is offered; its channel is the session's extension.</param>
-    /// <param name="deniedCommands">Shell command prefixes the session refuses (see <see cref="PiChannelHarness"/>).</param>
-    /// <param name="readOnly">True for a reviewer or prover.</param>
+    /// <param name="readOnly">True for a session that must not write.</param>
     public static AgentLaunchProfile Profile(
         ProfileId profile,
         IReadOnlyList<string> program,
         ClaudeEvidenceOptions evidence,
-        IReadOnlyList<string> deniedCommands,
-        AgentSessionPurpose purpose = AgentSessionPurpose.Implementation,
+        AgentSessionPurpose purpose = AgentSessionPurpose.Primary,
         string? model = null,
         string? reasoning = null,
         bool readOnly = false)
@@ -213,26 +222,11 @@ public static class PiLaunch
             argv.Add(string.Join(',', ReadOnlyTools));
         }
 
-        var harness = new PiChannelHarness(program.Count, model, reasoning, deniedCommands);
+        var harness = new PiChannelHarness(program.Count, model, reasoning);
 
         return new AgentLaunchProfile(profile, argv, AppName, evidence with { Harness = harness }, new PiConversationLaunch(program.Count), purpose);
     }
 
-    /// <summary>The shell command prefixes a set of Claude-style deny rules (<c>Bash(git commit:*)</c>) names; other rules (the web tools) have no Pi counterpart and are ignored.</summary>
-    public static IReadOnlyList<string> DeniedCommandsOf(IEnumerable<string> denyRules)
-    {
-        ArgumentNullException.ThrowIfNull(denyRules);
-
-        var commands = new List<string>();
-
-        foreach (var rule in denyRules)
-        {
-            if (rule.StartsWith("Bash(", StringComparison.Ordinal) && rule.EndsWith(":*)", StringComparison.Ordinal))
-                commands.Add(string.Join(' ', rule["Bash(".Length..^":*)".Length].Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant());
-        }
-
-        return [.. commands.Distinct(StringComparer.Ordinal)];
-    }
 
     /// <summary>A model or reasoning value is data for one argument, never a flag and never more than one argument.</summary>
     private static string LaunchValue(string value, string name)

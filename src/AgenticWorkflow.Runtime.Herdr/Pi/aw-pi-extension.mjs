@@ -4,12 +4,14 @@
 //   2. when the session calls one of those tools, hand the call to the AgenticWorkflow hook executable together with the session id of Pi's OWN session manager
 //      (never an id the model supplied), so the record is attributed to this session, and stop the turn when the hook says to;
 //   3. report, once, the session id / model / thinking level Pi actually started with, so the controller can refuse a launch that was silently clamped or substituted;
-//   4. refuse a few shell commands (history, remotes, network) before they run: the Pi equivalent of the Claude launch's deny list. It never allows anything Pi would
-//      not, and it never answers a Pi prompt or approves a permission.
+//   4. ask the hook before every shell command (so that none runs the workflow's own command line or a prohibited command) and, while the controller has the session
+//      locked against changes, before every tool, and block whatever it refuses or cannot be asked about. The launch report says whether the hook answered at all.
+//      What is refused is decided by the hook alone, the same for every harness. The extension never allows anything Pi would not, and it never answers a Pi prompt
+//      or approves a permission.
 // It has no network access of its own, writes only the one launch report beside it (outside the workspace) and runs only the hook executable named in pi-bridge.json.
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -18,30 +20,65 @@ const TOOL_PREFIX = "mcp__aw__";
 const HOOK_TIMEOUT_MS = 30000;
 const recorded = new Set();
 
-// Runs the hook exactly as Claude Code's hook is run: one JSON payload on stdin, the channel directory as the only argument, no shell. Resolves with its stdout.
-function runHook(payload) {
+// Runs the hook exactly as Claude Code's hook is run: one JSON payload on stdin, the channel directory as the first argument, no shell. Resolves with its stdout and
+// its exit code, null when it could not be run to its end.
+function runHook(payload, args = []) {
   return new Promise((resolve) => {
-    let out = "";
+    let output = "";
     let child;
     try {
-      child = spawn(bridge.hook, [bridge.channel], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      child = spawn(bridge.hook, [bridge.channel, ...args], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     } catch {
-      resolve("");
+      resolve({ output: "", code: null });
       return;
     }
     const timer = setTimeout(() => child.kill(), HOOK_TIMEOUT_MS);
-    child.stdout.on("data", (chunk) => (out += chunk));
-    child.on("close", () => {
+    child.stdout.setEncoding("utf8"); // a character split between two chunks stays one character
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.on("close", (code) => {
       clearTimeout(timer);
-      resolve(out);
+      resolve({ output, code });
     });
     child.on("error", () => {
       clearTimeout(timer);
-      resolve("");
+      resolve({ output: "", code: null });
     });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(payload));
   });
+}
+
+const UNCHECKED = "AgenticWorkflow: this tool could not be checked, so it was refused.";
+
+// What the guard says about this tool call: whether it answered, and why the call may not run (null when it lets it through). Only a clean, silent answer lets it through.
+async function askGuard(event, ctx) {
+  const { output, code } = await runHook(
+    {
+      session_id: ctx.sessionManager.getSessionId(),
+      hook_event_name: "PreToolUse",
+      tool_name: event.toolName,
+      tool_input: event.input,
+      tool_use_id: event.toolCallId,
+      cwd: ctx.cwd,
+    },
+    bridge.guard.arguments,
+  );
+  const unanswered = { answered: false, refusal: UNCHECKED };
+  if (code !== 0) return unanswered;
+  if (output.trim() === "") return { answered: true, refusal: null };
+  try {
+    const reason = JSON.parse(output).hookSpecificOutput.permissionDecisionReason;
+    return reason ? { answered: true, refusal: reason } : unanswered;
+  } catch {
+    return unanswered;
+  }
+}
+
+// The guard is asked, as for a real call, about a command it always refuses: nothing is run.
+async function guardAnswers(ctx) {
+  const probe = { toolName: "bash", input: { command: "aw --version" }, toolCallId: "aw-guard-probe" };
+  const { answered, refusal } = await askGuard(probe, ctx);
+  return answered && refusal !== null;
 }
 
 function stopsTurn(output) {
@@ -52,33 +89,6 @@ function stopsTurn(output) {
   }
 }
 
-// Words of one shell segment with leading assignments, wrappers and git's own global options removed, the program name reduced to its bare name.
-function normalise(segment) {
-  const words = segment.trim().split(/\s+/).filter(Boolean);
-  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
-  while (words.length > 0 && ["sudo", "env", "command", "exec", "nohup", "time"].includes(words[0].toLowerCase())) words.shift();
-  if (words.length === 0) return "";
-  words[0] = basename(words[0].replace(/\\/g, "/")).replace(/\.exe$/i, "").toLowerCase();
-  if (words[0] === "git") {
-    let i = 1;
-    while (i < words.length && words[i].startsWith("-")) i += ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(words[i]) ? 2 : 1;
-    return ["git", ...words.slice(i)].join(" ").toLowerCase();
-  }
-  return words.join(" ").toLowerCase();
-}
-
-function deniedReason(command) {
-  for (const segment of command.split(/[;&|\n`()]|\$\(/)) {
-    const line = normalise(segment);
-    if (line === "") continue;
-    for (const prefix of bridge.deniedCommands) {
-      if (line === prefix || line.startsWith(prefix + " ")) {
-        return `'${prefix}' is not allowed in an AgenticWorkflow session: history, branches, remotes and the network are not changed from here.`;
-      }
-    }
-  }
-  return null;
-}
 
 export default function (pi) {
   if (bridge.mcp) {
@@ -90,14 +100,16 @@ export default function (pi) {
       sessionId: ctx.sessionManager.getSessionId(),
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       thinking: pi.getThinkingLevel(),
+      guard: await guardAnswers(ctx),
     };
     writeFileSync(join(here, "pi-launch.json"), JSON.stringify(report));
   });
 
-  pi.on("tool_call", async (event) => {
-    if (event.toolName !== "bash") return undefined;
-    const reason = deniedReason(String(event.input?.command ?? ""));
-    return reason ? { block: true, reason } : undefined;
+  pi.on("tool_call", async (event, ctx) => {
+    const locked = bridge.guard.lockFile !== null && existsSync(bridge.guard.lockFile);
+    if (!locked && event.toolName !== "bash") return undefined;
+    const { refusal } = await askGuard(event, ctx);
+    return refusal ? { block: true, reason: refusal } : undefined;
   });
 
   pi.on("tool_result", async (event, ctx) => {
@@ -106,7 +118,7 @@ export default function (pi) {
     if (recorded.has(event.toolCallId)) return;
     recorded.add(event.toolCallId);
 
-    const output = await runHook({
+    const { output } = await runHook({
       session_id: ctx.sessionManager.getSessionId(),
       hook_event_name: "PostToolUse",
       tool_name: event.toolName,

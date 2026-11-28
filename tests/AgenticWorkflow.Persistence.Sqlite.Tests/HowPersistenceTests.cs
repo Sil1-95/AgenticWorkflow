@@ -19,7 +19,7 @@ public sealed class HowPersistenceTests : IDisposable
     /// <summary>1 TaskCreated (maybe forced), 2 GateOpened (how).</summary>
     private static TaskStream Proposing(bool required = false, bool what = false)
     {
-        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, what, required);
+        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, what, required, strategy: ExecutionStrategy.PrimaryOnly);
         stream.OpenHowGate(new GateId(Guid.NewGuid()), Proposal(), At(1));
         return stream;
     }
@@ -44,7 +44,6 @@ public sealed class HowPersistenceTests : IDisposable
         stream.ApproveHow(stream.State.PendingGate!.Id, At(2));
         await SeedAsync(stream);
 
-        Assert.Equal(4, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
         var created = _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1");
         Assert.Contains("\"how_required\":true", created);
         Assert.Contains("\"what_required\":false", created);
@@ -62,27 +61,13 @@ public sealed class HowPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_task_that_does_not_force_the_HOW_is_stored_exactly_as_before_and_a_WHAT_only_one_keeps_its_own_version()
-    {
-        await SeedAsync(TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired));
-        Assert.Equal(2, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
-        Assert.DoesNotContain("how_required", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
-
-        using var other = new TempDatabase();
-        var store = await other.OpenStoreAsync();
-        await PersistAsync(store, TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true));
-        Assert.Equal(3, other.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
-        Assert.DoesNotContain("how_required", other.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
-    }
-
-    [Fact]
     public async Task Both_requirements_round_trip_independently()
     {
         foreach (var (what, how) in new[] { (false, true), (true, false), (true, true) })
         {
             using var db = new TempDatabase();
             var store = await db.OpenStoreAsync();
-            await PersistAsync(store, TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, what, how));
+            await PersistAsync(store, TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, what, how, strategy: ExecutionStrategy.PrimaryOnly));
 
             var state = (await LoadAndReplayAsync(await db.OpenStoreAsync(), TaskOne)).State;
 
@@ -130,7 +115,7 @@ public sealed class HowPersistenceTests : IDisposable
     [Fact]
     public async Task A_combined_WHAT_then_HOW_history_round_trips_in_order()
     {
-        var stream = TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true, howRequired: true);
+        var stream = TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true, howRequired: true, strategy: ExecutionStrategy.PrimaryOnly);
         var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), new WhatProposal("o", "b", "s", null, null, "c", "r", 1), At(1));
         stream.ApproveWhat(what.Id, At(2));
         var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), Proposal(), At(3));
@@ -179,7 +164,7 @@ public sealed class HowPersistenceTests : IDisposable
     [Fact]
     public async Task A_HOW_gate_opened_while_a_required_WHAT_is_unapproved_fails_replay()
     {
-        var stream = TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true, howRequired: true);
+        var stream = TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true, howRequired: true, strategy: ExecutionStrategy.PrimaryOnly);
         var store = await SeedAsync(stream);
         var forged = new Gate(new GateId(Guid.NewGuid()), TaskOne, GateType.How, stream.State.CurrentSemanticRevisionId, null, null, At(1), how: Proposal());
 

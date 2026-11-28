@@ -12,27 +12,33 @@ namespace AgenticWorkflow.Cli.Configuration;
 /// </summary>
 internal static class ProjectResolver
 {
-    public const string DefaultConfigFileName = "agenticworkflow.json";
-
     /// <summary>A path no real file has; asked of the existing scope matcher to learn whether a directory entry is wholly protected.</summary>
     private const string ScopeProbeName = ".aw-scope-probe";
 
-    public static ResolvedProject Resolve(string? workspaceOption, string? configOption, string currentDirectory)
+    /// <summary>Why a configuration the parser accepts still could not be run: a scope or a verification check the direct path refuses. Empty when it could.</summary>
+    public static IReadOnlyList<string> Check(ProjectConfig config)
+    {
+        var problems = new List<string>();
+        BuildScope(config, problems);
+        BuildChecks(config, problems);
+
+        return problems;
+    }
+
+    /// <summary>The project of a workspace, as its configuration (<see cref="ProjectConfigLocation"/>) describes it now.</summary>
+    public static ResolvedProject Resolve(string? workspaceOption, string currentDirectory)
     {
         var workspace = Path.GetFullPath(workspaceOption ?? currentDirectory, currentDirectory).TrimEnd('\\', '/');
 
         if (!Directory.Exists(workspace))
             throw new ConfigurationException($"The workspace '{workspace}' does not exist or is not a directory.");
 
-        var configPath = configOption is null
-            ? Path.Combine(workspace, DefaultConfigFileName)
-            : Path.GetFullPath(configOption, currentDirectory);
+        var configPath = ProjectConfigLocation.Of(workspace);
 
         if (!File.Exists(configPath))
         {
             throw new ConfigurationException(
-                $"No project configuration at '{configPath}'. Create it (see docs/configuration.md) or pass --config <file>. "
-                + "aw never creates or guesses a configuration, and nothing was launched.");
+                $"No project configuration at '{configPath}'. Create it (see docs/configuration.md). aw never guesses a configuration, and nothing was launched.");
         }
 
         byte[] bytes;
@@ -73,11 +79,25 @@ internal static class ProjectResolver
             Convert.ToHexStringLower(SHA256.HashData(bytes)),
             config,
             Toolchain.Find(config.Toolchain)!,
-            config.Catalog.Find(config.Profile)!,
-            scope!,
-            checks,
-            config.ReviewerProfile is null ? null : config.Catalog.Find(config.ReviewerProfile)!,
-            config.ProverProfile is null ? null : config.Catalog.Find(config.ProverProfile)!);
+            RoleProfiles.Of(config),
+            ProtectControlFiles(scope!, workspace, configPath),
+            checks);
+    }
+
+    /// <summary>
+    /// The product's control files are a person's, never an agent's work product: they are protected whatever the project lists
+    /// (<see cref="ProjectControlFiles.ProtectedPaths"/>), and so is the configuration read here where a link leads it to another file of the workspace.
+    /// </summary>
+    private static WorkspaceScope ProtectControlFiles(WorkspaceScope scope, string workspace, string configPath)
+        => Protecting(Protecting(scope, ProjectControlFiles.ProtectedPaths), ProjectConfigLocation.WorkspacePathsOf(workspace, configPath));
+
+    private static WorkspaceScope Protecting(WorkspaceScope scope, IReadOnlyList<string> paths)
+    {
+        var unprotected = paths
+            .Where(path => !scope.Evaluate([path]).Any(violation => violation.Reason == WorkspaceScope.ProtectedReason))
+            .ToList();
+
+        return unprotected.Count == 0 ? scope : new WorkspaceScope(scope.AllowedPaths, [.. scope.ProtectedPaths, .. unprotected]);
     }
 
     /// <summary>
@@ -113,7 +133,7 @@ internal static class ProjectResolver
         {
             var probe = entry.EndsWith('/') ? entry + ScopeProbeName : entry;
 
-            if (scope.Evaluate([probe]).FirstOrDefault() is { Reason: "protected path changed" })
+            if (scope.Evaluate([probe]).FirstOrDefault() is { Reason: WorkspaceScope.ProtectedReason })
                 problems.Add($"'scope.writable' entry '{entry}' is entirely covered by 'scope.protected', so nothing could ever be changed there.");
         }
 

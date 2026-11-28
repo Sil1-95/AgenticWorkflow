@@ -8,8 +8,8 @@ using AgenticWorkflow.Core.Verification;
 namespace AgenticWorkflow.Application.Direct;
 
 /// <summary>
-/// What the independent reviewer is told, and what the implementer is told when the review requires changes. The reviewer's message is the whole of its context:
-/// a deterministic packet rendered from the authoritative task state alone. It never contains a transcript, the implementer's reasoning or an earlier reviewer's
+/// What the independent reviewer is told, and what the working agent is told when the review requires changes. The reviewer's message is the whole of its context:
+/// a deterministic packet rendered from the authoritative task state alone. It never contains a transcript, the working agent's reasoning or an earlier reviewer's
 /// conversation; on a re-review it carries the earlier review's structured findings, which are part of the task state, and nothing else of that review.
 /// </summary>
 internal static class ReviewPrompts
@@ -41,7 +41,7 @@ internal static class ReviewPrompts
         if (!task.Reclassifications.IsEmpty)
         {
             text.AppendLine();
-            text.AppendLine("== Reclassifications (the implementer reported evidence that changed an approved stage; the approved stages above already reflect them) ==");
+            text.AppendLine("== Reclassifications (the working agent reported evidence that changed an approved stage; the approved stages above already reflect them) ==");
             foreach (var reclassification in task.Reclassifications)
             {
                 text.AppendLine($"- {reclassification.StageName} reconsidered. Evidence: {reclassification.Evidence.Trim()} Reason: {reclassification.Reason.Trim()}");
@@ -54,6 +54,14 @@ internal static class ReviewPrompts
         text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
         AppendChangedPaths(text, changedPaths);
 
+        if (task.CurrentNoChange is { } noChange)
+        {
+            text.AppendLine();
+            text.AppendLine("== The conclusion under review: no project change is required ==");
+            text.AppendLine("The working agent changed nothing for the current requirement and concluded that nothing should be changed. What you judge is that conclusion over the repository as it is. It is the agent's claim, not an established fact: check its evidence yourself, and answer CHANGES_REQUIRED if the requested outcome does not hold or a change is required.");
+            text.AppendLine(NoChangeText.Render(noChange));
+        }
+
         text.AppendLine();
         text.AppendLine($"== Verification the controller already holds for exactly this implementation (run {verification.Id}, {verification.Outcome.ToString().ToLowerInvariant()}) ==");
         foreach (var check in verification.Checks)
@@ -62,7 +70,9 @@ internal static class ReviewPrompts
             text.AppendLine($"- {check.CheckId}: {check.Outcome.ToString().ToLowerInvariant()} ({source}). {check.Summary.Trim()}{(string.IsNullOrWhiteSpace(check.EvidenceReason) ? string.Empty : $" [{check.EvidenceReason}]")}");
         }
 
-        text.AppendLine("These results are current and authoritative. Do NOT run the configured checks again: they already ran against exactly this state. Run a command yourself only for a specific, concrete concern the results above do not already answer, and then keep it narrow.");
+        text.AppendLine(verification.Outcome == VerificationOutcome.Unavailable
+            ? "None: the project defines no verification check, so nothing was run and nothing about this implementation is verified. Do not assume it works. Establish what matters by reading the code or by a narrow, targeted check."
+            : "These results are current and authoritative. Do NOT run the configured checks again: they already ran against exactly this state. Run a command yourself only for a specific, concrete concern the results above do not already answer, and then keep it narrow.");
 
         if (!task.Reviews.IsEmpty)
         {
@@ -72,14 +82,14 @@ internal static class ReviewPrompts
             text.AppendLine($"== The previous review (round {previous.Round}, {VerdictName(previous.Verdict)}) and what was done since ==");
             text.AppendLine($"Summary: {previous.Report.Summary.Trim()}");
             RenderFindings(text, previous.Report.Findings);
-            text.AppendLine("The implementer has worked on these findings since. Check what is actually in the repository now; do not assume they were addressed, and do not assume they were not.");
+            text.AppendLine("The working agent has worked on these findings since. Check what is actually in the repository now; do not assume they were addressed, and do not assume they were not.");
         }
 
         text.AppendLine();
         text.AppendLine("== How to review ==");
         text.AppendLine("This is a judgment of the work, not another verification. Decide whether the implementation correctly and completely does what the task and the approved stages above require, and whether it introduces a real defect.");
         text.AppendLine("Block only on a concrete, evidenced problem: wrong or missing behaviour against the requirement, a real bug, a regression, an unsafe or incorrect edge case that matters here, or a gap the verification above does not cover and that you can show.");
-        text.AppendLine("Do NOT block on style, naming, formatting, harmless refactors, speculation, or because you would have designed it differently. Do not reopen the approved WHAT or HOW: judge the work against them. If the evidence shows an approved stage is itself wrong, or something only the human can decide is unsettled, say so as a finding and the implementer will route it; do not decide it yourself.");
+        text.AppendLine("Do NOT block on style, naming, formatting, harmless refactors, speculation, or because you would have designed it differently. Do not reopen the approved WHAT or HOW: judge the work against them. If the evidence shows an approved stage is itself wrong, or something only the human can decide is unsettled, say so as a finding and the working agent will route it; do not decide it yourself.");
         text.AppendLine("Read the code and, where useful, run read-only git commands or a narrow targeted check. You have no capability to edit, commit or change anything, and the controller verifies that the workspace is exactly as you found it.");
         text.AppendLine();
         text.AppendLine($"== How to answer ==");
@@ -97,7 +107,7 @@ internal static class ReviewPrompts
     public static string NotSubmitted()
         => $"Your turn ended without a review being recorded. Reach your verdict and call the `{AgentReviewSubmissionTool}` tool exactly once with verdict, summary and findings. Nothing else records a review.";
 
-    /// <summary>The delta sent to the ORIGINAL implementer conversation when the review required changes: only the authoritative findings, never the reviewer's conversation.</summary>
+    /// <summary>The delta sent to the ORIGINAL working conversation when the review required changes: only the authoritative findings, never the reviewer's conversation.</summary>
     public static string Findings(Review review, bool recovering = false)
     {
         ArgumentNullException.ThrowIfNull(review);
@@ -124,7 +134,11 @@ internal static class ReviewPrompts
 
     /// <summary>How the agent is told it may ask for an independent review. Narrow on purpose: it only ever adds rigor.</summary>
     public static string RequestSignal { get; }
-        = $"{AgentReviewRequestSignal.ToolName}: only for a risk that makes an independent review of your verified work worthwhile (a subtle change to shared behaviour, a security-relevant edit, a change whose correctness your own checks cannot show). It does not stop your turn and cannot be withdrawn. Not for routine work.";
+        = $"{AgentReviewRequestSignal.ToolName}: only for a risk that makes an independent review of your work worthwhile (a subtle change to shared behaviour, a security-relevant edit, a change whose correctness your own checks cannot show). It does not stop your turn and cannot be withdrawn. Not for routine work.";
+
+    /// <summary>How a Worker is told it may recommend an independent review. The same signal as the Primary's: the controller decides, and the Worker approves nothing.</summary>
+    public static string RecommendationSignal { get; }
+        = $"{AgentReviewRequestSignal.ToolName}: recommend an independent review when you found a concrete reason a second judgment would add value (a hidden assumption, a requirement you are unsure of, an architecture or security concern, behaviour your checks cannot show, a need for specialist judgment). The controller decides and starts any reviewer: you approve nothing. It does not stop your turn and cannot be withdrawn. Not for routine work.";
 
     private const string AgentReviewSubmissionTool = AgentReviewSubmission.ToolName;
 

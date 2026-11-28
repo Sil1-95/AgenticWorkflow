@@ -3,15 +3,18 @@ using System.Text.Json;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Runtime.Herdr;
 
 namespace AgenticWorkflow.Cli.Commands;
 
 /// <summary>
-/// <c>aw attach &lt;run-id&gt;</c>: takes a person to the agent's own interface for a run. The agent lives in an isolated Herdr core AgenticWorkflow created and recorded for the run; this finds
-/// that core and the one live agent terminal in it and attaches to it (<c>hc attach</c>), so a permission, a trust question or a login the agent raises can be answered where the agent asks it.
+/// <c>aw attach &lt;run-id&gt;</c>: takes a person to the agent's own interface for a run. The agent lives in an isolated Herdr core AgenticWorkflow created and recorded for the run, or in the
+/// run's task tab on the person's own core; this finds its live agent terminal and attaches to it (<c>hc attach</c>), so a permission, a trust question or a login the agent raises can be
+/// answered where the agent asks it.
 /// With <c>--describe</c> it only reports, as one JSON document, whether such a session exists and what the harness says it is doing. It lists and attaches; it never types, answers or stops
-/// anything, and it only ever names a core in AgenticWorkflow's own namespace. A session it cannot identify with certainty is reported as unavailable, never guessed.
+/// anything, and it only ever names a terminal AgenticWorkflow started: one in a core of its own namespace, or one labelled with this run. A session it cannot identify with certainty is
+/// reported as unavailable, never guessed.
 /// </summary>
 internal sealed class AttachCommand(CliServices services)
 {
@@ -47,40 +50,62 @@ internal sealed class AttachCommand(CliServices services)
         return await AttachAsync(hc, found, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The agent terminal of the run, or why there is none. The run must be held by a process (otherwise its agent has been stopped), and exactly one live agent terminal must exist in its recorded core.</summary>
-    private async Task<(NativeSessionInfo? Found, string? Problem)> FindAsync(RunStore store, AgenticWorkflow.Core.Identity.TaskId runId, string hc, CancellationToken cancellationToken)
+    /// <summary>
+    /// The agent terminal of the run, or why there is none. An isolated core has an agent only while a process holds the run; a task tab keeps its agents after their work, so they
+    /// can be shown at any time. One terminal must be certain: the one the agent said it is waiting in, the only one there is, or the only one not at rest.
+    /// </summary>
+    private async Task<(NativeSessionInfo? Found, string? Problem)> FindAsync(RunStore store, TaskId runId, string hc, CancellationToken cancellationToken)
     {
-        if (!store.IsLive(runId))
+        var shown = store.ReadDisplay(runId).Record;
+        var live = store.IsLive(runId);
+
+        if (shown is null && !live)
             return (null, "No process is working on this run, so there is no agent session to show.");
 
+        var interaction = live ? store.ReadNativeInteraction(runId).Record : null;
+        var sessions = live ? IsolatedSessions(store, runId, interaction) : [];
+
+        if (shown is null && sessions.Count == 0)
+            return (null, "The run has not recorded an agent session yet.");
+
+        var candidates = new List<NativeSessionInfo>();
+
+        if (shown is not null)
+            candidates.AddRange(await HerdrTaskTerminals.FindAsync(shown.Session, runId.ToString(), hc, ListTimeout, cancellationToken).ConfigureAwait(false));
+
+        foreach (var session in sessions)
+            candidates.AddRange(await HerdrNativeSessions.FindAsync(session, hc, ListTimeout, cancellationToken).ConfigureAwait(false));
+
+        if (interaction is { Terminal: { } waiting }
+            && candidates.FirstOrDefault(c => string.Equals(c.Terminal, waiting, StringComparison.Ordinal) || string.Equals(c.Name, waiting, StringComparison.Ordinal)) is { } match)
+        {
+            return (match, null);
+        }
+
+        if (candidates.Count == 1)
+            return (candidates[0], null);
+
+        if (candidates.Count == 0)
+            return (null, "The agent session of this run is not running right now.");
+
+        var busy = candidates.Where(c => c.AgentState is "working" or "blocked").ToList();
+
+        return busy.Count == 1
+            ? (busy[0], null)
+            : (null, "More than one agent terminal is live for this run, so which one to show cannot be told.");
+    }
+
+    private static List<string> IsolatedSessions(RunStore store, TaskId runId, NativeInteractionRecord? interaction)
+    {
         var sessions = new List<string>();
 
         if (store.ReadSupervision(runId).Record is { } supervision)
             sessions.AddRange(supervision.Sessions.Where(HerdrIsolatedCore.IsOwnSessionName));
 
-        var interaction = store.ReadNativeInteraction(runId).Record;
-
         if (interaction?.HostSession is { } named && HerdrIsolatedCore.IsOwnSessionName(named) && !sessions.Contains(named, StringComparer.Ordinal))
             sessions.Add(named);
 
-        if (sessions.Count == 0)
-            return (null, "The run has not recorded an agent session yet.");
-
-        var candidates = new List<NativeSessionInfo>();
-
-        foreach (var session in sessions)
-            candidates.AddRange(await HerdrNativeSessions.FindAsync(session, hc, ListTimeout, cancellationToken).ConfigureAwait(false));
-
-        // The terminal the agent itself said it is waiting in is the one to show, when it is still there; otherwise only a single live agent terminal is certain enough.
-        if (interaction is { Terminal: { } waiting } && candidates.FirstOrDefault(c => string.Equals(c.Terminal, waiting, StringComparison.Ordinal)) is { } match)
-            return (match, null);
-
-        return candidates.Count switch
-        {
-            1 => (candidates[0], null),
-            0 => (null, "The agent session of this run is not running right now."),
-            _ => (null, "More than one agent terminal is live for this run, so which one to show cannot be told."),
-        };
+        return sessions;
     }
 
     private async Task<int> AttachAsync(string hc, NativeSessionInfo found, CancellationToken cancellationToken)

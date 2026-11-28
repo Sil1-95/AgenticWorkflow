@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Revisions;
 
@@ -22,6 +23,12 @@ public enum VerificationOutcome
 {
     Passed,
     Failed,
+
+    /// <summary>
+    /// Nothing could be run: the project has no predefined verification check and no controller sensor found a problem. It is not a pass and nothing treats it as one:
+    /// only a person's ACCEPT can complete work in this state (see <see cref="VerificationRun.AllowsJudgement"/>). Only a whole run can be unavailable, never one check.
+    /// </summary>
+    Unavailable,
 }
 
 /// <summary>Who actually executed the check whose result a <see cref="VerificationCheckResult"/> records.</summary>
@@ -99,7 +106,7 @@ public sealed record AgentObservation
 /// <para>
 /// <see cref="EvidenceReason"/> is the controller's own bounded, single-line reason for that choice (reuse the runtime's record, or
 /// run the check itself). It is diagnostic only and never changes the outcome; it is null for checks that are not subject to reuse
-/// (the scope and workspace-stability sensors) and for results recorded before reasons were kept.
+/// (the scope and workspace-stability sensors).
 /// </para>
 /// </summary>
 public sealed record VerificationCheckResult
@@ -117,6 +124,9 @@ public sealed record VerificationCheckResult
     {
         if (!Enum.IsDefined(outcome))
             throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unknown verification outcome.");
+
+        if (outcome == VerificationOutcome.Unavailable)
+            throw new InvalidVerificationException("A check that ran passed or failed; only a whole verification run with no check can be unavailable.");
 
         Guard.NotBlank(summary, nameof(summary));
         if (summary.Length > MaxSummaryLength)
@@ -166,8 +176,8 @@ public sealed record VerificationCheckResult
 /// One finished lightweight verification of an exact <see cref="ImplementationRevisionId"/>. The evidence binds to
 /// the implementation revision (which already identifies its semantic revision), never to "whatever is current".
 /// <para>
-/// Invariants: at least one check, check ids unique within the run, and <see cref="Outcome"/> is
-/// <see cref="VerificationOutcome.Passed"/> if and only if every check passed.
+/// Invariants: check ids are unique within the run; a run with no check result is exactly a run whose <see cref="Outcome"/> is
+/// <see cref="VerificationOutcome.Unavailable"/>; and a run with results is <see cref="VerificationOutcome.Passed"/> if and only if every check passed.
 /// </para>
 /// </summary>
 public sealed record VerificationRun
@@ -187,8 +197,12 @@ public sealed record VerificationRun
 
         var list = checks.ToImmutableArray();
 
-        if (list.IsEmpty)
-            throw new InvalidVerificationException("A verification run needs at least one check.");
+        if (list.IsEmpty != (outcome == VerificationOutcome.Unavailable))
+        {
+            throw new InvalidVerificationException(list.IsEmpty
+                ? "A verification run with no check result shows nothing: its outcome can only be Unavailable."
+                : "A verification run with check results passed or failed; it cannot be Unavailable.");
+        }
 
         if (list.Any(c => c is null))
             throw new InvalidVerificationException("A verification run cannot contain a null check result.");
@@ -196,7 +210,7 @@ public sealed record VerificationRun
         if (list.Select(c => c.CheckId).Distinct().Count() != list.Length)
             throw new InvalidVerificationException("Check ids must be unique within a verification run.");
 
-        var allPassed = list.All(c => c.Outcome == VerificationOutcome.Passed);
+        var allPassed = !list.IsEmpty && list.All(c => c.Outcome == VerificationOutcome.Passed);
         if (allPassed != (outcome == VerificationOutcome.Passed))
             throw new InvalidVerificationException(
                 $"Verification outcome '{outcome}' is inconsistent with its checks "
@@ -222,11 +236,32 @@ public sealed record VerificationRun
 
     public DateTimeOffset Timestamp { get; }
 
-    /// <summary>The aggregate outcome a set of check results implies.</summary>
+    /// <summary>What this run showed, as a state reason says it: only a run that passed is ever said to have passed.</summary>
+    public string Standing => Outcome switch
+    {
+        VerificationOutcome.Passed => $"verification {Id} passed",
+        VerificationOutcome.Unavailable => $"verification {Id} unavailable: no configured check",
+        _ => $"verification {Id} failed",
+    };
+
+    /// <summary>The aggregate outcome a set of check results implies. No result implies <see cref="VerificationOutcome.Unavailable"/>, never a pass.</summary>
     public static VerificationOutcome AggregateOf(IEnumerable<VerificationCheckResult> checks)
-        => Guard.NotNull(checks, nameof(checks)).All(c => c.Outcome == VerificationOutcome.Passed)
-            ? VerificationOutcome.Passed
-            : VerificationOutcome.Failed;
+    {
+        var list = Guard.NotNull(checks, nameof(checks)).ToList();
+
+        if (list.Count == 0)
+            return VerificationOutcome.Unavailable;
+
+        return list.All(c => c.Outcome == VerificationOutcome.Passed) ? VerificationOutcome.Passed : VerificationOutcome.Failed;
+    }
+
+    /// <summary>
+    /// Whether the work may go on to be judged over this run under <paramref name="acceptance"/> (a review, a proof, and then completion or the ACCEPT gate): it passed, or
+    /// nothing could be run and a person has to accept the result. A run that failed never allows it, and an unavailable one never lets the controller complete a task by itself.
+    /// </summary>
+    public bool AllowsJudgement(AcceptanceRequirement acceptance)
+        => Outcome == VerificationOutcome.Passed
+           || (Outcome == VerificationOutcome.Unavailable && acceptance == AcceptanceRequirement.HumanRequired);
 
     // Value equality across the check list, so replay equality is directly assertable.
     public bool Equals(VerificationRun? other)

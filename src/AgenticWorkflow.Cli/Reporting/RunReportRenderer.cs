@@ -6,6 +6,7 @@ using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Cli.Reporting;
@@ -29,7 +30,7 @@ internal static class RunReportRenderer
     {
         var text = new StringBuilder();
 
-        text.AppendLine(Heading(report.Outcome));
+        text.AppendLine(IsUnverified(report) && report.Outcome == RunOutcome.AwaitingAcceptance ? "NOT VERIFIED (NO CHECKS) - AWAITING ACCEPT" : Heading(report.Outcome));
         text.AppendLine();
 
         AppendMeaning(text, report);
@@ -93,6 +94,7 @@ internal static class RunReportRenderer
 
         if (report.Result.Task is { } snapshot)
         {
+            NoChangeSection.Append(text, snapshot.Task);
             AppendVerification(text, snapshot.Task, report.Outcome);
             ReviewText.Append(text, snapshot.Task);
             ProofText.Append(text, snapshot.Task);
@@ -123,6 +125,10 @@ internal static class RunReportRenderer
         {
             AppendHowStageBlock(text, report.RunId);
         }
+        else if (report.Result.Task?.Task is { } strategyViolated && ExecutionStrategyBlock.IsBlockedBy(strategyViolated))
+        {
+            AppendExecutionStrategyBlock(text, report.RunId);
+        }
         else if (report.Result.Task?.Task is { } failed && RuntimeFailureBlock.IsBlockedBy(failed))
         {
             AppendRuntimeFailureBlock(text, report.RunId);
@@ -131,6 +137,10 @@ internal static class RunReportRenderer
         {
             AppendUnresolvedVerificationBlock(text, report.RunId);
         }
+        else if (report.Result.Task?.Task is { } unchanged && UnchangedWorkspaceBlock.IsBlockedBy(unchanged))
+        {
+            AppendUnchangedWorkspaceBlock(text, report.RunId);
+        }
 
         text.AppendLine();
         text.AppendLine($"Elapsed: {Format.Duration(report.Elapsed)}");
@@ -138,6 +148,8 @@ internal static class RunReportRenderer
 
         return text.ToString();
     }
+
+    private static bool IsUnverified(RunReport report) => report.Result.Task?.Task.CurrentVerification?.Outcome == VerificationOutcome.Unavailable;
 
     public static string Heading(RunOutcome outcome) => outcome switch
     {
@@ -162,22 +174,53 @@ internal static class RunReportRenderer
         RunOutcome.ProverModifiedWorkspace => "BLOCKED - PROVER MODIFIED THE WORKSPACE",
         RunOutcome.ProofUnresolved => "INCOMPLETE - PROOF STILL FAILING",
         RunOutcome.ProofContractMissing => "BLOCKED - PROOF CONTRACT MISSING",
+        RunOutcome.UnchangedWithoutConclusion => "BLOCKED - NO PROJECT CHANGE OBSERVED",
+        RunOutcome.ExecutionStrategyViolation => "BLOCKED - EXECUTION STRATEGY VIOLATED",
+        RunOutcome.WorkerUnbound => "BLOCKED - WORKER NOT BOUND",
+        RunOutcome.WorkerUnavailable => "BLOCKED - WORKER UNAVAILABLE",
         _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unknown run outcome."),
     };
 
     private static void AppendMeaning(StringBuilder text, RunReport report)
     {
+        var noChange = report.Result.Task?.Task.CurrentNoChange is not null;
+
         switch (report.Outcome)
         {
+            case RunOutcome.Completed when noChange:
+                text.AppendLine($"No project change was required: the agent concluded so explicitly, nothing was implemented, and {(IsUnverified(report) ? "the project defines no check to verify it with" : "the controller verified the unchanged working tree")}.");
+                text.AppendLine(report.Result.Task?.Task.Acceptance == AcceptanceRequirement.NotRequired
+                    ? "This run does not require acceptance, so the controller completed it. No gate was opened and no human action is pending."
+                    : "You accepted that conclusion; the task is complete.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.AwaitingAcceptance when noChange:
+                text.AppendLine($"No project change required: the agent concluded so explicitly and nothing was implemented. {(IsUnverified(report) ? "The project defines no verification check, so this conclusion is NOT verified." : "The controller verified the unchanged working tree.")}");
+                text.AppendLine("Nothing is complete yet: judge the reason and the evidence below, then decide.");
+                text.AppendLine("The decision is durable. It does not need the agent session (which has ended) and can be made from any later aw process.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.UnchangedWithoutConclusion:
+                text.AppendLine("The agent ended its turn with the project unchanged and did not conclude that no change is required, so nothing was verified and nothing is complete.");
+                text.AppendLine("A passing check cannot tell that apart from work that was never done. The workspace is as the agent left it.");
+                text.AppendLine();
+                break;
+
             case RunOutcome.Completed:
                 text.AppendLine(report.Result.Task?.Task.Acceptance == AcceptanceRequirement.NotRequired
                     ? "The controller verified the final working tree and this run does not require acceptance, so the controller completed it. No gate was opened and no human action is pending."
-                    : "The controller verified the final working tree and you accepted it; the task is complete.");
+                    : IsUnverified(report)
+                        ? "You accepted work the controller could not verify (the project defines no check); the task is complete."
+                        : "The controller verified the final working tree and you accepted it; the task is complete.");
                 text.AppendLine();
                 break;
 
             case RunOutcome.AwaitingAcceptance:
-                text.AppendLine("The controller verified the final working tree. Nothing is complete yet: the result needs your decision.");
+                text.AppendLine(IsUnverified(report)
+                    ? "The project defines no verification check, so the controller ran nothing: this work is NOT verified. Nothing is complete yet: judge the result yourself, then decide."
+                    : "The controller verified the final working tree. Nothing is complete yet: the result needs your decision.");
                 text.AppendLine("The decision is durable. It does not need the agent session (which has ended) and can be made from any later aw process.");
                 text.AppendLine();
                 break;
@@ -205,6 +248,25 @@ internal static class RunReportRenderer
                 text.AppendLine();
                 break;
 
+            case RunOutcome.ExecutionStrategyViolation:
+                text.AppendLine("This task requires delegated execution, and the Primary changed the workspace itself or ended without delegating, so the run stopped. No implementation was recorded and nothing was verified.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.WorkerUnbound:
+                text.AppendLine("The Primary delegated execution and no profile is selected for the Worker, so no Worker could start. No profile was chosen for it, and the Primary's profile is never used instead.");
+                text.AppendLine("Bind the role explicitly with 'aw bind <run-id> --role worker --profile <profile>' (the project's own profiles are listed by 'aw show'), then 'aw continue <run-id>'. Continuing without a Worker returns the work to the Primary, which decides again.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.WorkerUnavailable:
+                text.AppendLine("The Primary delegated execution and the selected Worker could not be started, so nothing was delegated. No other profile, harness or model was used in its place, and the Primary's conversation is kept.");
+                text.AppendLine(report.Result.Task?.Task.HasMaterialized(WellKnownRoles.Worker) == true
+                    ? "The Worker started earlier in this task, so its profile is fixed: make it launchable (the reason is above), then 'aw continue <run-id>': the Primary's own conversation resumes and decides again."
+                    : "Make the Worker's selected profile launchable (the reason is above), or bind the role to another with 'aw bind <run-id> --role worker --profile <profile>', then 'aw continue <run-id>': the Primary's own conversation resumes and decides again.");
+                text.AppendLine();
+                break;
+
             case RunOutcome.WhatStageViolation:
                 text.AppendLine("The WHAT stage of this run was broken, so the run stopped. No implementation was recorded and nothing was verified.");
                 text.AppendLine();
@@ -224,8 +286,8 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ProverUnbound:
-                text.AppendLine("The work is verified and formal PROVE is required, but the prover role has no explicit profile, so no prover could start. Neither the implementer's nor the reviewer's profile is used instead.");
-                text.AppendLine("No profile was chosen for it. Bind the role explicitly with 'aw bind <run-id> --role prover --profile <profile>' (the project's own profiles are listed by 'aw show'), then 'aw continue <run-id>'; or abort the run. The verified work is kept in the workspace.");
+                text.AppendLine("Formal PROVE is required, but the prover role has no explicit profile, so no prover could start. No other role's profile is used instead.");
+                text.AppendLine("No profile was chosen for it. Bind the role explicitly with 'aw bind <run-id> --role prover --profile <profile>' (the project's own profiles are listed by 'aw show'), then 'aw continue <run-id>'; or abort the run. The work is kept in the workspace.");
                 text.AppendLine();
                 break;
 
@@ -236,14 +298,14 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ProofUnresolved:
-                text.AppendLine("The proof still fails or is inconclusive and the implementer has no turn left to answer it. The workflow remains incomplete.");
+                text.AppendLine("The proof still fails or is inconclusive and the working agent has no turn left to answer it. The workflow remains incomplete.");
                 text.AppendLine("The working tree keeps the agent's last attempt: inspect the proof below, fix it by hand, or start a new, narrower run.");
                 text.AppendLine();
                 break;
 
             case RunOutcome.ProofContractMissing:
-                text.AppendLine("Formal PROVE is required but the implementer did not submit a Proof Contract for the current semantics, even after one reminder. Nothing could be proven; the verified work is preserved in the workspace.");
-                text.AppendLine("No in-place recovery command is available for this block: start a new run (the verified work stays in the workspace) or abort this one.");
+                text.AppendLine("Formal PROVE is required, and its Proof Contract must be recorded before anything is implemented. That did not happen (the reason is below), so the run stopped and nothing was proved.");
+                text.AppendLine("The workspace is preserved. No in-place recovery command is available for this block: abort this run, then start a new one.");
                 text.AppendLine();
                 break;
 
@@ -279,8 +341,8 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ReviewerUnbound:
-                text.AppendLine("The implementation is verified and an independent REVIEW is required, but the reviewer role has no explicit profile, so no review could start. The implementer's profile is never used instead.");
-                text.AppendLine("No profile was chosen for it. Bind the role explicitly with 'aw bind <run-id> --role reviewer --profile <profile>' (the project's own profiles are listed by 'aw show'), then 'aw continue <run-id>'; or abort the run. The verified work is kept in the workspace.");
+                text.AppendLine("An independent REVIEW is required, but the reviewer role has no explicit profile, so no review could start. No other role's profile is ever used instead.");
+                text.AppendLine("No profile was chosen for it. Bind the role explicitly with 'aw bind <run-id> --role reviewer --profile <profile>' (the project's own profiles are listed by 'aw show'), then 'aw continue <run-id>'; or abort the run. The work is kept in the workspace.");
                 text.AppendLine();
                 break;
 
@@ -291,7 +353,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ReviewUnresolved:
-                text.AppendLine("The independent review still requires changes and the implementer has no turn left to repair them. The workflow remains incomplete.");
+                text.AppendLine("The independent review still requires changes and the working agent has no turn left to repair them. The workflow remains incomplete.");
                 text.AppendLine("The working tree keeps the agent's last attempt: inspect the findings below, fix it by hand, or start a new, narrower run.");
                 text.AppendLine();
                 break;
@@ -428,10 +490,17 @@ internal static class RunReportRenderer
         if (task.CurrentImplementationRevision is not { } implementation)
             return task.HasProvisionalWork ? "none recorded (the workspace holds provisional edits that are not an implementation)" : "none recorded";
 
+        if (task.CurrentNoChange is not null)
+            return NoImplementation(implementation);
+
         return task.IsImplementationCurrent
             ? $"current ({Format.ShortFingerprint(implementation.Fingerprint.Value)})"
             : $"STALE ({Format.ShortFingerprint(implementation.Fingerprint.Value)} targets semantic revision {task.SemanticRevisions.First(r => r.Id == implementation.SemanticRevisionId).Ordinal}; historical, kept in the history)";
     }
+
+    /// <summary>How the state a current no-change conclusion is about is named, so it never reads as an implementation. Shared with <c>aw status</c> and <c>aw accept</c>.</summary>
+    public static string NoImplementation(ImplementationRevision revision)
+        => $"none; no project change required (workspace state {Format.ShortFingerprint(revision.Fingerprint.Value)})";
 
     public static string VerificationState(WorkflowTask task)
     {
@@ -450,6 +519,16 @@ internal static class RunReportRenderer
         text.AppendLine("The workflow is BLOCKED, not RUNNING: the HOW stage was violated and nothing is working on this run.");
         text.AppendLine("No in-place recovery command is available. The working tree keeps whatever the agent did: inspect it with git. Nothing was recorded as implemented.");
         text.AppendLine("Cancel it, then start a new run (add --require how to insist on the stage):");
+        text.AppendLine($"  aw abort {runId}");
+    }
+
+    /// <summary>What a person is told when the task's execution strategy was broken and the workflow is BLOCKED (<see cref="ExecutionStrategyBlock"/>). Shared by <c>aw status</c>.</summary>
+    public static void AppendExecutionStrategyBlock(StringBuilder text, TaskId runId)
+    {
+        text.AppendLine();
+        text.AppendLine("The workflow is BLOCKED, not RUNNING: the execution strategy was violated and nothing is working on this run.");
+        text.AppendLine("No in-place recovery command is available. The working tree keeps whatever the agent did: inspect it with git. Nothing was recorded as implemented.");
+        text.AppendLine("Cancel it, then start a new run:");
         text.AppendLine($"  aw abort {runId}");
     }
 
@@ -500,6 +579,16 @@ internal static class RunReportRenderer
         text.AppendLine();
         text.AppendLine("The workflow is BLOCKED, not RUNNING: verification is still failing and nothing is working on this run.");
         text.AppendLine("No in-place recovery command is currently available for this run. The working tree keeps the agent's last attempt: inspect it with git, fix it by hand, or start a new, narrower run.");
+        text.AppendLine("Cancel it:");
+        text.AppendLine($"  aw abort {runId}");
+    }
+
+    /// <summary>What a person is told when the agent left the project unchanged without a conclusion and the workflow is BLOCKED (<see cref="UnchangedWorkspaceBlock"/>). Shared by <c>aw status</c>.</summary>
+    public static void AppendUnchangedWorkspaceBlock(StringBuilder text, TaskId runId)
+    {
+        text.AppendLine();
+        text.AppendLine("The workflow is BLOCKED, not RUNNING: no project change was observed, nothing concluded that none is required, and nothing is working on this run.");
+        text.AppendLine("No in-place recovery command is currently available for this run: start a new run, saying what must change (or that an explicit no-change conclusion is acceptable).");
         text.AppendLine("Cancel it:");
         text.AppendLine($"  aw abort {runId}");
     }
@@ -565,7 +654,7 @@ internal static class RunReportRenderer
     {
         // Completed shows the verification the completion rests on; otherwise the latest one for the current implementation, if any.
         if (task.CurrentImplementationRevision is { } implementation)
-            text.AppendLine($"Implementation: {Format.ShortFingerprint(implementation.Fingerprint.Value)}");
+            text.AppendLine($"Implementation: {(task.CurrentNoChange is null ? Format.ShortFingerprint(implementation.Fingerprint.Value) : NoImplementation(implementation))}");
 
         if (task.CurrentVerification is not { } verification)
         {
@@ -593,10 +682,16 @@ internal static class RunReportRenderer
     /// <summary>
     /// One line per check: result, id, who executed it and, when it was recorded, why (reused from the agent's own run, or executed by the controller).
     /// A reused check adds what was observed: which agent command, which tool use and how long it took. Never any command output.
-    /// Runs recorded before reasons existed, and the controller-only sensors, simply have no reason. Shared with <c>aw status</c>.
+    /// The controller-only sensors simply have no reason. Shared with <c>aw status</c>.
     /// </summary>
     public static void AppendChecks(StringBuilder text, VerificationRun verification)
     {
+        if (verification.Checks.IsEmpty)
+        {
+            text.AppendLine("  no verification check is defined: nothing was run, so the work is not verified");
+            return;
+        }
+
         var width = verification.Checks.Max(c => c.CheckId.Value.Length);
 
         foreach (var check in verification.Checks)

@@ -359,20 +359,19 @@ public sealed class RecoverableContinuationCliTests
     }
 
     [Fact]
-    public async Task Continue_refuses_before_recording_anything_when_the_configuration_changed()
+    public async Task A_hand_edit_of_the_configuration_while_a_task_is_active_fails_it_as_a_protected_change()
     {
         var (harness, runId, _) = await BlockedAsync();
         using var _ = harness;
-        harness.Write("agenticworkflow.json", CliHarness.ValidConfig(maxTurns: 9));
-        var before = (await LoadAsync(harness, runId)).LastSequence;
+        harness.Write(ProjectControlFiles.ConfigPath, CliHarness.ValidConfig(maxTurns: 9));
         harness.ResetOutput();
 
         var exit = await harness.RunAsync("continue", runId.ToString());
 
-        Assert.Equal(2, exit);
-        Assert.Contains("changed since this run started", harness.Error.ToString());
-        Assert.Equal(before, (await LoadAsync(harness, runId)).LastSequence);
-        Assert.Single(harness.Factory.Runtime.StartRequests);
+        Assert.Equal(12, exit);
+        Assert.Contains("protected path changed", Everything(harness));
+        Assert.Contains(ProjectControlFiles.ConfigPath, Everything(harness));
+        Assert.Equal(3, harness.Factory.Settings[^1].MaxTurns);
     }
 
     [Fact]

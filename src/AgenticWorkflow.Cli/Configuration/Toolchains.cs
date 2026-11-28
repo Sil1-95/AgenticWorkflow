@@ -16,6 +16,8 @@ internal sealed record Toolchain(
 {
     private const string CommonNotes =
         "Tooling: you may only run commands that are pre-approved, one plain command per call. Search with `git grep` (not grep/rg/find). "
+        + "Git is for inspection only, run from the working directory as `git status`, `diff`, `log`, `show`, `grep`, `ls-files`, `rev-parse` or `blame` with simple options "
+        + "such as `--stat`, `--oneline` or `-n`: every other Git command, including `git -C <dir>` and `git --no-pager`, is refused. "
         + "Do not chain commands with `;`, `&&` or `|`, and do not redirect output: anything else needs an approval nobody can give and will stop the task. ";
 
     public static Toolchain Dotnet { get; } = new(

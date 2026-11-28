@@ -92,7 +92,7 @@ public sealed class DirectAcceptancePolicyTests
     public async Task Repair_happens_in_the_same_session_before_the_controller_completes()
     {
         var h = await DirectHarness.CreateAsync(acceptance: AcceptanceRequirement.NotRequired);
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), h.Renames());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), h.Renames());
 
         var result = await h.RunAsync();
 
@@ -117,7 +117,7 @@ public sealed class DirectAcceptancePolicyTests
     public async Task Failing_verification_never_completes_either_policy_and_never_opens_a_gate(AcceptanceRequirement acceptance)
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance);
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
 
         // the agent reports "done" on every turn; only the controller's checks matter
         var result = await h.RunAsync(h.Definition(maxTurns: 3));

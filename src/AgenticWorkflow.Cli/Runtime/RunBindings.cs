@@ -1,14 +1,12 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Cli.Runtime;
 
 /// <summary>One role's binding as the run recorded it, in the form a runtime launches from: the profile and exactly the execution configuration recorded with it.</summary>
-/// <param name="IsLegacy">True for a binding recorded before execution configuration existed: it has none recorded, and is launched as it always was (the built-in profile, no model, no reasoning).</param>
-internal sealed record LaunchBinding(RoleId Role, ProfileId Profile, ExecutionConfiguration Execution, bool IsLegacy);
+internal sealed record LaunchBinding(RoleId Role, ProfileId Profile, ExecutionConfiguration Execution);
 
 /// <summary>
 /// The bindings a run launches from, read from the run's own history, never from the project's configuration: a later change to a profile (or its removal) does not reach a run that
@@ -18,71 +16,76 @@ internal sealed class RunBindings
 {
     private readonly IReadOnlyList<LaunchBinding> _bindings;
 
-    public RunBindings(IReadOnlyList<LaunchBinding> bindings) => _bindings = bindings;
+    public RunBindings(IReadOnlyList<LaunchBinding> bindings, ExecutionStrategy strategy = ExecutionStrategy.Adaptive)
+    {
+        _bindings = bindings;
+        ExecutionStrategy = strategy;
+    }
 
     public IReadOnlyList<LaunchBinding> All => _bindings;
 
+    /// <summary>The task's own execution strategy: with the role of a binding, what its session may do.</summary>
+    public ExecutionStrategy ExecutionStrategy { get; }
+
     public LaunchBinding? Find(RoleId role) => _bindings.FirstOrDefault(b => b.Role == role);
 
-    /// <summary>
-    /// The run's recorded bindings. A binding with no recorded execution configuration is a legacy one and is understood only for the one profile that existed then; any other is
-    /// refused rather than guessed.
-    /// </summary>
+    /// <summary>The run's recorded bindings.</summary>
     public static RunBindings From(WorkflowTask task)
-    {
-        var bindings = new List<LaunchBinding>();
-
-        foreach (var binding in task.RoleBindings.Values.OrderBy(b => b.Role.Id.Value, StringComparer.Ordinal))
-        {
-            if (binding.Execution is { } execution)
-            {
-                bindings.Add(new LaunchBinding(binding.Role.Id, binding.Profile.Id, execution, IsLegacy: false));
-            }
-            else if (binding.Profile.Id == AgentProfileEntry.ClaudeCodeLocal.Id)
-            {
-                bindings.Add(new LaunchBinding(binding.Role.Id, binding.Profile.Id, AgentProfileEntry.ClaudeCodeLocal.ToExecution(), IsLegacy: true));
-            }
-            else
-            {
-                throw new ConfigurationException(
-                    $"The run's '{binding.Role.Id}' role is bound to profile '{binding.Profile.Id}', which has no recorded execution configuration and is not a profile this build knows how to launch without one.");
-            }
-        }
-
-        return new RunBindings(bindings);
-    }
+        => new(
+            [
+                .. task.RoleBindings.Values
+                    .OrderBy(b => b.Role.Id.Value, StringComparer.Ordinal)
+                    .Select(b => new LaunchBinding(b.Role.Id, b.Profile.Id, b.Execution)),
+            ],
+            task.ExecutionStrategy);
 }
 
 /// <summary>
-/// What the installed Claude Code says it accepts, read from its own <c>--help</c>: whether it has a model option and which reasoning ("effort") levels it lists. Nothing is assumed
-/// beyond what the program reports, so a build that lacks an option, or drops a level, refuses a profile that asks for it instead of passing a flag it would not understand.
+/// What the installed Claude Code says it accepts, read from its own <c>--help</c>: whether it has a model option, the model names that option's description mentions, and which reasoning
+/// ("effort") levels it lists. Nothing is assumed beyond what the program reports, so a build that lacks an option, or drops a level, refuses a profile that asks for it instead of passing
+/// a flag it would not understand.
 /// </summary>
-internal sealed partial class ClaudeCliCapabilities(bool supportsModel, IReadOnlyList<string>? effortLevels)
+internal sealed partial class ClaudeCliCapabilities(bool supportsModel, IReadOnlyList<string>? effortLevels, IReadOnlyList<string> modelAliases, bool canListModels)
 {
     public bool SupportsModel { get; } = supportsModel;
 
+    /// <summary>Whether the program has every option <see cref="ClaudeModelListing"/> needs to ask it for its models.</summary>
+    public bool CanListModels { get; } = canListModels;
+
     /// <summary>The levels <c>--effort</c> accepts; null when the program has no such option.</summary>
     public IReadOnlyList<string>? EffortLevels { get; } = effortLevels;
+
+    /// <summary>The model names the <c>--model</c> description quotes. Examples the program gives, not the list of models an account may use.</summary>
+    public IReadOnlyList<string> ModelAliases { get; } = modelAliases;
 
     public static ClaudeCliCapabilities Parse(string help)
     {
         ArgumentNullException.ThrowIfNull(help);
 
-        var supportsModel = ModelOption().IsMatch(help);
+        var model = ModelOption().Match(help);
+        IReadOnlyList<string> aliases = model.Success ? [.. QuotedName().Matches(Section(help, model)).Select(name => name.Groups[1].Value).Distinct(StringComparer.Ordinal)] : [];
         IReadOnlyList<string>? levels = null;
 
         if (EffortOption().Match(help) is { Success: true } effort)
         {
-            // The levels are the parenthesised list that follows the option's name, before the next option begins.
-            var description = help[effort.Index..];
-            var next = NextOption().Match(description, effort.Length);
-            var section = next.Success ? description[..next.Index] : description;
-
-            if (Levels().Match(section) is { Success: true } list)
+            // The levels are the parenthesised list that follows the option's name.
+            if (Levels().Match(Section(help, effort)) is { Success: true } list)
                 levels = [.. list.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
         }
 
-        return new ClaudeCliCapabilities(supportsModel, levels);
+        return new ClaudeCliCapabilities(model.Success, levels, aliases, ClaudeModelListing.RequiredOptions.All(option => Offers(help, option)));
+    }
+
+    private static bool Offers(string help, string option)
+        => Regex.IsMatch(help, $@"^\s+(?:-\w,\s+)?{Regex.Escape(option)}(?![\w-])", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    /// <summary>The text of one option: from its name to where the next option begins.</summary>
+    private static string Section(string help, Match option)
+    {
+        var description = help[option.Index..];
+        var next = NextOption().Match(description, option.Length);
+
+        return next.Success ? description[..next.Index] : description;
     }
 
     /// <summary>Asks the program at <paramref name="executable"/> for its help, without a shell and with a time limit. Null when it could not be asked.</summary>
@@ -90,7 +93,16 @@ internal sealed partial class ClaudeCliCapabilities(bool supportsModel, IReadOnl
     {
         try
         {
-            var start = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            var start = new ProcessStartInfo(executable)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),   // not the workspace: asking for help must load nothing of a project
+            };
             start.ArgumentList.Add("--help");
 
             using var process = Process.Start(start);
@@ -127,4 +139,7 @@ internal sealed partial class ClaudeCliCapabilities(bool supportsModel, IReadOnl
 
     [GeneratedRegex(@"\(([A-Za-z0-9_.\- ,]+)\)", RegexOptions.CultureInvariant)]
     private static partial Regex Levels();
+
+    [GeneratedRegex(@"'([A-Za-z0-9][A-Za-z0-9._:\[\]-]*)'", RegexOptions.CultureInvariant)]
+    private static partial Regex QuotedName();
 }

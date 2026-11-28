@@ -17,6 +17,7 @@ internal static class Help
         "answer" => Answer,
         "ctl" => Ctl,
         "project" => Project,
+        "harnesses" => Harnesses,
         "attach" => Attach,
         "doctor" => Doctor,
         _ => Overview,
@@ -26,8 +27,8 @@ internal static class Help
         aw - run one bounded task through a native coding agent, with controller-owned verification and, when you ask for it, a final human ACCEPT.
 
         Usage:
-          aw run [--workspace <dir>] [--config <file>] [--acceptance none|human] [--require what|how|review|prove|what,how,review,prove] [--interactive | --non-interactive] "<task>"
-          aw run [--workspace <dir>] [--config <file>] [--acceptance none|human] [--require what] [--interactive | --non-interactive] --task-file <file>
+          aw run [--workspace <dir>] [--acceptance none|human] [--require what|how|review|prove|what,how,review,prove] [--interactive | --non-interactive] "<task>"
+          aw run [--workspace <dir>] [--acceptance none|human] [--require what] [--interactive | --non-interactive] --task-file <file>
           aw runs [--limit <n>]
           aw status <run-id> [--json]
           aw accept <run-id> [--gate <gate-id>]
@@ -35,12 +36,14 @@ internal static class Help
           aw request-changes <run-id> --feedback "<what to change>" [--gate <gate-id>] [--interactive | --non-interactive]
           aw answer <run-id> --question <question-id> --text "<your answer>" [--interactive | --non-interactive]
           aw continue <run-id> [--interactive | --non-interactive]
-          aw bind <run-id> --role <root|reviewer|prover> --profile <profile-id>
+          aw bind <run-id> --role <primary|worker|reviewer|prover> --profile <profile-id>
           aw abort <run-id>
-          aw show [--workspace <dir>] [--config <file>]
+          aw show [--workspace <dir>]
           aw ctl health | tasks [--limit <n>] | task <task-id> | stop [--force] | send [--request-file <absolute path>]
-          aw project inspect [--workspace <dir>] [--config <file>]
+          aw project inspect [--workspace <dir>]
           aw project init --workspace <dir> --request-file <absolute path>
+          aw project trust-commands | untrust-commands [--workspace <dir>]
+          aw harnesses
           aw attach <run-id> [--describe]
           aw doctor [--workspace <dir>] [--json]
           aw <run|approve|request-changes|answer|accept|abort|continue|bind> ... [--direct]
@@ -50,14 +53,15 @@ internal static class Help
           run              Start a run: agent works, the controller verifies, then the run completes (acceptance none, the default) or the ACCEPT gate opens (acceptance human).
           runs             List the most recent runs (id, state, start time, workspace, task) to find a run id again. Reads the durable state only.
           status           Replay a run's durable event stream and show its state and pending gate (works from any later process).
-          accept           ACCEPT the verified result at the run's gate (acceptance human only); the run completes. No agent or model is involved.
+          accept           ACCEPT the result at the run's gate (acceptance human only); the run completes. No agent or model is involved.
           approve          APPROVE the agent's WHAT proposal (the requirements) or HOW proposal (the implementation strategy); the agent then continues in its own conversation. Completes nothing.
           request-changes  Do not accept / approve: close the gate, give feedback, and continue the work in the agent's own native conversation (resumed when possible).
-          continue         Retry the work of a request-changes whose continuation was blocked by a runtime failure. No new decision, no new revision.
-          bind             Bind a role the run needs (a reviewer or prover an agent asked for) to one of the project's profiles, recorded with the run. Starts nothing; then 'aw continue'.
+          continue         Retry the work a runtime failure blocked (the task's first attempt, or what followed your decision). No new decision, no new revision.
+          bind             Bind a role of a run to one of the project's profiles, or replace the binding of a role that never started; recorded with the run. Starts nothing; then 'aw continue'.
           abort            Cancel a BLOCKED run, or stop at the ACCEPT gate without accepting.
           show             Resolve and validate the project configuration without starting an agent.
           project          Typed project operations for integrations (a Herdr mod): 'inspect' describes a workspace as JSON, 'init' creates its configuration from confirmed choices.
+          harnesses        What each installed harness offers to choose (availability, models, reasoning levels), as JSON. Read-only.
           attach           Attach to the agent's own Herdr session for a run (where its native permissions, trust and login questions are answered), or --describe whether there is one.
           doctor           Diagnose this installation and machine (read-only): version and files, state folder, controller, Git, Herdr, Claude Code, Pi, the cockpit and, inside a project, its profiles.
           ctl              Talk to the local AgenticWorkflow controller (started automatically): typed requests for integrations such as a Herdr mod.
@@ -70,20 +74,36 @@ internal static class Help
         question and awaits your ANSWER; 20 the agent proposed the WHAT and awaits your APPROVAL; 21 the WHAT stage was violated (blocked);
         22 the agent proposed the HOW and awaits your APPROVAL; 23 the HOW stage was violated (blocked); 24 an independent REVIEW is required but no reviewer profile is bound (blocked); 25 the reviewer modified the workspace (blocked);
         26 the independent review still requires changes after the last turn; 27 formal PROVE is required but no prover profile is bound (blocked); 28 the prover modified the workspace (blocked);
-        29 the proof still fails after the last turn; 30 PROVE is required but no Proof Contract was submitted (blocked); 33 doctor found a failing check; 130 cancelled. After an agent reclassification the WHAT/HOW
+        29 the proof still fails after the last turn; 30 PROVE is required but no Proof Contract was submitted (blocked); 33 doctor found a failing check; 34 the execution strategy was violated (blocked); 35 execution was delegated and no Worker profile is bound (blocked); 36 execution was delegated and the selected Worker could not be started (blocked); 130 cancelled. After an agent reclassification the WHAT/HOW
         proposal is revised and the run ends with exit 20 / 22 again ('aw status' shows 'reclassified').
         See docs/cli.md for the command reference and docs/concepts.md for the workflow.
 
         """;
 
     private const string Run = """
-        Usage: aw run [--workspace <dir>] [--config <file>] [--acceptance none|human] [--require what] [--profile <id>] [--reviewer-profile <id>] [--prover-profile <id>] [--interactive | --non-interactive] "<task>"
-               aw run [--workspace <dir>] [--config <file>] [--acceptance none|human] [--require what] [--profile <id>] [--reviewer-profile <id>] [--prover-profile <id>] [--interactive | --non-interactive] --task-file <file>
+        Usage: aw run [--workspace <dir>] [--acceptance none|human] [--require what] [<execution>] [<profiles>] [--interactive | --non-interactive] "<task>"
+               aw run [--workspace <dir>] [--acceptance none|human] [--require what] [<execution>] [<profiles>] [--interactive | --non-interactive] --task-file <file>
+        <profiles>: [--primary-profile <id>] [--worker-profile <id>] [--reviewer-profile <id>] [--prover-profile <id>]
+        <execution>: [--execution adaptive|primary_only|delegate_execution]
 
         Runs one bounded task in the configured workspace. The run id is printed first; use it with 'aw status'.
-        Each role runs under a profile (a harness, a model and a reasoning level) that was named for it: --profile, --reviewer-profile and --prover-profile name one for the root,
-        reviewer and prover roles, and a role you do not name uses the project's own binding ("profile", "reviewerProfile", "proverProfile"), if it has one. The resolved
-        configuration is checked first (the profile exists, its harness can run it, its model and reasoning are accepted) and recorded with the run; nothing is substituted.
+        The configuration is the workspace's .aw/agenticworkflow.json. The settings it resolves to now are recorded with the run and are what the run works from until it
+        ends; later changes concern later runs.
+        Every task is the Primary's: its session starts first and receives the task. Worker, Reviewer and Prover are capabilities that start only when they have a job.
+        --execution says how the work may be composed, else the configuration's "executionStrategy", else adaptive:
+          adaptive            (default) The Primary does the work itself and delegates to a Worker only for a concrete reason, which is recorded. A selected Worker profile is
+                              not a reason. A delegation with no Worker profile selected blocks the run (exit 35) until 'aw bind', then 'aw continue'; one whose Worker
+                              cannot be started blocks it (exit 36) until the profile can be launched, or 'aw bind' replaces a Worker that never started. Nothing is delegated in either case.
+          primary_only        The Primary does the work; no Worker. An independent reviewer or prover still starts when the run requires one.
+          delegate_execution  The Primary owns the task and decides; a Worker, in a conversation of its own (also with the same profile), does the work. A Primary that changes
+                              the workspace or never delegates leaves the run BLOCKED (exit 34).
+        While the Worker works the Primary does not. Work returns to the Primary's own conversation when something has to be decided again (a request for changes, new evidence
+        that a requirement or strategy is wrong, a handback).
+        Each role runs under a profile (a harness, a model and a reasoning level) that was named for it: --primary-profile, --worker-profile,
+        --reviewer-profile and --prover-profile name one, and a role you do not name uses the project's default ("roles" in the configuration), if it has one. Every selection
+        must name a profile the project defines, for a harness this build has, and is recorded with the run. What the run cannot start without (the Primary; the Worker under
+        delegate_execution; a reviewer or prover you required) is also checked now: its program is present and its model and reasoning are accepted. Any other selected
+        profile is checked when a session of it is first wanted, so one that cannot run does not hold up the task. Nothing is substituted.
         Nothing is committed or pushed, and permission requests are never approved or denied on your behalf.
 
         Whether the run needs your final ACCEPT is your explicit choice, recorded with the run: --acceptance, else the configuration's "acceptance", else none.
@@ -100,20 +120,20 @@ internal static class Help
         a simple task is never held up. Nothing is changed in the workspace before approval; if it is, the run is BLOCKED (exit 21).
 
         --require review makes an independent REVIEW mandatory: after the ordinary verification passes, a FRESH reviewer session (a new native conversation that never sees the
-        implementer's transcript) reads the implementation against the approved task and reports PASS or CHANGES_REQUIRED with structured findings. It needs a reviewer
-        profile: --reviewer-profile or 'reviewerProfile' in the project configuration (an explicit binding, never the implementer's profile by default; the same profile is allowed
-        when you write it). Without one the run is refused before anything starts (a review an agent asks for mid-run waits for 'aw bind'). PASS lets the run complete (acceptance none) or open the ACCEPT gate (acceptance human); CHANGES_REQUIRED resumes the ORIGINAL implementer
+        working conversation's transcript) reads the implementation against the approved task and reports PASS or CHANGES_REQUIRED with structured findings. It needs a reviewer
+        profile: --reviewer-profile or 'roles.reviewer' in the project configuration (an explicit binding, never another role's profile by default; the same profile is allowed
+        when you write it). Without one the run is refused before anything starts (a review an agent asks for mid-run waits for 'aw bind'). PASS lets the run complete (acceptance none) or open the ACCEPT gate (acceptance human); CHANGES_REQUIRED resumes the ORIGINAL working conversation
         with the findings, then re-verifies and starts a NEW fresh reviewer. A review is judgment, not verification and not your ACCEPT. The reviewer is read-only: if it changes
         the workspace the run is BLOCKED and nothing is absorbed. REVIEW is independent of WHAT and HOW (--require what,review, how,review, what,how,review). The agent may also
         request a review itself; it can never remove the requirement.
 
-        --require prove makes formal PROVE mandatory: the implementer must submit a structured Proof Contract (1-8 claims, each with an acceptance criterion and evidence
+        --require prove makes formal PROVE mandatory: the working agent must submit a structured Proof Contract (1-8 claims, each with an acceptance criterion and evidence
         requirements drawn from a closed vocabulary: verification:<check>, review:current-pass, observation:<description>); after verification passes (and the review passes,
         when required) a FRESH prover session reads the contract and a deterministic packet, never a transcript, and reports a verdict per claim (pass, fail, inconclusive) citing
         typed evidence. The overall verdict is derived. It needs a prover profile:
-        --prover-profile or 'proverProfile' in the project configuration (an explicit binding; never the implementer's or the reviewer's profile by default). Without one the run
+        --prover-profile or 'roles.prover' in the project configuration (an explicit binding; never another role's profile by default). Without one the run
         is refused before anything starts (a proof an agent asks for mid-run waits for 'aw bind'). A pass lets the run complete or open the ACCEPT gate; a fail or
-        inconclusive proof resumes the ORIGINAL implementer with a bounded delta, then re-verifies (and re-reviews) and starts a NEW fresh prover. The prover is read-only: if it
+        inconclusive proof resumes the ORIGINAL working conversation with a bounded delta, then re-verifies (and re-reviews) and starts a NEW fresh prover. The prover is read-only: if it
         changes the workspace the run is BLOCKED and nothing is absorbed. PROVE is independent of WHAT, HOW and REVIEW, requires none of them and implies none. The agent may also
         request PROVE itself by submitting a contract; it can never remove the requirement.
 
@@ -152,7 +172,7 @@ internal static class Help
 
     private const string Ctl = """
         Usage: aw ctl health [--no-start]
-               aw ctl tasks [--limit <n>] [--no-start]
+               aw ctl tasks [--workspace <dir>] [--limit <n>] [--no-start]
                aw ctl task <task-id> [--no-start]
                aw ctl stop [--force]
                aw ctl send                  (one typed request as JSON on standard input)
@@ -162,10 +182,11 @@ internal static class Help
         yourself: if none is running, 'aw ctl' starts one, waits (up to 20 seconds) until it answers, and then makes the request. Many simultaneous commands start exactly one.
 
           health   The controller's status, identity, version and the protocol versions it speaks.
-          tasks    The most recent tasks (default 20, at most 200), newest first, each with its state, stage and workspace.
+          tasks    The most recent tasks (default 20, at most 200), newest first, each with its state, stage and workspace. Every project's, or with --workspace only the
+                   tasks of that project, however its path is written.
           task     One task's full structured read model: byte-for-byte what 'aw status <task-id> --json' prints.
-          stop     Ask the controller to stop (it also stops by itself after 30 minutes with no client and no agent work). Does nothing when none is running. A controller that is working on
-                   a run refuses unless --force is given; what a forced stop interrupts is durable and is resumed by the next controller.
+          stop     Ask the controller to stop (it also stops by itself after 30 minutes with no client and no agent work) and return once it has. Does nothing when none is running. A
+                   controller that is working on a run refuses unless --force is given; what a forced stop interrupts is durable and is resumed by the next controller.
           send     Sends the one typed request given as JSON on standard input ({"operation": ...}) and prints the reply. The operations are start_task, answer_clarification, approve,
                    request_changes, accept, abort and continue_task, besides the read-only ones; each names the task and gate it decides and the exact state it was shown (see docs/architecture.md).
                    A malformed or unknown request is refused here, before anything is sent.
@@ -173,8 +194,9 @@ internal static class Help
 
         The controller listens only on a local endpoint private to your operating-system user (a named pipe on Windows, a Unix-domain socket on Linux and macOS); it opens no
         network port. The controller owns the runs it works on: it holds each run's lock while an agent works, so no other process can drive the same run (the lock is released by the
-        operating system if the controller dies, and the next controller resumes what can be resumed safely). 'aw status', 'aw runs' and every other read keep working directly. Failures are JSON ({"schemaVersion": 1, "error": {"code": ..., "message": ...}}, as for 'aw status --json') with exit 2 usage, 3 not found, 4 state unreadable, 31 controller unavailable, 32
-        incompatible protocol.
+        operating system if the controller dies, and the next controller resumes what can be resumed safely). 'aw status', 'aw runs' and every other read keep working directly. Failures are JSON ({"schemaVersion": 2, "error": {"code": ..., "message": ...}}, as for 'aw status --json') with exit 2 usage, 3 not found, 4 state unreadable, 31 controller unavailable, 32
+        incompatible protocol. A client and a controller work together only when they speak the same protocol version (this build: 2); otherwise nothing is done, and the
+        controller is stopped with the 'aw' that started it.
         """;
 
     private const string Runs = """
@@ -190,11 +212,11 @@ internal static class Help
     private const string Accept = """
         Usage: aw accept <run-id> [--gate <gate-id>]
 
-        ACCEPTS the verified result at the run's open gate and completes the run. Only runs with acceptance human have a gate; for a run with acceptance none this is
+        ACCEPTS the result at the run's open gate and completes the run. Only runs with acceptance human have a gate; for a run with acceptance none this is
         refused (exit 18), because that run completes by itself and no gate exists. Works from any process, after the run's own process and agent session
         ended; it makes no model call. The decision is the command: nothing else on the line is read as approval.
         It is refused (exit 18, nothing recorded) if there is no open gate, the gate is unknown to the run or already decided, it is stale (the run moved
-        past what it describes), or the working tree is no longer exactly the state that was verified. --gate pins the decision to the gate you reviewed.
+        past what it describes), or the working tree is no longer exactly the state the gate describes. --gate pins the decision to the gate you reviewed.
 
         """;
 
@@ -209,7 +231,7 @@ internal static class Help
         implements afterwards and the controller verifies it (the run completes with acceptance none, or its ACCEPT gate opens with acceptance human).
         Refused (exit 18, nothing recorded) when the gate is unknown to the run, already decided, stale, not a WHAT or HOW proposal, or not the run's open gate.
         If the runtime fails after your approval was recorded, the run is BLOCKED and 'aw continue' retries the same work. To send the proposal back instead use
-        'aw request-changes'; to stop, 'aw abort'. The project's configuration must be unchanged since the run started.
+        'aw request-changes'; to stop, 'aw abort'. The run works from the settings recorded when it started, whatever the project's configuration says now.
 
         """;
 
@@ -222,7 +244,7 @@ internal static class Help
         Closes the open gate as not approved (it can never be accepted afterwards), returns the run to RUNNING under a new semantic
         revision, and continues the work in the agent's own native conversation: it is resumed in a new process and sent only your feedback. Only when it cannot
         be resumed (an explicit, reported fallback) is a fresh session started, which is sent the original task as well. The controller then verifies again and a
-        new ACCEPT gate opens (exit 17). Feedback is bounded (2000 characters). The project's configuration must be unchanged since the run started.
+        new ACCEPT gate opens (exit 17). Feedback is bounded (2000 characters). The run works from the settings recorded when it started, whatever the project's configuration says now.
         If the runtime fails after your decision was recorded, the run is BLOCKED (exit 14, or 11 / 130) and 'aw continue' retries the same work.
 
         """;
@@ -239,29 +261,33 @@ internal static class Help
         Then the controller verifies: the run completes (acceptance none, exit 0) or its ACCEPT gate opens (acceptance human, exit 17).
         Refused (exit 18, nothing recorded) when the question is unknown to the run, already answered, stale, or is not the run's open question; the answer
         is bounded (2000 characters). If the runtime fails after your answer was recorded, the run is BLOCKED and 'aw continue' retries the same work.
-        Cancel the run instead with 'aw abort'. The project's configuration must be unchanged since the run started.
+        The run works from the settings recorded when it started, whatever the project's configuration says now. Cancel the run instead with 'aw abort'.
 
         """;
 
     private const string Continue = """
         Usage: aw continue <run-id> [--interactive | --non-interactive]
 
-        Retries the work you already asked for with 'aw request-changes' (or the answer you gave with 'aw answer', or the approval you gave with 'aw approve') when its continuation could not run because the runtime failed (the run is BLOCKED and
-        'aw status' says so). It is an operational retry, not a decision: it records no new gate decision, no new semantic revision and no new gate, and it takes
+        Retries work a runtime failure interrupted (the run is BLOCKED and 'aw status' says so): the task's own first attempt, or what followed a decision you made with
+        'aw request-changes', 'aw answer' or 'aw approve'. Finishing the work by typing into the agent's own pane does not complete anything: only this retry (the Herdr
+        cockpit's "Resume workflow") puts the workflow back to work, in the same native conversation when it can be. It is an operational retry, not a decision: it records no new gate decision, no new semantic revision and no new gate, and it takes
         no feedback (the recorded feedback is the requirement). The same native conversation is resumed when it can be (same rules as request-changes); the agent
         is told to inspect the workspace and keep correct work, because the interrupted attempt may already have changed it. The controller verifies whatever
         state results and opens a new ACCEPT gate (exit 17). A failure again leaves the run BLOCKED and retryable.
         Only that one state is recoverable: a run that is RUNNING, AWAITING_HUMAN, COMPLETED or CANCELLED, or BLOCKED for another reason (for example a native
-        interaction nobody answered), is refused (exit 18, nothing recorded). The configuration must be unchanged since the run started. Cancel instead with 'aw abort'.
+        interaction nobody answered), is refused (exit 18, nothing recorded). The run works from the settings recorded when it started, whatever the project's configuration
+        says now; a run whose record cannot be used is not continued (exit 4). Cancel instead with 'aw abort'.
 
         """;
 
     private const string Bind = """
-        Usage: aw bind <run-id> --role <root|reviewer|prover> --profile <profile-id>
+        Usage: aw bind <run-id> --role <primary|worker|reviewer|prover> --profile <profile-id>
 
-        Binds a role the run needs and has no binding for to one of the project's profiles (see 'aw show'), and records the execution configuration the profile resolves to now
-        (its harness, model and reasoning). 'aw status' lists the roles a run is missing, for example a reviewer after an agent asked for an independent review. A role is never given a
-        profile that was not named here, and a binding is never replaced: a role already bound to another profile is refused (exit 18); one already bound to this profile is left as it is.
+        Binds a role of one run to one of the project's profiles (see 'aw show'), and records the execution configuration the profile resolves to now (its harness, model and reasoning).
+        'aw status' lists the roles a run is missing, for example a reviewer after an agent asked for an independent review. A role is never given a profile that was not named here.
+        A run keeps what it recorded: editing the configuration changes nothing in it. The profile named here is looked up in the configuration as it is now. This command may replace a role's binding only while the role never started, that is, no agent
+        session of it ever started successfully in this run (a failed launch does not count). The Primary starts with the run and is never replaced. A role that started is refused
+        (exit 18), also if it has since become unavailable. Binding what a role already has is left as it is.
         It starts nothing: continue the run afterwards with 'aw continue'. It is refused while something is working on the run, and for a profile the harness cannot run or cannot honour (exit 2).
 
         """;
@@ -276,22 +302,49 @@ internal static class Help
         """;
 
     private const string Show = """
-        Usage: aw show [--workspace <dir>] [--config <file>]
+        Usage: aw show [--workspace <dir>]
 
-        Validates the project configuration and prerequisites and prints what a run would use. Starts no agent and makes no model call.
+        Validates the project configuration and what a run needs in order to start, and prints what it would use. Starts no agent and makes no model call.
 
         """;
 
     private const string Project = """
-        Usage: aw project inspect [--workspace <dir>] [--config <file>]
+        Usage: aw project inspect [--workspace <dir>]
                aw project init --workspace <dir> --request-file <absolute path>
+               aw project config --workspace <dir>
+               aw project update --workspace <dir> --request-file <absolute path>
+               aw project trust-commands [--workspace <dir>] [--yes] [--fingerprint <fingerprint>] [--json]
+               aw project untrust-commands [--workspace <dir>]
 
-        Typed project operations for an integration that must not read or write project files itself. Both print one JSON document.
+        Reading a project runs nothing it names. The commands it defines (verification checks, and what agents may run without asking) run only once you have trusted
+        them on this machine:
+        trust-commands    Prints everything that would be trusted and asks you to type 'yes' (without a terminal, nothing is trusted unless --yes is given). --fingerprint
+                          trusts only the commands that have that fingerprint (exit 13 otherwise). --json (with --yes and --fingerprint) answers with one JSON document.
+                          Changing any of these commands needs a new review; saving the configuration never trusts anything.
+        untrust-commands  Withdraws every approval of this project, so that none of its commands runs, in tasks already started either.
+
+        Typed project operations for an integration that must not read or write project files itself. Each of these prints one JSON document.
         inspect  Whether the workspace is configured ('missing', 'invalid' with the problems, or 'ready'), its profiles (harness, model, reasoning, and whether the installed harness can honour each),
                  and, from the files at its root, what could be configured (a suggestion is evidence to confirm, never a default). Read-only.
-        init     Creates agenticworkflow.json in the workspace from the choices in the request file (read once, then deleted): toolchain, profiles, the implementer profile and optional reviewer and
-                 prover profiles, verification checks, writable and protected paths, acceptance. Nothing is defaulted or invented; the file is validated by the same strict parser 'aw run' uses and
-                 an existing configuration is never replaced.
+        init     Creates .aw/agenticworkflow.json in the workspace from the choices in the request file (read once, then deleted): toolchain, profiles, the default profile of the Primary and optionally of the Worker, Reviewer and
+                 Prover, the default execution strategy, verification checks, writable and protected paths, acceptance. Nothing is defaulted or invented; the file is validated by the same strict parser 'aw run' uses and
+                 an existing configuration is never replaced. The verification checks may be empty only for the 'custom' toolchain with acceptance 'human'.
+        config   Prints the configuration as typed values to edit, with the fingerprint of the file. Read-only.
+        update   Replaces the configuration with the complete one in the request file ({"expectedFingerprint", "config"}; read once, then deleted), validated as above. The
+                 file is replaced in one step, and only while it still has that fingerprint: otherwise nothing is written (exit 13) and it must be loaded again. A
+                 change concerns new tasks only: a task already started keeps its own settings and role bindings. While tasks are active, change the configuration with
+                 this command or the cockpit, so that it is recognised as your change and not as a task's work. The configuration is the workspace's .aw/agenticworkflow.json.
+
+        """;
+
+    private const string Harnesses = """
+        Usage: aw harnesses
+
+        Prints one JSON document describing each supported harness as it is installed here: whether it can be launched (and why not), the models it offers and where they come from, whether a
+        model may be typed by hand, and the reasoning levels it accepts. Pi lists its models ('listed': only those can be chosen). Claude Code is started headless, with customizations and tools
+        off, to report the models its model picker offers ('offered': not necessarily all an account can use); when it reports none, only the names its own help mentions are offered ('named').
+        A typed name is passed to it unverified. Nothing is chosen or defaulted: a profile that sets no model or reasoning keeps the harness's own setting.
+        Gives no agent any work, sends no prompt, makes no model call and saves nothing.
 
         """;
 

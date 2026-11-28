@@ -2,59 +2,65 @@ using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Application.Execution;
-using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.Configuration;
+using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Cli.Commands;
 
 /// <summary>
-/// What every command that continues a run's agent work (<c>aw request-changes</c>, <c>aw continue</c>) checks before it changes anything: the run's project is
-/// still the one the run was started under, its prerequisites are met, the workspace is usable, and the recorded agent conversation can be trusted. One
-/// definition, so a retry is held to exactly the rules the original continuation was and can never widen what the run is allowed to do.
+/// What every command that continues a run's agent work (<c>aw answer</c>, <c>aw approve</c>, <c>aw request-changes</c>, <c>aw continue</c>) checks before it changes
+/// anything: the run's recorded execution settings can be trusted and the commands in them are trusted here, its prerequisites are met, the workspace is usable, and the
+/// recorded agent conversation can be trusted. One definition, so a retry is held to exactly the rules the original continuation was and can never widen what the run is
+/// allowed to do.
 /// </summary>
 internal static class ContinuationPreflight
 {
-    /// <summary>The project the run was started under. Refused when its configuration changed since (scope and checks must stay as they were) or a prerequisite is missing.</summary>
-    public static ResolvedProject ResolveProject(CliServices services, RunStore store, TaskId runId)
+    /// <summary>
+    /// The execution settings the run was started with, from its own record: the project's configuration as it is now has no part in them. A run without a record that
+    /// can be used is not continued (<see cref="RunStateProblem.Unreadable"/>); nothing is reconstructed. Nor is a run whose recorded commands are not trusted on this
+    /// machine (<see cref="CommandsNotTrustedException"/>), which is why no continuation takes the settings any other way.
+    /// </summary>
+    public static RunSettings LoadTrustedSettings(CliServices services, RunStore store, TaskId runId)
     {
         var (metadata, metadataProblem) = store.ReadMetadata(runId);
 
-        if (metadata is null)
-            throw new ConfigurationException($"The run's metadata is unavailable ({metadataProblem}), so its project cannot be resolved to continue the work.");
+        var settings = metadata is null
+            ? throw RunStore.UnusableSettings(runId, metadataProblem!)
+            : store.ReadSettings(runId, metadata);
 
-        var project = ProjectResolver.Resolve(metadata.Workspace, metadata.ConfigPath, services.CurrentDirectory);
+        services.CommandTrust.RequireForTask(settings.Workspace, CommandPolicy.Of(settings));
 
-        // What fixes the run's scope and checks must be as it was. A run that recorded that (every run started since profiles became bindings) is held to exactly that, so editing a
-        // profile, or the project's binding of a role to one, never stops it: the run's own recorded bindings are what it continues with. An older run recorded only the whole file's hash and is held to that.
-        var unchanged = metadata.SemanticsSha256 is { } recorded
-            ? string.Equals(project.SemanticsSha256, recorded, StringComparison.Ordinal)
-            : string.Equals(project.ConfigSha256, metadata.ConfigSha256, StringComparison.Ordinal);
+        return settings;
+    }
 
-        if (!unchanged)
-            throw new ConfigurationException($"The configuration '{metadata.ConfigPath}' changed since this run started; the run's scope and checks must stay as they were. Restore it, or start a new run.");
+    /// <summary>
+    /// What a continuation needs of the run's recorded bindings, checked before it records or starts anything: the Primary is bound (and the Worker where execution must be delegated),
+    /// a stage that is due has the role it needs, the programs those roles run on are present, and each of their bindings can be launched exactly as recorded (its harness, its
+    /// model, its reasoning). A binding that cannot be honoured is refused naming the profile and the value; nothing is replaced by the project's configuration as it is now.
+    /// A binding the continuation does not need (<see cref="RoleRequirements.ToContinue"/>) is not asked about here.
+    /// </summary>
+    public static void RequireLaunchable(CliServices services, WorkflowTask task)
+    {
+        if (task.PrimaryBinding is null)
+            throw Unbound(DirectPathRoles.PrimaryRoleId);
 
-        var unmet = services.RuntimeFactory.CheckPrerequisites(project).Where(p => !p.IsMet).ToList();
+        if (task.WorkerBinding is null && !task.ExecutionStrategy.PrimaryMayExecute())
+            throw Unbound(DirectPathRoles.WorkerRoleId);
+
+        var required = RoleRequirements.ToContinue(task);
+
+        var needed = RunBindings.From(task).All.Where(b => required.Contains(b.Role)).ToList();
+        var unmet = services.RuntimeFactory.CheckPrerequisites([.. needed.Select(b => b.Execution.Harness).Distinct(StringComparer.Ordinal)]).Where(p => !p.IsMet).ToList();
 
         if (unmet.Count > 0)
             throw new ConfigurationException([.. unmet.Select(p => $"{p.Name}: {p.Problem}")]);
 
-        return project;
-    }
-
-    /// <summary>
-    /// What a continuation needs of the run's recorded bindings, checked before it records or starts anything: the root role is bound, every recorded binding is one this build can
-    /// launch exactly as recorded (its harness, its model, its reasoning), and a stage that is due has the role it needs. A binding that cannot be honoured is refused naming the
-    /// profile and the value; nothing is replaced by the project's configuration as it is now.
-    /// </summary>
-    public static void RequireLaunchable(CliServices services, WorkflowTask task)
-    {
-        if (!task.RoleBindings.ContainsKey(DirectPathRoles.RootRoleId))
-            throw new BindingRefusedException(ControllerErrorCodes.MissingBinding, $"The run has no binding for its '{DirectPathRoles.RootRoleId}' role, so no agent can be started for it. Bind it with 'aw bind <run-id> --role root --profile <profile>'.");
-
-        foreach (var binding in RunBindings.From(task).All)
+        foreach (var binding in needed)
         {
             if (!Harnesses.IsSupported(binding.Execution.Harness))
                 throw new BindingRefusedException(ControllerErrorCodes.UnsupportedHarness, $"The run's '{binding.Role}' role is bound to profile '{binding.Profile}', whose harness '{binding.Execution.Harness}' this build cannot run. Nothing was started.");
@@ -72,15 +78,18 @@ internal static class ContinuationPreflight
             throw MissingStage("prover", "a formal proof is due");
     }
 
+    private static BindingRefusedException Unbound(RoleId role)
+        => new(ControllerErrorCodes.MissingBinding, $"The run has no binding for its '{role}' role, so no agent can be started for it. Bind it with 'aw bind <run-id> --role {role} --profile <profile>'.");
+
     private static BindingRefusedException MissingStage(string role, string why)
         => new(ControllerErrorCodes.MissingBinding, $"The run needs its '{role}' role bound ({why}) and it has none; no profile was chosen for it. Bind it with 'aw bind <run-id> --role {role} --profile <profile>', then continue.");
 
     /// <summary>The workspace as it is now; a workspace that cannot be fingerprinted cannot be worked in.</summary>
-    public static async Task<ImplementationState> CaptureWorkspaceAsync(CliServices services, ResolvedProject project, CancellationToken cancellationToken)
+    public static async Task<ImplementationState> CaptureWorkspaceAsync(CliServices services, RunSettings settings, CancellationToken cancellationToken)
     {
         try
         {
-            return await services.Workspace.CaptureAsync(project.Workspace, cancellationToken).ConfigureAwait(false);
+            return await services.Workspace.CaptureAsync(settings.Workspace, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is InvalidOperationException or DirectoryNotFoundException)
         {
@@ -90,21 +99,30 @@ internal static class ContinuationPreflight
 
     /// <summary>
     /// A recorded conversation that cannot be trusted is refused now: resuming it is unsafe and silently starting fresh would lose the context. (No record at
-    /// all is fine: that is a run from before native continuity, which continues in an explicit fresh session.)
+    /// all is fine: such a run continues in an explicit fresh session.)
     /// </summary>
-    public static void RequireUsableConversation(CliServices services, RunStore store, TaskId runId, ResolvedProject project, WorkflowTask task)
+    public static void RequireUsableConversation(CliServices services, RunStore store, TaskId runId, WorkflowTask task)
     {
         try
         {
-            var recorded = new RunConversationStore(store, services.Clock).Find(runId);
+            RequireConversationOf(new RunConversationStore(store, services.Clock), runId, task.PrimaryBinding);
 
-            // The conversation must be the root role's own, under the profile the run recorded for it (not the one the configuration names today).
-            if (recorded is not null && task.RoleBindings.TryGetValue(DirectPathRoles.RootRoleId, out var root) && recorded.Conversation.Profile != root.Profile.Id)
-                throw new InvalidAgentConversationException($"it belongs to profile '{recorded.Conversation.Profile}', not '{root.Profile.Id}'");
+            // The Worker's conversation is returned to only while a delegation is active.
+            if (task.ActiveDelegation is not null)
+                RequireConversationOf(new RunConversationStore(store, services.Clock, RunConversationStore.WorkerFileName), runId, task.WorkerBinding);
         }
         catch (InvalidAgentConversationException e)
         {
             throw new GateRefusedException(GateRefusal.ConversationUnusable, $"The run's recorded agent conversation cannot be used ({e.Message}). It was not resumed and no fresh session was started in its place.");
         }
+    }
+
+    /// <summary>A recorded conversation must be its role's own, under the profile the run recorded for it (not the one the configuration names today).</summary>
+    private static void RequireConversationOf(RunConversationStore conversations, TaskId runId, RoleBinding? binding)
+    {
+        var recorded = conversations.Find(runId);
+
+        if (recorded is not null && binding is not null && recorded.Conversation.Profile != binding.Profile.Id)
+            throw new InvalidAgentConversationException($"it belongs to profile '{recorded.Conversation.Profile}', not '{binding.Profile.Id}'");
     }
 }

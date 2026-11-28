@@ -1,3 +1,5 @@
+using AgenticWorkflow.Core.Roles;
+
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
 /// <summary>The workflow signal tools one session was given. The meaning of each is common to every harness; only how a harness is told about them differs.</summary>
@@ -9,9 +11,20 @@ public sealed record ChannelOffers(
     bool ReviewRequest = false,
     bool Review = false,
     bool ProveRequest = false,
-    bool Prove = false)
+    bool Prove = false,
+    DelegationOrigin? Delegation = null,
+    bool Handback = false,
+    bool NoChange = false,
+    bool Guard = false)
 {
-    public bool Any => Clarification || What || How || Reclassification || ReviewRequest || Review || ProveRequest || Prove;
+    /// <summary>Commands the session's guard refuses besides the product's own (<see cref="ProhibitedCommands"/>).</summary>
+    public IReadOnlyList<string> AlsoProhibited { get; init; } = [];
+
+    /// <summary>True when the session has a workflow tool. <see cref="Guard"/> is not one: it is the harness asking before every tool, so the session can be locked.</summary>
+    public bool Any => Clarification || What || How || Reclassification || ReviewRequest || Review || ProveRequest || Prove || Delegation is not null || Handback || NoChange;
+
+    /// <summary>True when the workflow depends on the channel: the session has a tool to report with, or must be lockable. Observing its commands alone does not.</summary>
+    public bool Required => Any || Guard;
 }
 
 /// <summary>What a harness needs to be pointed at: the file it is launched with (Claude: the settings file; Pi: the extension), and the MCP configuration file when it takes one.</summary>
@@ -38,12 +51,21 @@ public interface IEvidenceChannelHarness
     IReadOnlyList<string> Augment(IReadOnlyList<string> argv, ChannelLaunchFiles files, string sessionId, bool nameSession);
 
     /// <summary>A problem, in words, when the launched session did not start as it was asked to (checked once it reports ready); null when it did or when there is nothing to check. May wait, boundedly, for the harness's own report.</summary>
-    Task<string?> VerifyStartedAsync(string directory, string sessionId, CancellationToken cancellationToken);
+    Task<string?> VerifyStartedAsync(string directory, string sessionId, ChannelOffers offers, CancellationToken cancellationToken);
 }
 
-/// <summary>Claude Code: the channel is a session-only <c>--settings</c> file of observational hooks plus a session-only MCP configuration.</summary>
-public sealed class ClaudeChannelHarness : IEvidenceChannelHarness
+/// <summary>
+/// Claude Code: the channel is a session-only <c>--settings</c> file of hooks (observational, the start mark, and the one asked before a tool runs) plus a
+/// session-only MCP configuration.
+/// </summary>
+/// <param name="hooksTimeout">How long to wait, once a session is ready, for it to show that it runs its hooks; 30 seconds when null.</param>
+public sealed class ClaudeChannelHarness(TimeSpan? hooksTimeout = null) : IEvidenceChannelHarness
 {
+    private static readonly TimeSpan DefaultHooksTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HooksPoll = TimeSpan.FromMilliseconds(50);
+
+    private readonly TimeSpan _hooksTimeout = hooksTimeout ?? DefaultHooksTimeout;
+
     public static ClaudeChannelHarness Instance { get; } = new();
 
     public bool RequiresChannel => false;
@@ -53,7 +75,7 @@ public sealed class ClaudeChannelHarness : IEvidenceChannelHarness
     public ChannelLaunchFiles Prepare(string hookExecutable, string directory, ChannelOffers offers)
     {
         var settingsPath = Path.Combine(directory, ClaudeEvidenceFormat.SettingsFile);
-        File.WriteAllText(settingsPath, ClaudeEvidenceChannel.SettingsJson(hookExecutable, directory, offers.Clarification, offers.What, offers.How, offers.Reclassification, offers.ReviewRequest, offers.Review, offers.ProveRequest, offers.Prove));
+        File.WriteAllText(settingsPath, ClaudeEvidenceChannel.SettingsJson(hookExecutable, directory, offers));
 
         string? mcpConfigPath = null;
 
@@ -81,5 +103,28 @@ public sealed class ClaudeChannelHarness : IEvidenceChannelHarness
         return [argv[0], .. added, .. argv.Skip(1)];
     }
 
-    public Task<string?> VerifyStartedAsync(string directory, string sessionId, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+    /// <summary>
+    /// The settings file only asks for the hooks; a setting or a policy can still turn them off. So the session has to show it runs them (Claude Code starts the
+    /// hooks of a starting session in the background, hence the wait).
+    /// </summary>
+    public async Task<string?> VerifyStartedAsync(string directory, string sessionId, ChannelOffers offers, CancellationToken cancellationToken)
+    {
+        if (!offers.Required)
+            return null;
+
+        var deadline = DateTime.UtcNow + _hooksTimeout;
+
+        while (!HooksStartedHook.HasReported(directory))
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                return "Claude Code did not run AgenticWorkflow's session hooks (are hooks disabled by 'disableAllHooks' or a managed policy, or can the hook program not be started?), "
+                       + "so the session could neither report to the workflow nor be held back";
+            }
+
+            await Task.Delay(HooksPoll, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+    }
 }

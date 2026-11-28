@@ -39,10 +39,6 @@ internal static class TaskProjection
             throw new InvalidRevisionLineageException(
                 $"A task must be created with semantic revision ordinal 1 (was {revision.Ordinal}).");
 
-        // the legacy marker belongs to histories that predate the requirement, and every one of those was human-required
-        if (created.PredatesAcceptanceRequirement && created.Acceptance != AcceptanceRequirement.HumanRequired)
-            throw new InvalidEventHistoryException("Only a human-required task can predate the acceptance requirement.");
-
         return new WorkflowTask
         {
             Id = envelope.TaskId,
@@ -53,11 +49,13 @@ internal static class TaskProjection
             Acceptance = Enum.IsDefined(created.Acceptance)
                 ? created.Acceptance
                 : throw new InvalidEventHistoryException($"Unknown acceptance requirement {(int)created.Acceptance}."),
-            PredatesAcceptanceRequirement = created.PredatesAcceptanceRequirement,
             WhatRequired = created.WhatRequired,
             HowRequired = created.HowRequired,
             ReviewRequired = created.ReviewRequired,
             ProveRequired = created.ProveRequired,
+            ExecutionStrategy = Enum.IsDefined(created.ExecutionStrategy)
+                ? created.ExecutionStrategy
+                : throw new InvalidEventHistoryException($"Unknown execution strategy {(int)created.ExecutionStrategy}."),
             CurrentSemanticRevisionId = revision.Id,
             CreatedAt = envelope.Timestamp,
             SemanticRevisions = [revision],
@@ -89,7 +87,8 @@ internal static class TaskProjection
                 $"'{EventKinds.TaskCreated}' is only valid as the first event."),
             WorkflowStateChanged e => ApplyStateChange(current, e),
             SemanticRevisionCreated e => ApplySemanticRevision(current, envelope, e.Revision),
-            ImplementationRevisionRecorded e => ApplyImplementationRevision(current, envelope, e.Revision),
+            ImplementationRevisionRecorded e => ApplyMaterialImplementation(current, envelope, e.Revision),
+            NoChangeReported e => ApplyNoChange(current, envelope, e.Disposition, e.Revision),
             RoleBound e => ApplyRoleBound(current, e),
             AuthorityEnvelopeChanged e => ApplyAuthorityChange(current, e),
             PolicyDecisionRecorded e => ApplyPolicyDecision(current, envelope, e.Decision),
@@ -101,6 +100,10 @@ internal static class TaskProjection
             ReviewRecorded e => ApplyReviewRecorded(current, envelope, e.Review),
             ProofContractRecorded e => ApplyProofContractRecorded(current, envelope, e.Contract),
             ProofRecorded e => ApplyProofRecorded(current, envelope, e.Proof),
+            ExecutionDelegated e => ApplyExecutionDelegated(current, e.Delegation),
+            ExecutionReturned e => ApplyExecutionReturned(current, e.Handback),
+            RoleRebound e => ApplyRoleRebound(current, e),
+            RoleMaterialized e => ApplyRoleMaterialized(current, e.Instance),
             _ => throw new InvalidEventHistoryException($"Unknown event type '{envelope.Payload.GetType().Name}'."),
         };
 
@@ -129,9 +132,8 @@ internal static class TaskProjection
                 $"A reason is required for every transition ({e.From} -> {e.To}).");
 
         // A task that needs no acceptance is completed by the controller, and only over current passing verification: the same evidence a gate would
-        // have bound. A task that requires acceptance completes only through its accepted gate (GateDecided), never by a plain state change; the one
-        // exception is a history recorded before the requirement existed, which completed by a plain state change and must keep replaying unchanged.
-        if (e.To == WorkflowState.Completed && current.Acceptance == AcceptanceRequirement.HumanRequired && (!current.PredatesAcceptanceRequirement || !current.Reclassifications.IsEmpty))
+        // have bound. A task that requires acceptance completes only through its accepted gate (GateDecided), never by a plain state change.
+        if (e.To == WorkflowState.Completed && current.Acceptance == AcceptanceRequirement.HumanRequired)
             throw new InvalidWorkflowTransitionException(
                 "A task that requires acceptance completes only through an accepted gate, not by a plain state change.");
 
@@ -140,12 +142,12 @@ internal static class TaskProjection
             if (current.WorkflowState != WorkflowState.Running)
                 throw new InvalidWorkflowTransitionException($"A task completes without acceptance only from RUNNING (the task is {current.WorkflowState}).");
 
-            if (!current.HasCurrentPassingVerification)
+            if (!current.HasCurrentJudgeableVerification)
                 throw new InvalidWorkflowTransitionException(
                     "A task completes without acceptance only over a current implementation revision, produced against the current semantic revision, whose latest verification passed.");
 
             // a task that requires REVIEW completes only after a review of exactly this state passed. A stale pass, a review that required changes and a review
-            // from the implementer's own conversation never count (the last cannot even be recorded).
+            // from the working conversation never count (the last cannot even be recorded).
             if (!current.IsReviewSatisfied)
                 throw new InvalidWorkflowTransitionException(
                     "A task that requires an independent REVIEW completes only over a current review that passed: one of the current implementation revision, over its current verification, under the current semantic revision.");
@@ -239,14 +241,14 @@ internal static class TaskProjection
         return current with
         {
             ReviewRequests = current.ReviewRequests.Add(request),
-            StateReason = "An independent REVIEW is required: the agent asked for one; the verified implementation is reviewed before the task completes.",
+            StateReason = "An independent REVIEW is required: the agent asked for one; the implementation is reviewed before the task completes.",
         };
     }
 
     /// <summary>
     /// A review is accepted only on a RUNNING task that requires REVIEW, of exactly the implementation the task now has, over exactly its current passing
     /// verification, under the current semantic revision: a history claiming a review of another implementation, an earlier verification or an earlier meaning does not
-    /// replay. It must come from a conversation of its own (never the implementer's, never an earlier reviewer's), from the profile the Reviewer role is explicitly bound
+    /// replay. It must come from a conversation of its own (never the working agent's, never an earlier reviewer's), from the profile the Reviewer role is explicitly bound
     /// to, be the next round and the only review over its verification. (The report hash is checked when the review is constructed.)
     /// </summary>
     private static WorkflowTask ApplyReviewRecorded(WorkflowTask current, EventEnvelope envelope, Review review)
@@ -271,15 +273,15 @@ internal static class TaskProjection
             throw new InvalidReviewException(
                 $"Review {review.Id} judged implementation revision {review.ImplementationRevisionId}, which is not the current one ({current.CurrentImplementationRevisionId?.ToString() ?? "none"}); it is stale.");
 
-        if (!current.HasCurrentPassingVerification || current.CurrentVerification!.Id != review.VerificationRunId)
+        if (!current.HasCurrentJudgeableVerification || current.CurrentVerification!.Id != review.VerificationRunId)
             throw new InvalidReviewException(
                 $"Review {review.Id} is bound to verification run {review.VerificationRunId}, which is not the current passing verification of the current implementation revision.");
 
         if (current.CurrentReview is not null)
             throw new InvalidReviewException($"Review {review.Id} is a duplicate: verification run {review.VerificationRunId} was already reviewed.");
 
-        if (string.Equals(review.ReviewerSession, review.ImplementerSession, StringComparison.Ordinal))
-            throw new InvalidReviewException($"Review {review.Id} came from the implementer's own conversation; an independent review is a conversation of its own.");
+        if (string.Equals(review.ReviewerSession, review.WorkingAgentSession, StringComparison.Ordinal))
+            throw new InvalidReviewException($"Review {review.Id} came from the working conversation; an independent review is a conversation of its own.");
 
         if (current.Reviews.Any(r => string.Equals(r.ReviewerSession, review.ReviewerSession, StringComparison.Ordinal)))
             throw new InvalidReviewException($"Review {review.Id} reuses the conversation of an earlier review; every review is a fresh conversation.");
@@ -298,7 +300,7 @@ internal static class TaskProjection
             Reviews = current.Reviews.Add(review),
             StateReason = review.Verdict == ReviewVerdict.Pass
                 ? $"Independent review round {review.Round} passed implementation revision {review.ImplementationRevisionId}."
-                : $"Independent review round {review.Round} requires changes ({review.Report.Findings.Length} finding(s)); the implementer addresses them before the next review.",
+                : $"Independent review round {review.Round} requires changes ({review.Report.Findings.Length} finding(s)); the working agent addresses them before the next review.",
         };
     }
 
@@ -336,7 +338,7 @@ internal static class TaskProjection
     /// A formal proof is accepted only on a RUNNING task that requires PROVE, over the current Proof Contract, of exactly the implementation the task now has, over
     /// exactly its current passing verification and (when REVIEW is required) its current passing review, under the current semantic revision: a history claiming a proof of
     /// another contract, implementation, earlier verification, stale review or earlier meaning does not replay. It must come from a conversation of its own (never the
-    /// implementer's, never a reviewer's, never an earlier prover's), from the profile the Prover role is explicitly bound to, be the next round and the only proof over its
+    /// working agent's, never a reviewer's, never an earlier prover's), from the profile the Prover role is explicitly bound to, be the next round and the only proof over its
     /// verification, and its report must resolve against the state it describes (every claim, every evidence reference, every PASS's required evidence). The report hash
     /// is checked when the proof is constructed.
     /// </summary>
@@ -369,7 +371,7 @@ internal static class TaskProjection
             throw new InvalidProofException(
                 $"Proof {proof.Id} judged implementation revision {proof.ImplementationRevisionId}, which is not the current one ({current.CurrentImplementationRevisionId?.ToString() ?? "none"}); it is stale.");
 
-        if (!current.HasCurrentPassingVerification || current.CurrentVerification!.Id != proof.VerificationRunId)
+        if (!current.HasCurrentJudgeableVerification || current.CurrentVerification!.Id != proof.VerificationRunId)
             throw new InvalidProofException(
                 $"Proof {proof.Id} is bound to verification run {proof.VerificationRunId}, which is not the current passing verification of the current implementation revision.");
 
@@ -384,8 +386,8 @@ internal static class TaskProjection
         if (current.CurrentProof is not null)
             throw new InvalidProofException($"Proof {proof.Id} is a duplicate: verification run {proof.VerificationRunId} was already proved.");
 
-        if (string.Equals(proof.ProverSession, proof.ImplementerSession, StringComparison.Ordinal))
-            throw new InvalidProofException($"Proof {proof.Id} came from the implementer's own conversation; an independent proof is a conversation of its own.");
+        if (string.Equals(proof.ProverSession, proof.WorkingAgentSession, StringComparison.Ordinal))
+            throw new InvalidProofException($"Proof {proof.Id} came from the working conversation; an independent proof is a conversation of its own.");
 
         if (current.Reviews.Any(r => string.Equals(r.ReviewerSession, proof.ProverSession, StringComparison.Ordinal)))
             throw new InvalidProofException($"Proof {proof.Id} came from a reviewer's conversation; the prover is a different conversation.");
@@ -407,7 +409,7 @@ internal static class TaskProjection
             Proofs = current.Proofs.Add(proof),
             StateReason = proof.Verdict == ProofVerdict.Pass
                 ? $"Formal proof round {proof.Round} passed implementation revision {proof.ImplementationRevisionId}."
-                : $"Formal proof round {proof.Round} did not establish every claim ({ProofReport.VerdictName(proof.Verdict)}); the implementer addresses it before the next proof.",
+                : $"Formal proof round {proof.Round} did not establish every claim ({ProofReport.VerdictName(proof.Verdict)}); the working agent addresses it before the next proof.",
         };
     }
 
@@ -439,6 +441,47 @@ internal static class TaskProjection
         };
     }
 
+    /// <summary>
+    /// Work that changed the project. Under new semantics, a state identical to the one an earlier semantic revision ended with is not new work: it counts
+    /// only through the Primary's explicit no-change conclusion.
+    /// </summary>
+    private static WorkflowTask ApplyMaterialImplementation(WorkflowTask current, EventEnvelope envelope, ImplementationRevision revision)
+    {
+        var next = ApplyImplementationRevision(current, envelope, revision);
+
+        if (current.LatestImplementationOfEarlierSemantics?.Fingerprint == revision.Fingerprint)
+            throw new InvalidRevisionLineageException(
+                $"Implementation revision {revision.Id} records the same state the task had under an earlier semantic revision: nothing was implemented. Only a recorded no-change conclusion can stand for an unchanged state.");
+
+        return next;
+    }
+
+    private static WorkflowTask ApplyNoChange(WorkflowTask current, EventEnvelope envelope, NoChangeDisposition disposition, ImplementationRevision revision)
+    {
+        var next = ApplyImplementationRevision(current, envelope, revision);
+
+        RequireCurrentSemanticRevision(current, disposition.SemanticRevisionId, "no-change conclusion");
+
+        if (revision.SemanticRevisionId != current.CurrentSemanticRevisionId || disposition.ImplementationRevisionId != revision.Id)
+            throw new InvalidNoChangeException("A no-change conclusion names the implementation revision recorded with it, under the current semantic revision.");
+
+        if (current.NoChangeRefusal() is { } refusal)
+            throw new InvalidNoChangeException($"The no-change conclusion cannot be recorded: {refusal}.");
+
+        if (current.PrimaryBinding?.Profile.Id != disposition.PrimaryProfile)
+            throw new InvalidNoChangeException("A no-change conclusion is the bound Primary's.");
+
+        if (!current.RoleInstances.Any(i => i.Role == WellKnownRoles.Primary && i.Profile == disposition.PrimaryProfile && i.Session == disposition.PrimarySession))
+            throw new InvalidNoChangeException("A no-change conclusion comes from a recorded conversation of the Primary.");
+
+        if (current.LatestImplementationOfEarlierSemantics is { } earlier && earlier.Fingerprint != revision.Fingerprint)
+            throw new InvalidNoChangeException(
+                $"The workspace differs from implementation revision {earlier.Id}, recorded under an earlier semantic revision, so the project was changed since: that is implementation, not a no-change conclusion.");
+
+        return next with { NoChanges = next.NoChanges.Add(disposition) };
+    }
+
+    /// <summary>The invariants of every implementation revision, whether it records changed work or the state a no-change conclusion is about.</summary>
     private static WorkflowTask ApplyImplementationRevision(WorkflowTask current, EventEnvelope envelope, ImplementationRevision revision)
     {
         if (revision.TaskId != current.Id)
@@ -471,6 +514,11 @@ internal static class TaskProjection
             throw new InvalidGateException(
                 $"Implementation revision {revision.Id} cannot be recorded: the task's HOW is {(current.LatestHowGate is null ? "required but was never proposed" : "not approved")}.");
 
+        // A task that requires formal PROVE is implemented against a Proof Contract that already exists for the current semantics, never one written afterwards.
+        if (current.IsProofContractMissing)
+            throw new InvalidProofException(
+                $"Implementation revision {revision.Id} cannot be recorded: the task requires formal PROVE and no Proof Contract exists for the current semantic revision.");
+
         return current with
         {
             CurrentImplementationRevisionId = revision.Id,
@@ -482,7 +530,91 @@ internal static class TaskProjection
     {
         RequireCurrentSemanticRevision(current, e.Binding.BoundAt, $"binding of role '{e.Binding.Role.Id}'");
 
-        return current with { RoleBindings = current.RoleBindings.SetItem(e.Binding.Role.Id, e.Binding) };
+        var role = e.Binding.Role.Id;
+
+        if (current.RoleBindings.ContainsKey(role))
+            throw new RoleBindingException($"Role '{role}' is already bound; an existing binding is replaced only by a recorded rebinding.");
+
+        return current with { RoleBindings = current.RoleBindings.SetItem(role, e.Binding) };
+    }
+
+    private static WorkflowTask ApplyRoleRebound(WorkflowTask current, RoleRebound e)
+    {
+        var role = e.Binding.Role.Id;
+
+        RequireCurrentSemanticRevision(current, e.Binding.BoundAt, $"rebinding of role '{role}'");
+
+        if (!Enum.IsDefined(e.Origin))
+            throw new RoleBindingException($"Unknown binding change origin {(int)e.Origin}.");
+
+        if (current.HasMaterialized(role))
+            throw new RoleBindingException($"Role '{role}' has already materialized for this task and its binding is immutable.");
+
+        if (!current.RoleBindings.TryGetValue(role, out var existing))
+            throw new RoleBindingException($"Role '{role}' has no binding to replace.");
+
+        if (existing.Profile.Id != e.PreviousProfile)
+            throw new RoleBindingException($"The rebinding of role '{role}' claims to replace profile '{e.PreviousProfile}', but the role is bound to '{existing.Profile.Id}'.");
+
+        if (existing.Profile.Id == e.Binding.Profile.Id && existing.Execution == e.Binding.Execution)
+            throw new RoleBindingException($"Role '{role}' already has exactly this binding; a rebinding that changes nothing is not recorded.");
+
+        return current with { RoleBindings = current.RoleBindings.SetItem(role, e.Binding) };
+    }
+
+    private static WorkflowTask ApplyRoleMaterialized(WorkflowTask current, RoleInstance instance)
+    {
+        var binding = instance.Role == WellKnownRoles.Primary ? current.PrimaryBinding : current.RoleBindings.GetValueOrDefault(instance.Role);
+
+        if (binding?.Profile.Id != instance.Profile)
+            throw new RoleBindingException($"Role '{instance.Role}' cannot have materialized under profile '{instance.Profile}': it is not bound to it.");
+
+        if (current.RoleInstances.Contains(instance))
+            throw new RoleBindingException($"This conversation is already recorded as an instance of role '{instance.Role}'.");
+
+        return current with { RoleInstances = current.RoleInstances.Add(instance) };
+    }
+
+    private static WorkflowTask ApplyExecutionDelegated(WorkflowTask current, ExecutionDelegation delegation)
+    {
+        RequireCurrentSemanticRevision(current, delegation.SemanticRevisionId, "execution delegation");
+
+        if (current.WorkflowState != WorkflowState.Running || current.PendingGate is not null)
+            throw new InvalidDelegationException($"Execution is delegated by the working Primary on a RUNNING task (the task is {current.WorkflowState}).");
+
+        if (!current.MayImplement)
+            throw new InvalidDelegationException("Execution cannot be delegated while the task's WHAT or HOW is not approved.");
+
+        if (current.IsProofContractMissing)
+            throw new InvalidDelegationException("Execution cannot be delegated while the task requires formal PROVE and has no Proof Contract for the current semantic revision.");
+
+        if (current.ExecutionStrategy.DelegationOrigin() is not { } origin)
+            throw new InvalidDelegationException("The task's execution strategy is Primary only; execution cannot be delegated.");
+
+        if (delegation.Origin != origin)
+            throw new InvalidDelegationException($"The delegation's origin '{delegation.Origin}' does not follow from the task's execution strategy.");
+
+        if (current.PrimaryBinding?.Profile.Id != delegation.PrimaryProfile || current.WorkerBinding?.Profile.Id != delegation.WorkerProfile)
+            throw new InvalidDelegationException("The delegation does not name the bound Primary and Worker profiles.");
+
+        if (delegation.Handback is not null)
+            throw new InvalidDelegationException("A delegation is handed back only by its Worker, after it was made.");
+
+        if (current.ActiveDelegation is not null)
+            throw new InvalidDelegationException("Execution is already delegated; only one agent executes at a time.");
+
+        return current with { Delegations = current.Delegations.Add(delegation) };
+    }
+
+    private static WorkflowTask ApplyExecutionReturned(WorkflowTask current, ExecutionHandback handback)
+    {
+        if (current.WorkflowState != WorkflowState.Running || current.PendingGate is not null)
+            throw new InvalidDelegationException($"A delegation is handed back by the working Worker on a RUNNING task (the task is {current.WorkflowState}).");
+
+        var active = current.ActiveDelegation
+            ?? throw new InvalidDelegationException("No delegation is active, so there is nothing to hand back.");
+
+        return current with { Delegations = current.Delegations.SetItem(current.Delegations.Length - 1, active with { Handback = handback }) };
     }
 
     private static WorkflowTask ApplyAuthorityChange(WorkflowTask current, AuthorityEnvelopeChanged e)
@@ -585,7 +717,7 @@ internal static class TaskProjection
             throw new InvalidRevisionReferenceException(
                 $"Gate {gate.Id} binds verification run {gate.VerificationRunId}, which is not the current verification of implementation revision {implementation.Id}.");
 
-        if (verification.Outcome != VerificationOutcome.Passed)
+        if (!verification.AllowsJudgement(current.Acceptance))
             throw new InvalidGateException($"Gate {gate.Id} cannot open over verification run {verification.Id}: it did not pass.");
 
         // the human is asked to accept only what the independent reviewer passed. A REVIEW pass is never the ACCEPT; it is the precondition for asking.
@@ -600,10 +732,12 @@ internal static class TaskProjection
 
         RequireStampedAtEnvelope(envelope, gate.OpenedAt, "gate");
 
+        var subject = current.NoChangeFor(implementation.Id) is null ? "implementation revision" : "no project change required, as of implementation revision";
+
         return current with
         {
             WorkflowState = WorkflowState.AwaitingHuman,
-            StateReason = $"{gate.Type.ToString().ToUpperInvariant()} gate {gate.Id} opened over implementation revision {gate.ImplementationRevisionId} (verification {gate.VerificationRunId} passed); awaiting the human decision.",
+            StateReason = $"{gate.Type.ToString().ToUpperInvariant()} gate {gate.Id} opened over {subject} {gate.ImplementationRevisionId} ({verification.Standing}); awaiting the human decision.",
             Gates = current.Gates.Add(gate),
         };
     }
@@ -671,6 +805,20 @@ internal static class TaskProjection
             StateReason = $"HOW gate {gate.Id} opened under semantic revision {current.CurrentSemanticRevision.Ordinal}; awaiting the human's decision on the strategy.",
             Gates = current.Gates.Add(gate),
         };
+    }
+
+    /// <summary>What an accepted ACCEPT gate says it completed. The evidence is named as it stands: a result no check could verify is accepted, never said to have passed.</summary>
+    private static string AcceptedReason(WorkflowTask current, Gate gate)
+    {
+        var verification = current.Verifications.First(v => v.Id == gate.VerificationRunId);
+        var accepted = $"Accepted by the human at gate {gate.Id}:";
+
+        if (current.CurrentNoChange is not null)
+            return $"{accepted} no project change required, as of implementation revision {gate.ImplementationRevisionId} ({verification.Standing}).";
+
+        return verification.Outcome == VerificationOutcome.Passed
+            ? $"{accepted} implementation revision {gate.ImplementationRevisionId} passed verification {verification.Id}."
+            : $"{accepted} implementation revision {gate.ImplementationRevisionId} ({verification.Standing}).";
     }
 
     /// <summary>
@@ -747,7 +895,7 @@ internal static class TaskProjection
                 return decided with
                 {
                     WorkflowState = WorkflowState.Completed,
-                    StateReason = $"Accepted by the human at gate {gate.Id}: implementation revision {gate.ImplementationRevisionId} passed verification {gate.VerificationRunId}.",
+                    StateReason = AcceptedReason(current, gate),
                 };
 
             case GateAction.Answer:

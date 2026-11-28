@@ -336,16 +336,20 @@ public sealed class WindowsScriptExecutionTests : IDisposable
         if (NotWindows)
             return;
 
-        Write("slow.cmd", "@echo off\nping -n 60 127.0.0.1 >nul\n");
+        var started = Path.Combine(_directory, "started.txt");
+        Write("slow.cmd", "@echo off\necho started> \"%~dp0started.txt\"\nping -n 60 127.0.0.1 >nul\n");
         using var cancel = new CancellationTokenSource();
-        var watch = Stopwatch.StartNew();
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         var run = RunAsync("slow", cancellationToken: cancel.Token);
-        await Task.Delay(700);
+
+        while (!File.Exists(started))
+            await Task.Delay(25, patience.Token);
+
         await cancel.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(15), $"took {watch.Elapsed}");
+        // Left alone the script would run for a minute; the bound only ends the test if cancelling did not stop it.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     // ---- safety ---------------------------------------------------------------------------------------------------------

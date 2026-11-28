@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
+using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Core.Verification;
 
@@ -18,7 +19,7 @@ internal sealed record TurnScript(
     IReadOnlyList<AgentTurnOutcome>? Observed = null);
 
 /// <summary>A deterministic in-memory agent runtime that records everything the runner does to it.</summary>
-internal sealed class FakeAgentRuntime : IAgentRuntime
+internal sealed class FakeAgentRuntime : IAgentRuntime, IImplementationGuard
 {
     private readonly Queue<TurnScript> _script = new();
     private int _nextSession;
@@ -26,6 +27,11 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
     private int _waits;
 
     public List<AgentSessionRequest> Starts { get; } = [];
+
+    private readonly Dictionary<AgentSessionId, AgentSessionRequest> _requests = [];
+
+    /// <summary>What the session was started with; null for one that was attached rather than started.</summary>
+    public AgentSessionRequest? RequestOf(AgentSessionId session) => _requests.GetValueOrDefault(session);
 
     public List<(AgentSessionId Session, string Prompt)> Sends { get; } = [];
 
@@ -35,6 +41,9 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
     public List<AgentSessionId> Unrelated { get; } = [new AgentSessionId("someone-elses-session")];
 
     public Exception? FailStart { get; set; }
+
+    /// <summary>Why the session asked for cannot be started, or null. A refused session never starts and is not counted.</summary>
+    public Func<AgentSessionRequest, Exception?>? RefuseStart { get; set; }
 
     public Exception? FailStop { get; set; }
 
@@ -49,6 +58,27 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
     /// <summary>Runs while the session is being stopped (the stop has been requested and has not yet completed).</summary>
     public Func<Task>? OnStop { get; set; }
 
+    /// <summary>False stands for a runtime that cannot hold a session back from changing the project.</summary>
+    public bool Guards { get; set; } = true;
+
+    /// <summary>The sessions that are locked against modification now.</summary>
+    public HashSet<AgentSessionId> Locked { get; } = [];
+
+    /// <summary>For every entry of <see cref="Sends"/>, whether its session was locked when the turn was sent.</summary>
+    public List<bool> LockedSends { get; } = [];
+
+    public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose) => Guards;
+
+    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    {
+        if (locked)
+            Locked.Add(session);
+        else
+            Locked.Remove(session);
+
+        return Task.CompletedTask;
+    }
+
     public void Enqueue(params TurnScript[] turns)
     {
         foreach (var turn in turns)
@@ -57,6 +87,9 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
 
     public Task<AgentSessionId> StartSessionAsync(AgentSessionRequest request, CancellationToken cancellationToken = default)
     {
+        if (RefuseStart?.Invoke(request) is { } refusal)
+            throw refusal;
+
         Starts.Add(request);
 
         if (FailStart is { } failure)
@@ -64,6 +97,7 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
 
         var id = new AgentSessionId($"session-{++_nextSession}");
         _turns[id] = 0;
+        _requests[id] = request;
         return Task.FromResult(id);
     }
 
@@ -81,6 +115,7 @@ internal sealed class FakeAgentRuntime : IAgentRuntime
     {
         Assert.True(_turns.ContainsKey(session), "Unknown session.");
         Sends.Add((session, prompt));
+        LockedSends.Add(Locked.Contains(session));
 
         if (FailSend is { } failure)
             throw failure;
@@ -240,7 +275,7 @@ internal sealed class DirectHarness
     /// </param>
     public static async Task<DirectHarness> CreateAsync(
         CompletionBoundary? boundary = null,
-        bool bindRoot = true,
+        bool bindPrimary = true,
         string boundProfile = ProfileName,
         AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired,
         bool whatRequired = false,
@@ -248,35 +283,37 @@ internal sealed class DirectHarness
         bool reviewRequired = false,
         string? reviewerProfile = null,
         bool proveRequired = false,
-        string? proverProfile = null)
+        string? proverProfile = null,
+        ExecutionStrategy strategy = ExecutionStrategy.Adaptive)
     {
         var harness = new DirectHarness();
         harness.Service = new WorkflowTaskService(harness.Store, new SequentialIdSource(), new SteppingClock(Fixture.T0));
 
         var created = await harness.Service.CreateAsync(
-            Fixture.TaskOne, "Rename GetMeal() to GetFood()", boundary ?? CompletionBoundary.WorkingTree, acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, proveRequired: proveRequired);
+            Fixture.TaskOne, "Rename GetMeal() to GetFood()", boundary ?? CompletionBoundary.WorkingTree, acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, proveRequired: proveRequired, strategy: strategy);
         harness.Snapshot = created.Snapshot;
 
-        if (bindRoot)
+        if (bindPrimary)
         {
             var bound = await harness.Service.BindRoleAsync(
                 harness.Snapshot,
-                DirectPathRoles.Root,
-                Fixture.Profile(boundProfile, "code_edit", "repository_tools", "fresh_context"));
+                DirectPathRoles.Primary,
+                Fixture.Profile(boundProfile, "code_edit", "repository_tools", "fresh_context"),
+                Fixture.Launch);
             harness.Snapshot = bound.Snapshot;
         }
 
-        // an explicit reviewer binding (a profile of its own unless the test names the implementer's), or none at all.
+        // an explicit reviewer binding (a profile of its own unless the test names the working agent's), or none at all.
         if (reviewerProfile is not null)
         {
-            var bound = await harness.Service.BindRoleAsync(harness.Snapshot, DirectPathRoles.Reviewer, Fixture.Profile(reviewerProfile, "repository_tools"));
+            var bound = await harness.Service.BindRoleAsync(harness.Snapshot, DirectPathRoles.Reviewer, Fixture.Profile(reviewerProfile, "repository_tools"), Fixture.Launch);
             harness.Snapshot = bound.Snapshot;
         }
 
         // an explicit prover binding, or none at all.
         if (proverProfile is not null)
         {
-            var bound = await harness.Service.BindRoleAsync(harness.Snapshot, DirectPathRoles.Prover, Fixture.Profile(proverProfile, "repository_tools"));
+            var bound = await harness.Service.BindRoleAsync(harness.Snapshot, DirectPathRoles.Prover, Fixture.Profile(proverProfile, "repository_tools"), Fixture.Launch);
             harness.Snapshot = bound.Snapshot;
         }
 
@@ -287,7 +324,6 @@ internal sealed class DirectHarness
         => new(
             "Rename the public method GetMeal() to GetFood() and update all references.",
             @"C:\fixture",
-            DirectPathRoles.RootRoleId,
             new ProfileId(profile),
             scope ?? new WorkspaceScope(["src/", "tests/"], ["Fixture.sln"]),
             [new VerificationCheckSpec(TestsCheck, "dotnet test passes", "dotnet", ["test"], TimeSpan.FromMinutes(2))],
@@ -297,7 +333,7 @@ internal sealed class DirectHarness
     public INativeInteractionObserver? Observer { get; set; }
 
     public DirectPathRunner Runner(DirectRunOptions? options = null)
-        => new(Service, Runtime, Workspace, Verifier, options, interactions: Observer);
+        => new(Service, Runtime, Workspace, Verifier, options, interactions: Observer, guard: Runtime);
 
     public Task<DirectRunResult> RunAsync(DirectTaskDefinition? definition = null, DirectRunOptions? options = null, CancellationToken ct = default)
         => Runner(options).RunAsync(Fixture.TaskOne, definition ?? Definition(), ct);
@@ -306,6 +342,14 @@ internal sealed class DirectHarness
 
     /// <summary>Turn script: the agent performs the rename, then reports done.</summary>
     public TurnScript Renames() => new(Workspace.RenameToGetFood);
+
+    /// <summary>Turn script: the agent changes the tests only, so the project differs from where it began and still fails its check.</summary>
+    public TurnScript LeavesUnfinished() => new(() => Workspace.Files["tests/GreetingTests.cs"] += "\n// unfinished");
+
+    /// <summary>Turn script: the agent changes the (renamed or not) source further; a change that keeps whatever the check said about it.</summary>
+    public TurnScript Reworks() => new(Rework);
+
+    public void Rework() => Workspace.Files["src/Greeting.cs"] += "\n// reworked";
 
     /// <summary>Turn script: the agent reports done without changing anything.</summary>
     public static TurnScript DoesNothing() => new();

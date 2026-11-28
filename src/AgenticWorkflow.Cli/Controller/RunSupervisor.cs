@@ -173,7 +173,7 @@ internal sealed class RunSupervisor(CliServices services, RunStore store, Guid c
         {
             var quiet = services.ForSupervision(
                 new LogWriter(line => log($"run {runId}: {line}")),
-                runtimeFactory: new RecordingRuntimeFactory(services.RuntimeFactory, (id, session) => RecordSession(id, session)));
+                runtimeFactory: new RecordingRuntimeFactory(services.RuntimeFactory.ForOperation(), (id, session) => RecordSession(id, session)));
 
             var exit = await new RunExecutor(quiet).ExecuteAsync(stretch.Execution, _stopping.Token).ConfigureAwait(false);
 
@@ -294,13 +294,15 @@ internal sealed class RunSupervisor(CliServices services, RunStore store, Guid c
 /// <summary>Tells a supervisor which isolated agent host a run's stretch is about to start, before it starts. Everything else is the wrapped factory's.</summary>
 internal sealed class RecordingRuntimeFactory(IAgentRuntimeFactory inner, Action<TaskId, string> record) : IAgentRuntimeFactory
 {
-    public IReadOnlyList<Prerequisite> CheckPrerequisites(ResolvedProject project) => inner.CheckPrerequisites(project);
+    public IReadOnlyList<Prerequisite> CheckPrerequisites(IReadOnlyCollection<string> harnesses) => inner.CheckPrerequisites(harnesses);
 
     public IReadOnlyList<string> ValidateExecution(ProfileId profile, ExecutionConfiguration execution) => inner.ValidateExecution(profile, execution);
 
-    public AgentRuntimeHost Create(ResolvedProject project, TaskId runId, RunBindings bindings)
+    public IReadOnlyList<HarnessCapabilities> DescribeHarnesses() => inner.DescribeHarnesses();
+
+    public AgentRuntimeHost Create(RunSettings settings, TaskId runId, RunBindings bindings, RunDisplayRecord? display)
     {
-        var host = inner.Create(project, runId, bindings);
+        var host = inner.Create(settings, runId, bindings, display);
 
         // Nothing has been started yet: the name is durable before there is anything to lose.
         if (host.OwnedSession is { } session)

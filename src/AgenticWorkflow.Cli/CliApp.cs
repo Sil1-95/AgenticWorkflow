@@ -3,6 +3,7 @@ using AgenticWorkflow.Cli.Commands;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.Reporting;
+using AgenticWorkflow.Cli.Trust;
 
 namespace AgenticWorkflow.Cli;
 
@@ -71,6 +72,9 @@ internal sealed class CliApp(CliServices services)
                 case ProjectRequest project:
                     return await new ProjectCommand(services).ExecuteAsync(project, cancellationToken).ConfigureAwait(false);
 
+                case HarnessesRequest:
+                    return new HarnessesCommand(services).Execute();
+
                 case DoctorRequest doctor:
                     return await new DoctorCommand(services).ExecuteAsync(doctor, cancellationToken).ConfigureAwait(false);
 
@@ -94,6 +98,13 @@ internal sealed class CliApp(CliServices services)
         {
             services.Error.WriteLine($"binding refused ({e.Code}; nothing was launched):");
             services.Error.WriteLine($"  - {e.Message}");
+
+            return ExitCodes.UsageOrConfiguration;
+        }
+        catch (CommandsNotTrustedException e)
+        {
+            services.Error.WriteLine("commands not trusted (nothing was launched):");
+            services.Error.WriteLine(e.Message);
 
             return ExitCodes.UsageOrConfiguration;
         }

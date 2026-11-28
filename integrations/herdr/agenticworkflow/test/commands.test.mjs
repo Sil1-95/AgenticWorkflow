@@ -95,16 +95,19 @@ test("bind only for a role the model lists as missing", () => {
 });
 
 test("start builds a typed request with only the chosen bindings and explicit acceptance", () => {
-  const r = startRequest({ objective: "do it", workspace: "C:/p", bindings: { root: "claude-code-local", prover: "pi-prover" }, acceptance: "human", requireReview: true });
-  assert.deepEqual(r.request, { operation: "start_task", objective: "do it", workingDirectory: "C:/p", workspace: "C:/p", bindings: { root: "claude-code-local", prover: "pi-prover" }, presence: "attended", acceptance: "human_required", requireReview: true });
-  assert.equal(startRequest({ objective: "x", workspace: "C:/p", bindings: {} }).ok, false, "the implementer profile is never defaulted");
-  assert.equal(startRequest({ objective: "x", workspace: "relative/path", bindings: { root: "a" } }).ok, false);
-  assert.equal(startRequest({ objective: " ", workspace: "C:/p", bindings: { root: "a" } }).ok, false);
+  const bindings = { primary: "claude-default", worker: "pi-local", prover: "pi-prover" };
+  const r = startRequest({ objective: "do it", workspace: "C:/p", bindings, acceptance: "human", requireReview: true });
+  assert.deepEqual(r.request, { operation: "start_task", objective: "do it", workingDirectory: "C:/p", workspace: "C:/p", bindings, presence: "attended", acceptance: "human_required", requireReview: true });
+  const both = { primary: "a" };
+  assert.match(startRequest({ objective: "x", workspace: "C:/p", bindings: { worker: "a" } }).reason, /Primary/, "the Primary is never defaulted");
+  assert.deepEqual(startRequest({ objective: "x", workspace: "C:/p", bindings: both }).request.bindings, { primary: "a" }, "a Worker nobody chose is not named");
+  assert.equal(startRequest({ objective: "x", workspace: "relative/path", bindings: both }).ok, false);
+  assert.equal(startRequest({ objective: " ", workspace: "C:/p", bindings: both }).ok, false);
 });
 
 test("task text is carried as data, untouched, even when it looks like a shell command", () => {
   const nasty = "\"; rm -rf / #  $(whoami) `id` & calc";
-  const r = startRequest({ objective: nasty, workspace: "C:/p", bindings: { root: "a" } });
+  const r = startRequest({ objective: nasty, workspace: "C:/p", bindings: { primary: "a" } });
   assert.equal(r.request.objective, nasty);
   assert.equal(requestChangesRequest(whatTask(), nasty).request.feedback, nasty);
 });

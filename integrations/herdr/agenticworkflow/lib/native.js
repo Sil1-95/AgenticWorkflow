@@ -13,10 +13,14 @@ export function agentStateText(state) {
   return AGENT_STATE[state] ?? String(state);
 }
 
-/** The harness that runs the task's current work: the implementer's, unless the open request is about another role. Reads the bindings only. */
+/** The binding of the conversation the task's work is in: the Worker's while execution is delegated to it, otherwise the Primary's. */
+function activeBinding(task) {
+  const binding = (role) => (task?.bindings ?? []).find((b) => b.role === role);
+  return (task?.executor === "worker" ? binding("worker") : null) ?? binding("primary") ?? null;
+}
+
 export function activeHarness(task) {
-  const root = (task?.bindings ?? []).find((b) => b.role === "root");
-  return root?.configuration?.harness ?? null;
+  return activeBinding(task)?.configuration?.harness ?? null;
 }
 
 /**
@@ -50,15 +54,20 @@ export function nativeCard(task, described) {
   return card;
 }
 
+/** Whether the harness itself has reported a state. Pi reports none before it is ready, so any state says its startup, where it asks about trust, is over. */
+const reportedState = (state) => !!state && state !== "unknown";
+
 /**
- * A short, honest hint for a harness whose startup question is not reported as a status (Pi's project-trust prompt): if the agent is live, not yet visible as working, and has been
- * for a while, the person should look at its session.
+ * A short, honest hint for a harness whose startup question is not reported as a status (Pi's project-trust prompt): if the agent is live and has reported nothing for a while, the
+ * person should look at its session.
+ * @param agents the task's shown agents (lib/agents.js). Herdr lists them as they are now, which can be ahead of the last description.
  */
-export function startupHint(task, described, secondsSinceStart) {
-  if (described?.agentState === "working" || described?.agentState === "blocked") return null;
+export function startupHint(task, described, secondsSinceStart, agents = []) {
   if (!described?.available) return null;
   if (secondsSinceStart < 20) return null;
   if (activeHarness(task) !== "pi") return null;
+  const role = activeBinding(task).role;
+  if (reportedState(described.agentState) || agents.some((a) => a.role === role && reportedState(a.state))) return null;
   return "Pi may be asking whether to trust this project, which it does not report as a waiting state. Open the session and answer it there.";
 }
 

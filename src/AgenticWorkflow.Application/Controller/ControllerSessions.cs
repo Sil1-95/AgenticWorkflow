@@ -29,6 +29,9 @@ public sealed record ControllerSessionOptions
 
     /// <summary>How long a connection may be silent between requests before the controller closes it.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>The clock both timeouts are measured on.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
 /// <summary>
@@ -60,6 +63,7 @@ public sealed class ControllerServerSession(
         }
         catch (ControllerFrameException e)
         {
+            // A frame error's message is the protocol's own words and lengths, never anything the peer sent.
             log?.Invoke($"connection closed: {e.Message}");
 
             return SessionEnd.ProtocolViolation;
@@ -99,13 +103,13 @@ public sealed class ControllerServerSession(
 
         if (ControllerProtocol.Negotiate(hello.MinimumProtocolVersion, hello.MaximumProtocolVersion) is not { } version)
         {
-            log?.Invoke($"refused client '{hello.Client}': it speaks protocol {hello.MinimumProtocolVersion}..{hello.MaximumProtocolVersion}");
+            log?.Invoke($"refused a client: it speaks protocol {hello.MinimumProtocolVersion}..{hello.MaximumProtocolVersion}");
 
             await WriteAsync(
                 stream,
                 Refusal(new ControllerError(
                     ControllerErrorCodes.IncompatibleProtocol,
-                    $"This controller speaks protocol {ControllerProtocol.MinimumVersion}..{ControllerProtocol.Version}; the client speaks {hello.MinimumProtocolVersion}..{hello.MaximumProtocolVersion}.")),
+                    $"This controller speaks protocol {ControllerProtocol.MinimumVersion}..{ControllerProtocol.Version}; the client speaks {hello.MinimumProtocolVersion}..{hello.MaximumProtocolVersion}. Nothing was done: use the 'aw' that belongs to this controller.")),
                 cancellationToken).ConfigureAwait(false);
 
             return null;
@@ -183,10 +187,10 @@ public sealed class ControllerServerSession(
     private static Task WriteAsync(Stream stream, ControllerWelcome welcome, CancellationToken cancellationToken)
         => ControllerWire.WriteFrameAsync(stream, ControllerWire.Encode(welcome), ControllerProtocol.MaxReplyBytes, cancellationToken);
 
-    private static async Task<byte[]?> ReadWithinAsync(Stream stream, TimeSpan limit, CancellationToken cancellationToken)
+    private async Task<byte[]?> ReadWithinAsync(Stream stream, TimeSpan limit, CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(limit);
+        using var expiry = new CancellationTokenSource(limit, _options.Time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
 
         try
         {

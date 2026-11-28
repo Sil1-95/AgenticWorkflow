@@ -14,7 +14,7 @@ namespace AgenticWorkflow.Cli.Tests;
 /// </summary>
 public sealed class ReviewCliTests
 {
-    private const string WithReviewer = "\"reviewerProfile\": \"claude-code-local\",";
+
 
     private static AgentReviewSubmission Pass(string summary = "The symbol is exposed and nothing else changed.")
         => new("PASS", summary, [], null);
@@ -22,9 +22,9 @@ public sealed class ReviewCliTests
     private static AgentReviewSubmission Changes()
         => new("CHANGES_REQUIRED", "One real defect.", [new AgentReviewFinding("Feature.txt has no trailing marker", "src/Feature.txt ends without the agreed marker.", "Consumers cannot find the end.", "Append the marker line.", "src/Feature.txt:1")], null);
 
-    private static CliHarness NewHarness(string extra = WithReviewer, string? acceptance = "none")
+    private static CliHarness NewHarness(string? reviewer = CliHarness.DefaultProfile, string? acceptance = "none")
     {
-        var harness = new CliHarness(CliHarness.ValidConfig(acceptance: acceptance, extra: extra));
+        var harness = new CliHarness(CliHarness.ValidConfig(acceptance: acceptance, reviewer: reviewer));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
         harness.Factory.Runtime.Turn = (_, workspace, _) =>
@@ -61,13 +61,13 @@ public sealed class ReviewCliTests
         Assert.True(task.IsReviewRequired);
         Assert.False(task.WhatRequired);
         Assert.False(task.HowRequired);
-        Assert.Equal(new ProfileId("claude-code-local"), task.RoleBindings[WellKnownRoles.Reviewer].Profile.Id);
+        Assert.Equal(new ProfileId("claude-default"), task.RoleBindings[WellKnownRoles.Reviewer].Profile.Id);
     }
 
     [Fact]
-    public async Task Without_a_reviewerProfile_a_forced_review_is_refused_before_any_state_or_session_exists()
+    public async Task Without_a_selected_reviewer_a_forced_review_is_refused_before_any_state_or_session_exists()
     {
-        var harness = NewHarness(extra: string.Empty);
+        var harness = NewHarness(reviewer: null);
         using var _ = harness;
 
         var exit = await harness.RunAsync("run", "task", "--require", "review");
@@ -132,9 +132,9 @@ public sealed class ReviewCliTests
         Assert.Equal(0, exit);
         Assert.Contains("COMPLETED", output);
         Assert.Contains("Review: PASS (current)", output);
-        Assert.Contains("Reviewer: profile 'claude-code-local' (explicitly bound", output);
+        Assert.Contains("Reviewer: profile 'claude-default' (explicitly bound", output);
         Assert.Contains("Review round 1: PASS (current)", output);
-        Assert.Contains("independent of the implementer's", output);
+        Assert.Contains("independent of the working conversation", output);
         Assert.Contains("no configured check re-run", output);
         Assert.Contains("The symbol is exposed and nothing else changed.", output);
 
@@ -147,7 +147,7 @@ public sealed class ReviewCliTests
         Assert.DoesNotContain("STALE", status);
         Assert.DoesNotContain("transcript", status, StringComparison.OrdinalIgnoreCase);
 
-        // one implementer session and one reviewer session, never the same
+        // one working agent session and one reviewer session, never the same
         Assert.Single(harness.Factory.Runtime.Prompts);
         Assert.Single(harness.Factory.Runtime.ReviewerPrompts);
         Assert.Equal(AgentSessionPurpose.Review, harness.Factory.Runtime.StartRequests[1].Purpose);
@@ -175,7 +175,7 @@ public sealed class ReviewCliTests
         Assert.Contains("Feature.txt has no trailing marker", output);
         Assert.Contains("Review: PASS (current)", output);
 
-        // the SAME implementer session heard the findings; the second reviewer is a different, fresh session
+        // the SAME working agent session heard the findings; the second reviewer is a different, fresh session
         Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);
         Assert.StartsWith("Independent REVIEW found:", harness.Factory.Runtime.Prompts[1], StringComparison.Ordinal);
         Assert.Equal(2, harness.Factory.Runtime.ReviewerPrompts.Count);
@@ -184,7 +184,7 @@ public sealed class ReviewCliTests
         var task = await LoadAsync(harness, harness.PrintedRunId());
         Assert.Equal(2, task.Reviews.Length);
         Assert.NotEqual(task.Reviews[0].ReviewerSession, task.Reviews[1].ReviewerSession);
-        Assert.Equal(task.Reviews[0].ImplementerSession, task.Reviews[1].ImplementerSession);
+        Assert.Equal(task.Reviews[0].WorkingAgentSession, task.Reviews[1].WorkingAgentSession);
     }
 
     [Fact]
@@ -220,9 +220,9 @@ public sealed class ReviewCliTests
     // ---- an agent-requested review -----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task An_agent_requested_review_with_no_reviewerProfile_exits_24_and_points_at_the_explicit_bind()
+    public async Task An_agent_requested_review_with_no_selected_reviewer_exits_24_and_points_at_the_explicit_bind()
     {
-        var harness = NewHarness(extra: string.Empty);
+        var harness = NewHarness(reviewer: null);
         using var _ = harness;
         harness.Factory.Signals!.ReviewRequestByTurn[1] = new AgentReviewRequestSignal("This changes a shared file format.");
 
@@ -239,11 +239,11 @@ public sealed class ReviewCliTests
         harness.ResetOutput();
         Assert.Equal(0, await harness.RunAsync("status", task.Id.ToString()));
         Assert.Contains("Required: independent REVIEW (requested by the agent", harness.Out.ToString());
-        Assert.Contains("Reviewer: NOT BOUND", harness.Out.ToString());   // no reviewer was started, least of all with the implementer's profile
+        Assert.Contains("Reviewer: NOT BOUND", harness.Out.ToString());   // no reviewer was started, least of all with the working agent's profile
     }
 
     [Fact]
-    public async Task An_agent_requested_review_with_a_reviewerProfile_is_additive_and_runs_before_completion()
+    public async Task An_agent_requested_review_with_a_selected_reviewer_is_additive_and_runs_before_completion()
     {
         var harness = NewHarness();
         using var _ = harness;
@@ -268,7 +268,7 @@ public sealed class ReviewCliTests
     [Fact]
     public async Task A_run_without_the_requirement_is_unchanged_one_session_no_reviewer_no_review_section()
     {
-        var harness = NewHarness();   // a reviewerProfile exists, but nothing required a review
+        var harness = NewHarness();   // a reviewer is selected, but nothing required a review
         using var _ = harness;
 
         var exit = await harness.RunAsync("run", "task");
@@ -318,7 +318,7 @@ public sealed class ReviewCliTests
         Assert.Single(recovered.Reviews);
         Assert.Equal(stranded.ImplementationRevisions.Length, recovered.ImplementationRevisions.Length);   // nothing re-implemented or duplicated
         Assert.Equal(stranded.Verifications.Length, recovered.Verifications.Length);                       // and nothing re-verified
-        Assert.Single(harness.Factory.Runtime.Prompts);                                                    // the implementer was never involved
+        Assert.Single(harness.Factory.Runtime.Prompts);                                                    // the working agent was never involved
         Assert.Contains("independent review", harness.Out.ToString());
     }
 }

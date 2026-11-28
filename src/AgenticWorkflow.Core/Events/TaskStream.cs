@@ -51,7 +51,8 @@ public sealed class TaskStream
     /// Creates a task in RUNNING with its initial semantic revision (ordinal 1). The initial authority envelope
     /// is empty and no roles are bound. <paramref name="acceptance"/> is recorded in the first event and fixes how the task can complete:
     /// controller-derived completion, or only through the human's ACCEPT gate. <paramref name="whatRequired"/> is recorded there too: the task then
-    /// produces no implementation until a WHAT proposal is approved. <paramref name="howRequired"/> is the same for the implementation strategy, independently. <paramref name="reviewRequired"/> is the same for an independent REVIEW of the verified implementation before the task completes, independently of both. <paramref name="proveRequired"/> is the same for formal PROVE (a Proof Contract judged by an independent prover), independently of all three.
+    /// produces no implementation until a WHAT proposal is approved. <paramref name="howRequired"/> is the same for the implementation strategy, independently. <paramref name="reviewRequired"/> is the same for an independent REVIEW of the verified implementation before the task completes, independently of both. <paramref name="proveRequired"/> is the same for formal PROVE (a Proof Contract judged by an independent prover), independently of all three. <paramref name="strategy"/> fixes how
+    /// execution may be composed.
     /// </summary>
     public static TaskStream Create(
         TaskId taskId,
@@ -63,7 +64,8 @@ public sealed class TaskStream
         bool whatRequired = false,
         bool howRequired = false,
         bool reviewRequired = false,
-        bool proveRequired = false)
+        bool proveRequired = false,
+        ExecutionStrategy strategy = ExecutionStrategy.Adaptive)
     {
         Guard.NotNull(ids, nameof(ids));
 
@@ -81,7 +83,7 @@ public sealed class TaskStream
             taskId,
             sequence: 1,
             at,
-            new TaskCreated(intent, completionBoundary, revision, acceptance, WhatRequired: whatRequired, HowRequired: howRequired, ReviewRequired: reviewRequired, ProveRequired: proveRequired));
+            new TaskCreated(intent, completionBoundary, revision, acceptance, WhatRequired: whatRequired, HowRequired: howRequired, ReviewRequired: reviewRequired, ProveRequired: proveRequired, ExecutionStrategy: strategy));
 
         return new TaskStream(ids, first);
     }
@@ -151,11 +153,76 @@ public sealed class TaskStream
     }
 
     /// <summary>
-    /// Explicitly binds (or re-binds) <paramref name="role"/> to <paramref name="profile"/> under the current
-    /// semantic revision. Fails if the profile lacks a required capability.
+    /// Records the Primary's conclusion that the task needs no project change, together with the implementation revision that identifies the workspace state it is
+    /// about (<paramref name="fingerprint"/>), under the current semantic revision. The profile is the bound Primary's; it is not supplied. Replay refuses it unless
+    /// the task is RUNNING and may be implemented (with its Proof Contract when PROVE is required), execution is not delegated (and was delegated and handed back
+    /// under this revision when the strategy requires delegation), <paramref name="primarySession"/> is a recorded instance of the Primary, and the state equals the
+    /// latest implementation recorded under an earlier revision, when there is one.
     /// </summary>
-    public void BindRole(Role role, Profile profile, DateTimeOffset at, ExecutionConfiguration? execution = null)
+    public NoChangeDisposition ReportNoChange(NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, DateTimeOffset at)
+    {
+        var primary = _state.PrimaryBinding ?? throw new InvalidNoChangeException("The task has no Primary bound.");
+        var revision = new ImplementationRevision(
+            new ImplementationRevisionId(_ids.Next()),
+            _state.Id,
+            _state.CurrentSemanticRevisionId,
+            fingerprint,
+            _state.CurrentImplementationRevisionId,
+            at);
+        var disposition = new NoChangeDisposition(category, rationale, evidence, turn, primary.Profile.Id, primarySession, _state.CurrentSemanticRevisionId, revision.Id);
+
+        Commit(new NoChangeReported(disposition, revision), at);
+        return disposition;
+    }
+
+    /// <summary>
+    /// Explicitly binds the unbound <paramref name="role"/> to <paramref name="profile"/> under the current
+    /// semantic revision. Fails if the profile lacks a required capability, or if the role is already bound.
+    /// </summary>
+    public void BindRole(Role role, Profile profile, DateTimeOffset at, ExecutionConfiguration execution)
         => Commit(new RoleBound(new RoleBinding(role, profile, _state.CurrentSemanticRevisionId, execution)), at);
+
+    /// <summary>
+    /// Replaces the binding of <paramref name="role"/> by a person's explicit decision. Refused when the role has materialized
+    /// (<see cref="WorkflowTask.HasMaterialized"/>), has no binding, or would keep exactly the binding it has.
+    /// </summary>
+    public void RebindRole(Role role, Profile profile, BindingChangeOrigin origin, DateTimeOffset at, ExecutionConfiguration execution)
+    {
+        var binding = new RoleBinding(role, profile, _state.CurrentSemanticRevisionId, execution);
+        var previous = _state.GetBinding(binding.Role.Id).Profile.Id;
+
+        Commit(new RoleRebound(binding, previous, origin), at);
+    }
+
+    /// <summary>Records that a native conversation started as a role's instance. Replay refuses a profile the role is not bound to, and the same instance twice.</summary>
+    public void RecordRoleMaterialization(RoleInstance instance, DateTimeOffset at)
+        => Commit(new RoleMaterialized(instance), at);
+
+    /// <summary>
+    /// Records that the Primary delegated EXECUTE under the current semantic revision to the bound Worker. The profiles are the bound ones and the origin follows
+    /// from the task's execution strategy; neither is supplied. Replay refuses it unless the strategy allows delegation, the task is RUNNING and may be implemented,
+    /// a Worker is bound and no delegation is active.
+    /// </summary>
+    public ExecutionDelegation DelegateExecution(string brief, DelegationReasonCategory category, string rationale, int turn, string? primarySession, DateTimeOffset at)
+    {
+        var origin = _state.ExecutionStrategy.DelegationOrigin()
+            ?? throw new InvalidDelegationException("The task's execution strategy is Primary only; execution cannot be delegated.");
+        var primary = _state.PrimaryBinding ?? throw new InvalidDelegationException("The task has no Primary bound.");
+        var worker = _state.WorkerBinding ?? throw new InvalidDelegationException("The task has no Worker bound.");
+        var delegation = new ExecutionDelegation(_state.CurrentSemanticRevisionId, primary.Profile.Id, worker.Profile.Id, origin, category, rationale, brief, turn, primarySession);
+
+        Commit(new ExecutionDelegated(delegation), at);
+        return delegation;
+    }
+
+    /// <summary>Records that the Worker handed the active delegation back to the Primary. Refused when no delegation is active.</summary>
+    public ExecutionHandback ReturnExecution(string reason, int turn, string? workerSession, DateTimeOffset at)
+    {
+        var handback = new ExecutionHandback(reason, turn, workerSession);
+
+        Commit(new ExecutionReturned(handback), at);
+        return handback;
+    }
 
     /// <summary>Replaces the authority envelope under the current semantic revision.</summary>
     public void ChangeAuthority(AuthorityEnvelope envelope, string reason, DateTimeOffset at)
@@ -228,11 +295,15 @@ public sealed class TaskStream
         var verification = _state.CurrentVerification
             ?? throw new InvalidWorkflowTransitionException("There is no verification of the current implementation revision to complete over.");
 
+        var subject = _state.NoChangeFor(verification.ImplementationRevisionId) is null
+            ? $"implementation revision {verification.ImplementationRevisionId}"
+            : $"no project change required, as of implementation revision {verification.ImplementationRevisionId}, which";
+
         Commit(
             new WorkflowStateChanged(
                 _state.WorkflowState,
                 WorkflowState.Completed,
-                $"Verified; acceptance is not required: implementation revision {verification.ImplementationRevisionId} passed verification {verification.Id}."),
+                $"Verified; acceptance is not required: {subject} passed verification {verification.Id}."),
             at);
     }
 
@@ -399,14 +470,14 @@ public sealed class TaskStream
     /// <summary>
     /// Records an independent review of the current verified implementation, bound to exactly the semantic revision, implementation revision and verification run
     /// it judged. The round, the report hash and the "current" bindings are computed here, never supplied: a review can only describe the state the task is in. Core
-    /// refuses a review that is not required, that came from the implementer's conversation or an earlier reviewer's, or that duplicates one over the same verification.
+    /// refuses a review that is not required, that came from the working agent's conversation or an earlier reviewer's, or that duplicates one over the same verification.
     /// </summary>
     public Review RecordReview(
         ReviewId id,
         ReviewReport report,
         Roles.ProfileId reviewerProfile,
         string reviewerSession,
-        string implementerSession,
+        string workingAgentSession,
         long reviewerMilliseconds,
         int reviewerCommandCount,
         IEnumerable<string> reviewerCommands,
@@ -425,7 +496,7 @@ public sealed class TaskStream
             report.ContentHash,
             reviewerProfile,
             reviewerSession,
-            implementerSession,
+            workingAgentSession,
             _state.CurrentSemanticRevisionId,
             implementation,
             verification.Id,
@@ -456,7 +527,7 @@ public sealed class TaskStream
     /// <summary>
     /// Records a formal proof of the current verified (and, when required, reviewed) implementation over the current Proof Contract, bound to exactly the contract, semantic
     /// revision, implementation revision, verification run and review it judged. The round, the hashes and the "current" bindings are computed here, never supplied: a proof can
-    /// only describe the state the task is in. Core refuses a proof that is not required, that came from the implementer's or a reviewer's conversation or an earlier prover's,
+    /// only describe the state the task is in. Core refuses a proof that is not required, that came from the working agent's or a reviewer's conversation or an earlier prover's,
     /// that duplicates one over the same verification, or whose report does not resolve against the state.
     /// </summary>
     public Proof RecordProof(
@@ -464,7 +535,7 @@ public sealed class TaskStream
         ProofReport report,
         Roles.ProfileId proverProfile,
         string proverSession,
-        string implementerSession,
+        string workingAgentSession,
         long proverMilliseconds,
         int proverCommandCount,
         IEnumerable<string> proverCommands,
@@ -488,7 +559,7 @@ public sealed class TaskStream
             report.ContentHash,
             proverProfile,
             proverSession,
-            implementerSession,
+            workingAgentSession,
             _state.CurrentSemanticRevisionId,
             implementation,
             verification.Id,

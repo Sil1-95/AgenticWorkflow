@@ -33,7 +33,7 @@ public sealed class WhatStageTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -58,7 +58,7 @@ public sealed class WhatStageTests
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: required);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
-        rig.Baselines.GatesNow = () => rig.H.Store.History(Fixture.TaskOne).Count(e => e.Payload is GateOpened);
+        rig.Baselines.Observe(h);
         return rig;
     }
 

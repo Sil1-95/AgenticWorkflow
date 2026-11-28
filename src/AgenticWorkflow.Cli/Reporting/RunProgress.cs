@@ -57,7 +57,7 @@ internal sealed class ProgressAgentRuntime(IAgentRuntime inner, RunProgress prog
         var turn = await inner.SendTurnAsync(session, prompt, cancellationToken).ConfigureAwait(false);
 
         _turns[turn.Value] = Stopwatch.StartNew();
-        progress.Line(turn.Value == 1 ? "turn 1: working" : $"turn {turn}: repair after failed verification");
+        progress.Line($"turn {turn}: working");   // why a further turn was sent (a repair, a reminder, findings) is not known here
 
         return turn;
     }
@@ -110,6 +110,8 @@ internal sealed class ProgressAgentRuntime(IAgentRuntime inner, RunProgress prog
 internal sealed class ProgressConversationRuntime(IAgentConversationRuntime inner, RunProgress progress) : IAgentConversationRuntime
 {
     public bool CanResume(ProfileId profile) => inner.CanResume(profile);
+
+    public bool CanResume(ProfileId profile, AgentSessionPurpose purpose) => inner.CanResume(profile, purpose);
 
     public AgentConversationRef? ConversationOf(AgentSessionId session) => inner.ConversationOf(session);
 

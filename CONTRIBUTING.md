@@ -56,7 +56,7 @@ src/AgenticWorkflow.Runtime.Herdr/        Herdr process boundary, agent runtime,
 src/AgenticWorkflow.ClaudeEvidenceHook/   hook host recording the agent's tool evidence
 src/AgenticWorkflow.Cli/                  the aw executable and controller host
 tests/                                    one test project per source project
-integrations/herdr/agenticworkflow/       the Herdr cockpit (JavaScript; logic in lib/, tests in test/)
+integrations/herdr/agenticworkflow/ the Herdr cockpit (JavaScript; view in main.js, screens/ and ui.js, logic in lib/, tests in test/)
 docs/ examples/                           documentation and an example configuration
 ```
 
@@ -66,7 +66,9 @@ explains the design.
 ## Expectations
 
 * Keep the layering. The cockpit never reads SQLite or run files; it only calls `aw ctl`. The controller has no operation that runs a string.
-* Keep the safety properties in [SECURITY.md](SECURITY.md): no network listener, no natural-language approval, no auto-answering of native prompts, no substitution of profiles, no secrets in state.
+* Keep the safety properties in [SECURITY.md](SECURITY.md): no network listener, no natural-language approval, no auto-answering of native prompts, no substitution of profiles, no provider credentials in profile or configuration plumbing (workflow state is plain local text, not a secrets vault).
+* `.aw/` in a project workspace is reserved for AgenticWorkflow's own files, and the only persistent one is `.aw/agenticworkflow.json`. Add no project-local state: run, controller and evidence
+  state live outside the workspace.
 * Match the surrounding code. C#: private fields are `_lowerCamelCase`, an `if` body goes on its own line, code is small, clear and SOLID. Prefer a focused fix over a redesign.
 * Add a test with every behaviour change, offline where possible. Keep cockpit logic in `lib/` (unit-testable) and `main.js` thin.
 * Documentation is current-state only: no milestone codes, no history. Update the one document that owns a concept instead of repeating it.

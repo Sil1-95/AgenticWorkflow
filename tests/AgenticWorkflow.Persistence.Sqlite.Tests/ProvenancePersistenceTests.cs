@@ -2,7 +2,7 @@ using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
 
-/// <summary>Per-check verification provenance: round trip, legacy version-1 rows, and loud failure on anything unknown or inconsistent.</summary>
+/// <summary>Per-check verification provenance: round trip, and loud failure on anything unsupported, unknown or inconsistent.</summary>
 public sealed class ProvenancePersistenceTests : IDisposable
 {
     private const string Fingerprint = "git-worktree-sha256:abc";
@@ -95,8 +95,10 @@ public sealed class ProvenancePersistenceTests : IDisposable
         Assert.DoesNotContain("stdout", json);
     }
 
-    [Fact]
-    public async Task A_legacy_version_one_row_still_decodes_and_every_check_is_controller_executed()
+    [Theory]
+    [InlineData(1, new[] { ",\"source\":\"controller_executed\"", ",\"observation\":null", ",\"evidence_reason\":null" })]
+    [InlineData(2, new[] { ",\"evidence_reason\":null" })]
+    public async Task A_verification_row_of_another_version_is_unsupported_even_in_the_shape_that_version_had(int version, string[] absent)
     {
         var stream = NewTask();
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(1));
@@ -107,46 +109,14 @@ public sealed class ProvenancePersistenceTests : IDisposable
         var store = await _db.OpenStoreAsync();
         await PersistAsync(store, stream);
 
-        // Rewrite the row exactly as the previous build wrote it: version 1, no provenance members.
-        Assert.Equal(
-            1,
-            _db.Execute(
-                "UPDATE task_events SET payload_schema_version = 1, payload_json = REPLACE(REPLACE(REPLACE(payload_json, ',\"source\":\"controller_executed\"', ''), ',\"observation\":null', ''), ',\"evidence_reason\":null', '') WHERE event_kind = 'verification_recorded'"));
-        Assert.DoesNotContain("source", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE event_kind = 'verification_recorded'"));
+        foreach (var member in absent)
+            DamageReplace(member, string.Empty);
 
-        var loaded = (await store.LoadAsync(TaskOne)).Select(e => e.Payload).OfType<VerificationRecorded>().Single().Run;
+        Damage($"UPDATE task_events SET payload_schema_version = {version} WHERE event_kind = 'verification_recorded'");
 
-        Assert.Equal(VerificationEvidenceSource.ControllerExecuted, loaded.Checks.Single().Source);
-        Assert.Null(loaded.Checks.Single().EvidenceReason);
-    }
+        var error = await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
 
-    [Fact]
-    public async Task A_legacy_version_two_row_still_decodes_with_its_provenance_and_no_reason()
-    {
-        await SeedMixedAsync();
-
-        // Rewrite the row exactly as the previous build wrote it: version 2, provenance but no reason member.
-        Assert.Equal(
-            1,
-            _db.Execute(
-                "UPDATE task_events SET payload_schema_version = 2, payload_json = REPLACE(REPLACE(REPLACE(payload_json, ',\"evidence_reason\":\"agent_observed_current_state\"', ''), ',\"evidence_reason\":\"command_mismatch\"', ''), ',\"evidence_reason\":null', '') WHERE event_kind = 'verification_recorded'"));
-        Assert.DoesNotContain("evidence_reason", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE event_kind = 'verification_recorded'"));
-
-        var store = await _db.OpenStoreAsync();
-        var loaded = (await store.LoadAsync(TaskOne)).Select(e => e.Payload).OfType<VerificationRecorded>().Single().Run;
-
-        Assert.Equal(VerificationEvidenceSource.AgentObserved, loaded.Checks[0].Source);
-        Assert.Equal(Observation(), loaded.Checks[0].Observation);
-        Assert.All(loaded.Checks, c => Assert.Null(c.EvidenceReason));
-    }
-
-    [Fact]
-    public async Task A_version_two_row_that_carries_a_reason_is_corruption()
-    {
-        var store = await SeedMixedAsync();
-        Damage("UPDATE task_events SET payload_schema_version = 2 WHERE event_kind = 'verification_recorded'");
-
-        await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
+        Assert.Contains($"version {version}", error.Message);
     }
 
     [Fact]
@@ -168,7 +138,7 @@ public sealed class ProvenancePersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_version_two_row_without_a_source_is_corruption()
+    public async Task A_check_without_its_source_is_corruption()
     {
         var store = await SeedMixedAsync();
         DamageReplace("\"source\":\"controller_executed\",", string.Empty);

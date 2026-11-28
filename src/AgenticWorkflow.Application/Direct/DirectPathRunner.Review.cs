@@ -7,6 +7,7 @@ using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Reviews;
 using AgenticWorkflow.Core.Roles;
+using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Direct;
 
@@ -26,9 +27,9 @@ public sealed partial class DirectPathRunner
     /// continues exactly as before (the agent may have legitimate implementation changes in the same turn). A request for a review that is already required, or whose text
     /// Core would refuse, records nothing and is noted; it never fails the turn. More than one request in a turn is one request.
     /// </summary>
-    private async Task TryRecordReviewRequestAsync(RunState run, ProfileId profile, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
+    private async Task TryRecordReviewRequestAsync(RunState run, Actor actor, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
     {
-        if (_clarifications is not { } support || !support.Signals.CanSignal(profile))
+        if (_clarifications is not { } support || !CanSignal(actor))
             return;
 
         var requests = await ReadSignalsAsync(run, "agent review requests", () => support.Signals.CollectReviewRequestsAsync(session, turnNumber, ct)).ConfigureAwait(false);
@@ -51,18 +52,27 @@ public sealed partial class DirectPathRunner
 
         run.Snapshot = await CommitAsync(run, () => _tasks.RequestReviewAsync(run.Snapshot!, requests[0].Reason, turnNumber.Value, session.Value, ct)).ConfigureAwait(false);
 
+        var asker = actor.IsWorker ? "the Worker recommended" : "the agent asked for";
+
         run.Notes.Add(requests.Count > 1
-            ? $"the agent asked for an independent review {requests.Count} times in one turn; one request was recorded"
-            : "the agent asked for an independent review; it was recorded and the verified work will be reviewed before the task completes");
+            ? $"{asker} an independent review {requests.Count} times in one turn; one request was recorded"
+            : $"{asker} an independent review; it was recorded and the work will be reviewed after verification, before the task completes");
     }
 
     /// <summary>
-    /// What follows a passing controller verification: the human's ACCEPT gate when acceptance requires it, otherwise the controller's own completion. The same for a task
+    /// What follows a controller verification that allows the work to be judged: the human's ACCEPT gate when acceptance requires it, otherwise the controller's own completion. The same for a task
     /// that never needed a review and for one whose review passed; Core refuses either unless every requirement, the review included, is satisfied.
     /// </summary>
     private async Task<DirectRunResult> FinishVerifiedAsync(RunState run, TaskSnapshot snapshot, CancellationToken ct)
     {
         var reviewed = (snapshot.Task.IsReviewRequired ? "; the independent review passed" : string.Empty) + (snapshot.Task.IsProveRequired ? "; the formal proof passed" : string.Empty);
+        var noChange = snapshot.Task.CurrentNoChange is not null;
+        var verified = snapshot.Task.CurrentVerification?.Outcome == VerificationOutcome.Unavailable
+            ? "not verified: the project defines no check, so the controller ran nothing"
+            : $"verified: {(noChange ? "the unchanged project" : "current implementation")} passed controller verification";
+
+        if (noChange)
+            verified = $"no project change required; {verified}";
 
         if (snapshot.Task.Acceptance == AcceptanceRequirement.HumanRequired)
         {
@@ -71,7 +81,7 @@ public sealed partial class DirectPathRunner
             snapshot = await CommitAsync(run, () => _tasks.OpenAcceptGateAsync(snapshot, ct)).ConfigureAwait(false);
             run.Snapshot = snapshot;
 
-            return Build(run, DirectRunStatus.AwaitingAcceptance, $"verified: current implementation passed controller verification{reviewed}; awaiting the human ACCEPT", snapshot);
+            return Build(run, DirectRunStatus.AwaitingAcceptance, $"{verified}{reviewed}; awaiting the human ACCEPT", snapshot);
         }
 
         // No acceptance required: the controller's own verification (and, when required, the independent review) is the confidence this task asked for, so the controller
@@ -86,36 +96,35 @@ public sealed partial class DirectPathRunner
         }
 
         run.Snapshot = snapshot;
-        return Build(run, DirectRunStatus.Completed, $"verified: current implementation passed controller verification{reviewed}; acceptance is not required", snapshot);
+        return Build(run, DirectRunStatus.Completed, $"{verified}{reviewed}; acceptance is not required", snapshot);
     }
 
     /// <summary>
-    /// The identity the review records for the implementer's conversation (so Core can refuse a review that came from it): the native conversation reference when the
-    /// runtime has one, otherwise the session id. When no implementer session is running (a recovered review) it is read from where the run's conversation was kept.
+    /// The identity the review records for the working agent's conversation (so Core can refuse a review that came from it): the native conversation reference when the
+    /// runtime has one, otherwise the session id. When no working agent session is running (a recovered review) it is read from where the run's conversation was kept.
     /// </summary>
-    private async Task<string> ImplementerIdentityAsync(RunState run, AgentSessionId? session, CancellationToken ct)
+    private async Task<string> WorkingAgentIdentityAsync(RunState run, AgentSessionId? session, CancellationToken ct)
     {
         if (session is { } live)
             return _conversations?.Runtime.ConversationOf(live)?.Reference ?? live.Value;
 
-        if (_conversations is { } support)
+        if (_conversations is { } support && StoreFor(support, worker: run.Snapshot!.Task.ActiveDelegation is not null) is { } store)
         {
-            var record = await FindRecordAsync(run, support, ct).ConfigureAwait(false);
+            var record = await FindRecordAsync(run, store, ct).ConfigureAwait(false);
             if (record is not null)
                 return record.Conversation.Reference;
         }
 
-        return $"implementer-of-{run.TaskId}";
+        return $"working-agent-of-{run.TaskId}";
     }
 
     /// <summary>
-    /// Runs one independent review of the current verified implementation, in a brand-new reviewer conversation that is never the implementer's and never an earlier
+    /// Runs one independent review of the current verified implementation, in a brand-new reviewer conversation that is never the working agent's and never an earlier
     /// reviewer's. Ends either with the review recorded (see <see cref="WorkflowTask.CurrentReview"/>) or with a stop. A reviewer that cannot be started or never reports
     /// leaves the review due: the run is stranded as recoverable and a retry starts a fresh reviewer over the same deterministic packet.
     /// </summary>
-    private async Task<ReviewStep> RunIndependentReviewAsync(RunState run, DirectTaskDefinition definition, string implementerIdentity, ImplementationState runBaseline, CancellationToken ct)
+    private async Task<ReviewStep> RunIndependentReviewAsync(RunState run, DirectTaskDefinition definition, string workingAgentIdentity, ImplementationState runBaseline, CancellationToken ct)
     {
-        run.ReviewPhase = true;
         run.Phase = Phases.Reviewing;
 
         var resolved = await ResolveReviewerAsync(run, definition).ConfigureAwait(false);
@@ -124,7 +133,7 @@ public sealed partial class DirectPathRunner
 
         var reviewerProfile = resolved.Profile!;
 
-        if (_clarifications is not { } support || !support.Signals.CanSignal(reviewerProfile))
+        if (_clarifications is not { } support || !support.Signals.CanSignal(reviewerProfile, AgentSessionPurpose.Review))
         {
             return new ReviewStep(Build(
                 run,
@@ -153,6 +162,7 @@ public sealed partial class DirectPathRunner
 
             // Never recorded as the run's conversation: a reviewer is a fresh conversation every time, and nothing ever resumes it.
             var reviewerIdentity = _conversations?.Runtime.ConversationOf(reviewer)?.Reference ?? reviewer.Value;
+            await RecordMaterializationAsync(run, WellKnownRoles.Reviewer, reviewerProfile, reviewerIdentity, ct).ConfigureAwait(false);
 
             await BeginEvidenceWindowAsync(reviewer, run, ct).ConfigureAwait(false);
 
@@ -200,13 +210,13 @@ public sealed partial class DirectPathRunner
             run.Phase = Phases.RecordingReview;
             run.Snapshot = await CommitAsync(
                 run,
-                () => _tasks.RecordReviewAsync(run.Snapshot!, report, reviewerProfile, reviewerIdentity, implementerIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, ct)).ConfigureAwait(false);
+                () => _tasks.RecordReviewAsync(run.Snapshot!, report, reviewerProfile, reviewerIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, ct)).ConfigureAwait(false);
 
             var review = run.Snapshot.Task.Reviews[^1];
 
             if (review.Verdict == ReviewVerdict.ChangesRequired)
             {
-                // The state the repair stretch is judged against, kept before the implementer is told: the repair can then be recovered with the scope judged correctly.
+                // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
                 try
                 {
                     await support.Baselines.SaveAsync(run.TaskId, new GateId(review.Id.Value), after, ct).ConfigureAwait(false);
@@ -246,7 +256,7 @@ public sealed partial class DirectPathRunner
             var followed = await FollowNativeInteractionsAsync(run, turnNumber, reviewer, outcome, ct).ConfigureAwait(false);
             if (followed.Stop is { } nativeStop)
             {
-                // The wait could not be answered and nobody is there: the reviewer session is about to be stopped, so the wait is closed the same way an implementer's is.
+                // The wait could not be answered and nobody is there: the reviewer session is about to be stopped, so the wait is closed the same way a working agent's is.
                 return new Submission(await EndStageWaitAsync(run, reviewer, nativeStop).ConfigureAwait(false), null);
             }
 
@@ -295,14 +305,14 @@ public sealed partial class DirectPathRunner
             submission.Notes);
     }
 
-    /// <summary>The reviewer role's profile: its explicit binding, or the profile the project explicitly configured (bound now). Never the implementer's, never a guess.</summary>
+    /// <summary>The reviewer role's profile: its explicit binding, or the profile the project explicitly configured (bound now). Never the working agent's, never a guess.</summary>
     private async Task<(ProfileId? Profile, DirectRunResult? Stop)> ResolveReviewerAsync(RunState run, DirectTaskDefinition definition)
     {
         var task = run.Snapshot!.Task;
 
         if (task.RoleBindings.TryGetValue(WellKnownRoles.Reviewer, out var binding))
         {
-            if (definition.ReviewerProfile is { } configured && configured.Id != binding.Profile.Id)
+            if (definition.Reviewer?.Profile is { } configured && configured.Id != binding.Profile.Id)
             {
                 return (null, Build(
                     run,
@@ -314,22 +324,22 @@ public sealed partial class DirectPathRunner
             return (binding.Profile.Id, null);
         }
 
-        if (definition.ReviewerProfile is not { } profile)
+        if (definition.Reviewer is not { } reviewer)
         {
             return (null, Build(
                 run,
                 DirectRunStatus.ReviewerUnbound,
-                "reviewer_unbound: an independent review is required but no reviewer profile is configured for this project; the implementer is never used as the reviewer and no profile was chosen for it. Bind the reviewer role explicitly (bind_role / 'aw bind'), then continue; or abort this run",
+                "reviewer_unbound: an independent review is required but no reviewer profile is configured for this project; the working agent is never used as the reviewer and no profile was chosen for it. Bind the reviewer role explicitly (bind_role / 'aw bind'), then continue; or abort this run",
                 run.Snapshot));
         }
 
-        run.Snapshot = await CommitAsync(run, () => _tasks.BindRoleAsync(run.Snapshot!, DirectPathRoles.Reviewer, profile)).ConfigureAwait(false);
-        return (profile.Id, null);
+        run.Snapshot = await CommitAsync(run, () => _tasks.BindRoleAsync(run.Snapshot!, DirectPathRoles.Reviewer, reviewer.Profile, reviewer.Execution)).ConfigureAwait(false);
+        return (reviewer.Profile.Id, null);
     }
 
     /// <summary>
-    /// A reviewer's native interaction that nobody could answer. The reviewer session is stopped here (the run only stops its own implementer session), and the wait that
-    /// was recorded as AWAITING_HUMAN becomes BLOCKED once it is confirmed gone, exactly as for an implementer.
+    /// A reviewer's native interaction that nobody could answer. The reviewer session is stopped here (the run only stops its own working agent session), and the wait that
+    /// was recorded as AWAITING_HUMAN becomes BLOCKED once it is confirmed gone, exactly as for a working agent.
     /// </summary>
     private async Task<DirectRunResult> EndStageWaitAsync(RunState run, AgentSessionId reviewer, DirectRunResult stop)
     {

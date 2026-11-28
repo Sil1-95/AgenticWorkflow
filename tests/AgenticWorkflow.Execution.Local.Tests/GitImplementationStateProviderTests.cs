@@ -98,6 +98,36 @@ public sealed class GitImplementationStateProviderTests : IDisposable
         Assert.Empty(after.PathDigests);
     }
 
+    [Theory]
+    [InlineData(".aw/agenticworkflow.json")]
+    [InlineData(".aw/deeper/notes.md")]
+    [InlineData(".aw")]
+    [InlineData(".AW/notes.md")]
+    public async Task What_is_in_the_product_s_folder_is_observed_though_the_project_ignores_it(string path)
+    {
+        _repo.Write(".gitignore", ".aw\n");
+        var before = await CaptureAsync();
+
+        _repo.Write(path, "{}");
+        var after = await CaptureAsync();
+
+        Assert.NotEqual(before.Fingerprint, after.Fingerprint);
+        Assert.Contains(path, after.PathDigests.Keys);
+    }
+
+    [Fact]
+    public async Task An_ignored_file_of_the_configuration_s_name_outside_the_product_s_folder_is_ignored_like_any_other()
+    {
+        _repo.Write(".gitignore", ".aw/\nagenticworkflow.json\n");
+        _repo.Write(".aw/agenticworkflow.json", "{}");
+        _repo.Write("agenticworkflow.json", "{}");
+        _repo.Write("src/agenticworkflow.json", "{}");
+
+        var state = await CaptureAsync();
+
+        Assert.Equal([".aw/agenticworkflow.json", ".gitignore"], state.PathDigests.Keys.Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public async Task A_deleted_tracked_file_is_a_change()
     {

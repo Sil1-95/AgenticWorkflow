@@ -5,6 +5,7 @@ using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Cli.Commands;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -74,7 +75,6 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
     {
         var request = new RunRequest(
             start.Workspace,
-            start.Config,
             start.Objective,
             TaskFile: null,
             Presence(start.Presence),
@@ -83,14 +83,15 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
             start.RequireHow,
             start.RequireReview,
             start.RequireProve,
-            start.Bindings);
+            start.Bindings,
+            start.ExecutionStrategy);
 
         // The caller's directory resolves a relative path and finds the project, exactly as it would in the caller's own shell.
         var stretch = await new RunCommand(services.ForSupervision(TextWriter.Null, start.WorkingDirectory))
             .PrepareAsync(request, TextWriter.Null, cancellationToken)
             .ConfigureAwait(false);
 
-        return Adopt(stretch);
+        return Adopt(stretch, start.Display);
     }
 
     private async Task<WorkflowOutcome> AnswerAsync(AnswerClarificationInstruction answer, CancellationToken cancellationToken)
@@ -104,7 +105,7 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
             .PrepareAsync(new AnswerRequest(answer.TaskId.ToString(), answer.GateId.ToString(), answer.Answer, Presence(answer.Presence)), TextWriter.Null, cancellationToken)
             .ConfigureAwait(false);
 
-        return Adopt(stretch);
+        return Adopt(stretch, answer.Display);
     }
 
     private async Task<WorkflowOutcome> ApproveAsync(ApproveProposalInstruction approve, CancellationToken cancellationToken)
@@ -125,7 +126,7 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
             .PrepareAsync(new ApproveRequest(approve.TaskId.ToString(), approve.GateId.ToString(), Presence(approve.Presence)), TextWriter.Null, cancellationToken)
             .ConfigureAwait(false);
 
-        return Adopt(stretch);
+        return Adopt(stretch, approve.Display);
     }
 
     private async Task<WorkflowOutcome> RequestChangesAsync(RequestChangesInstruction changes, CancellationToken cancellationToken)
@@ -148,7 +149,7 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
             .PrepareAsync(new RequestChangesRequest(changes.TaskId.ToString(), changes.GateId.ToString(), changes.Feedback, Presence(changes.Presence)), TextWriter.Null, cancellationToken)
             .ConfigureAwait(false);
 
-        return Adopt(stretch);
+        return Adopt(stretch, changes.Display);
     }
 
     private async Task<WorkflowOutcome> AcceptAsync(AcceptInstruction accept, CancellationToken cancellationToken)
@@ -206,16 +207,32 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
             .PrepareAsync(new ContinueRequest(resume.TaskId.ToString(), Presence(resume.Presence)), TextWriter.Null, cancellationToken)
             .ConfigureAwait(false);
 
-        return Adopt(stretch);
+        return Adopt(stretch, resume.Display);
     }
 
-    private WorkflowOutcome Adopt(PreparedStretch stretch)
+    private WorkflowOutcome Adopt(PreparedStretch stretch, AgentDisplayTarget? display)
     {
         var runId = stretch.RunId;
+
+        if (display is not null)
+            Show(stretch.Execution.Store, runId, display);
 
         supervisor.Adopt(stretch, attempts: 1);
 
         return WorkflowOutcome.Recorded(runId, workScheduled: true);
+    }
+
+    /// <summary>Written while the run's lock is held and before its work starts. What was asked is already recorded, so a failure here must not leave the work unstarted.</summary>
+    private void Show(RunStore runs, TaskId runId, AgentDisplayTarget display)
+    {
+        try
+        {
+            runs.WriteDisplay(runId, RunDisplayRecord.For(runId, display, runs.ReadDisplay(runId).Record));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log($"where run {runId} is shown could not be recorded ({e.GetType().Name})");
+        }
     }
 
     private CliServices Quiet() => services.ForSupervision(TextWriter.Null);
@@ -300,6 +317,7 @@ internal static class WorkflowRefusals
         ContinuationRefusedException refused => new ControllerError(Code(refused.Reason), refused.Message),
         RunStateException { Problem: RunStateProblem.NotFound } state => new ControllerError(ControllerErrorCodes.NotFound, state.Message),
         RunStateException state => new ControllerError(ControllerErrorCodes.StateUnreadable, state.Message),
+        CommandsNotTrustedException untrusted => new ControllerError(ControllerErrorCodes.CommandsNotTrusted, untrusted.Message),
         ConfigurationException configuration => new ControllerError(ControllerErrorCodes.PreconditionFailed, configuration.Message),
         UsageException usage when usage.Message.Contains("still live", StringComparison.Ordinal) => new ControllerError(ControllerErrorCodes.RunOwned, "Something is working on this run now; try again when it has finished."),
         UsageException usage => new ControllerError(ControllerErrorCodes.IllegalState, usage.Message),

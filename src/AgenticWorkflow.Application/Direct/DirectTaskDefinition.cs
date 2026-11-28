@@ -4,10 +4,12 @@ using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Application.Direct;
 
-/// <summary>The canonical role the direct path runs under.</summary>
+/// <summary>The canonical roles the direct path runs under.</summary>
 public static class DirectPathRoles
 {
-    public static RoleId RootRoleId { get; } = new("root");
+    public static RoleId PrimaryRoleId => WellKnownRoles.Primary;
+
+    public static RoleId WorkerRoleId => WellKnownRoles.Worker;
 
     public static ProfileCapability CodeEdit { get; } = new("code_edit");
 
@@ -17,7 +19,7 @@ public static class DirectPathRoles
 
     /// <summary>
     /// The <c>reviewer</c> role: an independent reader of the verified implementation. It needs only repository tools: it never edits. It is bound explicitly or it is
-    /// unbound; it is never implicitly the profile of <see cref="Root"/>.
+    /// unbound; it is never implicitly the profile of the Primary or the Worker.
     /// </summary>
     public static Role Reviewer { get; } = new(
         ReviewerRoleId,
@@ -27,15 +29,23 @@ public static class DirectPathRoles
 
     /// <summary>
     /// The <c>prover</c> role: an independent, read-only judge of the Proof Contract over the verified implementation. It needs only repository tools: it never edits. It is
-    /// bound explicitly or it is unbound; it is never implicitly the profile of <see cref="Root"/> or <see cref="Reviewer"/>.
+    /// bound explicitly or it is unbound; it is never implicitly the profile of the Primary, the Worker or the <see cref="Reviewer"/>.
     /// </summary>
     public static Role Prover { get; } = new(
         ProverRoleId,
         IdentifierSet<ProfileCapability>.Of(RepositoryTools));
 
-    /// <summary>The <c>root</c> role: the single agent that implements, observes and repairs. Needs code editing and repository tools.</summary>
-    public static Role Root { get; } = new(
-        RootRoleId,
+    /// <summary>
+    /// The <c>primary</c> role: the continuous session that receives the task and owns it. It may perform execution itself, so it needs code editing and
+    /// repository tools.
+    /// </summary>
+    public static Role Primary { get; } = new(
+        PrimaryRoleId,
+        IdentifierSet<ProfileCapability>.Of(CodeEdit, RepositoryTools));
+
+    /// <summary>The <c>worker</c> role: a separate execution session, materialized only when execution is delegated. Needs code editing and repository tools.</summary>
+    public static Role Worker { get; } = new(
+        WorkerRoleId,
         IdentifierSet<ProfileCapability>.Of(CodeEdit, RepositoryTools));
 }
 
@@ -47,6 +57,9 @@ public static class DirectPathRoles
 /// </summary>
 public sealed record WorkspaceScope
 {
+    /// <summary>The reason of a violation of the protected paths.</summary>
+    public const string ProtectedReason = "protected path changed";
+
     public WorkspaceScope(IEnumerable<string>? allowedPaths = null, IEnumerable<string>? protectedPaths = null)
     {
         AllowedPaths = (allowedPaths ?? []).Select(Normalize).ToArray();
@@ -67,7 +80,7 @@ public sealed record WorkspaceScope
         foreach (var path in changedPaths.Select(NormalizeObserved).Order(StringComparer.Ordinal))
         {
             if (ProtectedPaths.Any(entry => Matches(entry, path)))
-                violations.Add(new ScopeViolation(path, "protected path changed"));
+                violations.Add(new ScopeViolation(path, ProtectedReason));
             else if (AllowedPaths.Count > 0 && !AllowedPaths.Any(entry => Matches(entry, path)))
                 violations.Add(new ScopeViolation(path, "path is outside the allowed scope"));
         }
@@ -101,10 +114,12 @@ public sealed record WorkspaceScope
 /// <summary>A changed path that the scope does not permit.</summary>
 public sealed record ScopeViolation(string Path, string Reason);
 
+/// <summary>What the project configured for a role that has no binding yet: the profile, and how it is launched. Both are recorded when the role is bound.</summary>
+public sealed record ConfiguredRole(Profile Profile, ExecutionConfiguration Execution);
+
 /// <summary>
-/// What a caller explicitly hands the direct path. The direct path does no composition or classification: the caller has
-/// already decided this task needs no human gate, no formal PROVE, no independent REVIEW and no Dynamic
-/// Coordinator. Escalating out of the direct path when that turns out to be wrong is not supported.
+/// What a caller explicitly hands the direct path: the objective, the workspace, the profiles, the scope, the checks and the turn limit. Which stages the task
+/// requires is not part of it: that is recorded on the task.
 /// </summary>
 public sealed record DirectTaskDefinition
 {
@@ -113,14 +128,12 @@ public sealed record DirectTaskDefinition
     public DirectTaskDefinition(
         string objective,
         string workspacePath,
-        RoleId rootRole,
-        ProfileId executionProfile,
+        ProfileId primaryProfile,
         WorkspaceScope scope,
         IReadOnlyList<VerificationCheckSpec> checks,
         int maxAgentTurns)
     {
-        ArgumentNullException.ThrowIfNull(rootRole);
-        ArgumentNullException.ThrowIfNull(executionProfile);
+        ArgumentNullException.ThrowIfNull(primaryProfile);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(checks);
 
@@ -130,9 +143,6 @@ public sealed record DirectTaskDefinition
         if (string.IsNullOrWhiteSpace(workspacePath))
             throw new ArgumentException("A direct task needs a workspace path.", nameof(workspacePath));
 
-        if (checks.Count == 0)
-            throw new ArgumentException("A direct task needs at least one verification check.", nameof(checks));
-
         if (checks.Select(c => c.Id).Distinct().Count() != checks.Count)
             throw new ArgumentException("Verification check ids must be unique.", nameof(checks));
 
@@ -141,8 +151,7 @@ public sealed record DirectTaskDefinition
 
         Objective = objective;
         WorkspacePath = workspacePath;
-        RootRole = rootRole;
-        ExecutionProfile = executionProfile;
+        PrimaryProfile = primaryProfile;
         Scope = scope;
         Checks = checks.ToArray();
         MaxAgentTurns = maxAgentTurns;
@@ -152,13 +161,21 @@ public sealed record DirectTaskDefinition
 
     public string WorkspacePath { get; }
 
-    public RoleId RootRole { get; }
+    /// <summary>The profile the caller expects the Primary to be bound to. It must equal the binding exactly; it is never a fallback.</summary>
+    public ProfileId PrimaryProfile { get; }
 
-    /// <summary>The profile the caller expects the role to be bound to. It must equal the binding exactly; it is never a fallback.</summary>
-    public ProfileId ExecutionProfile { get; }
+    /// <summary>
+    /// The profile the caller expects the Worker to be bound to, or null when it expects none to be selected. Like the profile above it must equal the binding
+    /// exactly. Naming one starts nothing: whether a Worker exists is decided by the task's execution strategy and its delegations alone.
+    /// </summary>
+    public ProfileId? WorkerProfile { get; init; }
 
     public WorkspaceScope Scope { get; }
 
+    /// <summary>
+    /// The project's predefined checks. It may be empty: the controller then has nothing to run, the verification it records is unavailable (never a pass), and only a task
+    /// that requires the human's ACCEPT can run at all.
+    /// </summary>
     public IReadOnlyList<VerificationCheckSpec> Checks { get; }
 
     public int MaxAgentTurns { get; }
@@ -170,15 +187,15 @@ public sealed record DirectTaskDefinition
     public string? OperatingNotes { get; init; }
 
     /// <summary>
-    /// The profile the project explicitly configured for the Reviewer role, or null when it configured none. It is the only thing that can bind the role: with no
-    /// binding and none here an independent review cannot start, and the implementer's profile is never used instead. It may be the very profile the implementer uses, but
+    /// What the project explicitly configured for the Reviewer role, or null when it configured nothing. It is the only thing that can bind the role: with no
+    /// binding and none here an independent review cannot start, and the working agent's profile is never used instead. It may be the very profile the working agent uses, but
     /// only because the project said so for the reviewer role.
     /// </summary>
-    public Profile? ReviewerProfile { get; init; }
+    public ConfiguredRole? Reviewer { get; init; }
 
     /// <summary>
-    /// The profile the project explicitly configured for the Prover role, or null when it configured none. Like <see cref="ReviewerProfile"/> it is the only thing that can
-    /// bind the role: with no binding and none here a formal proof cannot start, and neither the implementer's nor the reviewer's profile is ever used instead.
+    /// What the project explicitly configured for the Prover role, or null when it configured nothing. Like <see cref="Reviewer"/> it is the only thing that can
+    /// bind the role: with no binding and none here a formal proof cannot start, and neither the working agent's nor the reviewer's profile is ever used instead.
     /// </summary>
-    public Profile? ProverProfile { get; init; }
+    public ConfiguredRole? Prover { get; init; }
 }

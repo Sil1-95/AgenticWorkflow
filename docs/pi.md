@@ -1,7 +1,6 @@
 # Pi
 
-Pi is a first-class harness beside Claude Code. A role bound to a `pi` profile runs the same workflow, with the same signal meaning and the same controller supervision ([concepts.md](concepts.md),
-[architecture.md](architecture.md)). This page covers only what is specific to Pi.
+This page covers what is specific to a role bound to a `pi` profile. The workflow itself is in [concepts.md](concepts.md), and the settings in [configuration.md](configuration.md).
 
 **Supported and tested: Pi 1.6.0** (`@earendil-works/pi-coding-agent`). Another version works only if it still offers every option listed under [Options used](#options-used); otherwise the
 profile is refused with `unsupported_configuration`.
@@ -21,27 +20,41 @@ level.
 * `model` is the value Pi takes for `--model`: **`<provider>/<id>`**. There is no separate provider field. Omitted means Pi's own setting.
 * `reasoning` is a Pi thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, as the installed Pi lists them). A model that does not support reasoning allows only `off`.
   Omitted means Pi's own setting.
-* There is no argument, environment or command member.
 
 Pi itself only warns about an unknown model or level and silently substitutes or clamps it. AgenticWorkflow therefore **validates first** (the model must be listed by `pi --offline
 --list-models`, the level by `pi --help`) and **verifies after launch** (Pi reports the model and level it started with; a mismatch stops the session). A value is honoured or refused, never
-replaced. If Pi cannot be found or asked, a profile that sets a model or reasoning is refused.
+replaced. If Pi cannot be found or asked, or lists no model, every Pi profile is refused, one that sets neither included: configure a provider or log in with Pi, then try again.
 
 ## Launch and resume
 
-On Windows the npm shim `pi.cmd` is not launched (a command shell would reinterpret arguments). AgenticWorkflow reads the shim, finds the bundled `cli.js` and a `node`, and runs
-`node cli.js …` with an argument list; a shim it cannot resolve is not launched. A reviewer or prover gets `--tools read,grep,find,ls`.
+On Windows `pi.cmd` is never launched (a command shell would reinterpret arguments). AgenticWorkflow reads it and starts the script it names with `node.exe` and an argument list:
+
+* **npm installation:** the bundled `cli.js`.
+* **Pi's managed Windows installer:** the `pi-launcher.js` beside `pi.cmd`. The shim must be unmodified: `@ECHO off` and `node "%~dp0pi-launcher.js" %*`, nothing else.
+
+Any other shim, a missing script, or a `node` that is itself a `.cmd` or `.bat` is not launched, and `aw doctor` says why. `pi.ps1` is not used.
+
+A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls`. The controller also compares the workspace: any observed
+modification blocks the task.
 
 Each task's conversation id is a UUID AgenticWorkflow generates and passes with `--session-id`. Every continuation (approve, answer, request changes, recovery) relaunches Pi with
 `--session <uuid>`, which re-enters the **same** conversation. A malformed reference is refused before anything starts, and a conversation Pi reports as missing is a recoverable failure, never a
-silent fresh start. Resumed sessions replay the *recorded* model and reasoning, not the current project file.
+silent fresh start.
 
 ## Workflow signals
 
 Pi reaches the workflow's typed signals through a per-session **extension** loaded with `-e`; nothing global is written and Pi's own configuration is never modified. The extension exposes the
-same MCP server Claude uses, records Pi's own model and thinking level at start for the controller to check, and reports each successful signal together with **Pi's own session id**. The channel
-accepts a record only for the matching run, session and turn window, and a repeated call id is recorded once. Because Pi's own tool executions are not observed (unlike Claude's), the
-controller runs **every** configured check itself for a Pi session.
+same MCP server Claude uses, records Pi's own model and thinking level at start for the controller to check, and reports each successful signal together with **Pi's own session id**
+([attribution](architecture.md#common-signal-semantics-harness-specific-attribution)). Because Pi's own tool executions are not observed (unlike Claude's), the controller runs **every**
+configured check itself for a Pi session.
+
+## The tool guard
+
+The extension asks the same [guard Claude Code's hook uses](claude-code.md#the-tool-guard) before every shell command of every session and, while a
+[required Proof Contract is missing](concepts.md#proof-contract-first), before every tool call of the Primary. It blocks whatever the guard refuses.
+
+At launch the extension runs the guard once and reports the result; a session whose extension did not report, or could not reach the guard, is not used. If the guard cannot be run later, every call
+it would have been asked about is blocked. The controller's workspace check after a locked turn runs independently of all of this.
 
 ## Permissions, trust and native prompts
 
@@ -49,17 +62,16 @@ Pi 1.6.0 has no native tool-permission prompts, and AgenticWorkflow auto-approve
 
 * **Project trust.** Shown only when the project has protected `.pi` resources and Pi's `defaultProjectTrust` is `ask`. The setting belongs to you; AgenticWorkflow does not change it. This
   prompt emits **no Herdr status**, so it cannot be identified. When someone is attending and Pi has not reported ready after the startup budget, the cockpit says Pi *may* be waiting for you,
-  keeps the session, and the task continues when Pi becomes ready. Open the agent's session ([herdr.md](herdr.md#the-agents-own-session)) and answer it there. Unattended, the start fails with a reason.
+  keeps the session, and the task continues when Pi becomes ready. Go to the agent's terminal ([herdr.md](herdr.md#native-prompts)) and answer it there. Unattended, the start fails with a reason.
 * **Extension dialogs** raised mid-task are visible and actionable in the agent's session, and are shown as "waiting for input" only if Pi reports them.
 
 ## Limitations
 
-* The **command deny-list is best-effort.** The extension blocks shell commands whose program matches the project's denied commands (`git commit`, `git push`, `curl`, …), after environment
-  assignments, `sudo`/`env`/`time`/`nohup` and git global options. It is weaker than Claude's own command parser and does not stop a determined shell trick. Defence in depth is the same as
-  for Claude: AgenticWorkflow never commits, and the controller verifies the working tree itself.
-* A **Pi reviewer or prover cannot run commands.** Pi has no per-command read-only shell, so those roles get read-only file tools only.
+* **Command refusal is best-effort.** For Pi the [tool guard](#the-tool-guard) is the only thing that refuses a command, and it is
+  [not a sandbox](configuration.md#commands-no-agent-session-runs). Pi asks no permission for a command, so whatever is not refused runs, and `allowCommands` restricts nothing there.
+* A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so those roles get read-only file tools only.
 * A Pi **trust prompt has no status**; it can only be flagged after a quiet period, not identified.
-* A prompt Herdr pasted but Pi never started (observed once in live use) is detected: after 60 seconds idle with no turn the attempt is reported failed ("the prompt was not taken"), nothing is
+* A prompt Herdr pasted but Pi never started is detected: after 60 seconds idle with no turn the attempt is reported failed ("the prompt was not taken"), nothing is
   typed again, and the task is blocked and recoverable.
 * Only Pi sessions AgenticWorkflow created, or can identify by their recorded id, are managed.
 

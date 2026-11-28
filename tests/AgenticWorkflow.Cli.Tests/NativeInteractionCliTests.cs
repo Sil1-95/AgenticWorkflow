@@ -129,7 +129,7 @@ public sealed class NativeInteractionCliTests
         Assert.Equal(15, await harness.RunAsync("run", "task"));
         var runId = harness.PrintedRunId();
         Assert.Equal(WorkflowState.Blocked, (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task.WorkflowState);
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         var exit = await harness.RunAsync("abort", runId.ToString());
 
@@ -144,7 +144,7 @@ public sealed class NativeInteractionCliTests
         Assert.Empty(task.PolicyDecisions);
         Assert.Equal("Aborted", store.ReadOutcome(runId).Outcome!.Outcome);
 
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
         Assert.Contains("State: CANCELLED", harness.Out.ToString());
     }
@@ -194,7 +194,7 @@ public sealed class NativeInteractionCliTests
 
         using (new RunStore(harness.Home).AcquireLiveLock(runId))
         {
-            harness.Error.GetStringBuilder().Clear();
+            harness.Error.Clear();
 
             Assert.Equal(2, await harness.RunAsync("abort", runId.ToString()));
             Assert.Contains("still live", harness.Error.ToString());

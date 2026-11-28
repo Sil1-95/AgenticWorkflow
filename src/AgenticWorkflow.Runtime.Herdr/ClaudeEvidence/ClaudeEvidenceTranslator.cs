@@ -60,7 +60,7 @@ internal static class ClaudeEvidenceTranslator
             }
         }
 
-        var tracked = events.Where(e => e.Kind is not (ClaudeEvidenceFormat.KindProblem or ClaudeEvidenceFormat.KindClarification or ClaudeEvidenceFormat.KindWhat or ClaudeEvidenceFormat.KindHow or ClaudeEvidenceFormat.KindReclassification or ClaudeEvidenceFormat.KindReviewRequest or ClaudeEvidenceFormat.KindReview or ClaudeEvidenceFormat.KindProveRequest or ClaudeEvidenceFormat.KindProof)).ToList();
+        var tracked = events.Where(e => e.Kind is not (ClaudeEvidenceFormat.KindProblem or ClaudeEvidenceFormat.KindClarification or ClaudeEvidenceFormat.KindWhat or ClaudeEvidenceFormat.KindHow or ClaudeEvidenceFormat.KindReclassification or ClaudeEvidenceFormat.KindReviewRequest or ClaudeEvidenceFormat.KindReview or ClaudeEvidenceFormat.KindProveRequest or ClaudeEvidenceFormat.KindProof or ClaudeEvidenceFormat.KindDelegation or ClaudeEvidenceFormat.KindHandback)).ToList();
 
         if (tracked.Select(e => e.PromptId).Where(p => p is not null).Distinct().Count() > Math.Max(1, controllerTurns))
         {

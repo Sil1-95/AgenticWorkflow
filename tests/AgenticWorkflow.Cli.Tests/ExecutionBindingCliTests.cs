@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
@@ -21,32 +22,20 @@ namespace AgenticWorkflow.Cli.Tests;
 public sealed class ExecutionBindingCliTests
 {
     private const string Profiles = """
-        "profiles": {
+        {
           "claude-main": { "harness": "claude-code", "model": "opus", "reasoning": "high", "description": "main implementer" },
           "claude-review": { "harness": "claude-code", "model": "sonnet", "reasoning": "low" },
           "claude-plain": { "harness": "claude-code" },
           "pi-main": { "harness": "pi", "model": "some-model" },
           "pi-qwen": { "harness": "pi", "model": "llama/Qwen3.8-27B", "reasoning": "low" }
-        },
+        }
         """;
 
     private static AgentReviewSubmission Pass() => new("PASS", "Nothing blocks.", [], null);
 
-    /// <summary>
-    /// With <paramref name="external"/> the configuration lives outside the workspace (passed with <c>--config</c>), so a test can edit it between a run and its continuation without that edit
-    /// itself being a change to the workspace the controller checks.
-    /// </summary>
-    private static CliHarness NewHarness(string profile = "claude-main", string extra = "", string? acceptance = "none", bool external = false)
+    private static CliHarness NewHarness(string profile = "claude-main", string extra = "", string? acceptance = "none")
     {
-        var config = CliHarness.ValidConfig(profile: profile, acceptance: acceptance, extra: Profiles + extra);
-        var harness = new CliHarness(external ? null : config);
-
-        if (external)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(ExternalConfigPath(harness))!);
-            File.WriteAllText(ExternalConfigPath(harness), config);
-        }
-
+        var harness = new CliHarness(CliHarness.ValidConfig(profile: profile, acceptance: acceptance, extra: extra, profiles: Profiles));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
         harness.Factory.Runtime.Turn = (_, workspace, _) =>
@@ -67,10 +56,15 @@ public sealed class ExecutionBindingCliTests
     private static bool NothingWasCreated(CliHarness harness)
         => harness.Factory.Created == 0 && harness.Factory.Runtime.StartRequests.Count == 0 && new RunStore(harness.Home).ListRunIds().Count == 0;
 
-    private static string ExternalConfigPath(CliHarness harness) => Path.Combine(Directory.GetParent(harness.Home)!.FullName, "external-config", ProjectResolver.DefaultConfigFileName);
+    /// <summary>Changes a profile of the project as a person does while a task is under way: through the product, so the change is not taken for the task's work.</summary>
+    private static async Task SaveProfileAsync(CliHarness harness, string id, Action<JsonObject, JsonObject> change)
+    {
+        var (exit, reply) = await ProjectConfigCliTests.UpdateAsync(
+            harness,
+            config => change(config, config["profiles"]!.AsArray().Select(p => p!.AsObject()).Single(p => p["id"]!.GetValue<string>() == id)));
 
-    private static void Rewrite(CliHarness harness, Func<string, string> change)
-        => File.WriteAllText(ExternalConfigPath(harness), change(File.ReadAllText(ExternalConfigPath(harness))));
+        Assert.True(exit == 0, reply.ToJsonString());
+    }
 
     // ---- the profile the role uses, recorded with the run ---------------------------------------------------------------------------
 
@@ -82,17 +76,16 @@ public sealed class ExecutionBindingCliTests
         Assert.Equal(0, await harness.RunAsync("run", "task"));
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
-        var binding = task.RoleBindings[DirectPathRoles.RootRoleId];
+        var binding = task.RoleBindings[DirectPathRoles.PrimaryRoleId];
         Assert.Equal(new ProfileId("claude-main"), binding.Profile.Id);
         Assert.Equal("claude-code", binding.Execution!.Harness);
         Assert.Equal("opus", binding.Execution.Model);
         Assert.Equal("high", binding.Execution.Reasoning);
         Assert.False(string.IsNullOrEmpty(binding.Execution.Fingerprint));
 
-        var launched = Assert.Single(harness.Factory.Launches).Find(DirectPathRoles.RootRoleId)!;
+        var launched = Assert.Single(harness.Factory.Launches).Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(binding.Execution, launched.Execution);
-        Assert.False(launched.IsLegacy);
-        Assert.Contains("Profile: claude-main (claude-code, model opus, reasoning high)", harness.Out.ToString());
+        Assert.Contains("Primary profile: claude-main (claude-code, model opus, reasoning high)", harness.Out.ToString());
     }
 
     [Fact]
@@ -100,17 +93,17 @@ public sealed class ExecutionBindingCliTests
     {
         using var harness = NewHarness(profile: "claude-main");
 
-        Assert.Equal(0, await harness.RunAsync("run", "task", "--profile", "claude-plain"));
+        Assert.Equal(0, await harness.RunAsync("run", "task", "--primary-profile", "claude-plain"));
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
-        var binding = task.RoleBindings[DirectPathRoles.RootRoleId];
+        var binding = task.RoleBindings[DirectPathRoles.PrimaryRoleId];
         Assert.Equal(new ProfileId("claude-plain"), binding.Profile.Id);
         Assert.Null(binding.Execution!.Model);          // not chosen: recorded as not chosen, never filled in
         Assert.Null(binding.Execution.Reasoning);
     }
 
     [Fact]
-    public async Task A_role_bound_by_name_on_the_command_line_runs_under_that_profile_and_the_root_keeps_its_own()
+    public async Task A_role_bound_by_name_on_the_command_line_runs_under_that_profile_and_the_Primary_keeps_its_own()
     {
         using var harness = NewHarness();
         harness.Factory.Signals!.ReviewByCall[1] = Pass();
@@ -118,26 +111,68 @@ public sealed class ExecutionBindingCliTests
         Assert.Equal(0, await harness.RunAsync("run", "task", "--require", "review", "--reviewer-profile", "claude-review"));
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
-        var root = task.RoleBindings[DirectPathRoles.RootRoleId].Execution!;
+        var primary = task.RoleBindings[DirectPathRoles.PrimaryRoleId].Execution!;
         var reviewer = task.RoleBindings[DirectPathRoles.ReviewerRoleId].Execution!;
-        Assert.Equal(("opus", "high"), (root.Model, root.Reasoning));
+        Assert.Equal(("opus", "high"), (primary.Model, primary.Reasoning));
         Assert.Equal(("sonnet", "low"), (reviewer.Model, reviewer.Reasoning));
 
         var launched = harness.Factory.Launches.Single();
         Assert.Equal("sonnet", launched.Find(DirectPathRoles.ReviewerRoleId)!.Execution.Model);
-        Assert.Equal("opus", launched.Find(DirectPathRoles.RootRoleId)!.Execution.Model);
+        Assert.Equal("opus", launched.Find(DirectPathRoles.PrimaryRoleId)!.Execution.Model);
     }
 
     [Fact]
-    public async Task The_built_in_profile_maps_the_old_single_profile_losslessly_and_chooses_no_model_or_reasoning()
+    public async Task A_profile_without_a_model_or_reasoning_leaves_both_to_the_harness()
     {
-        using var harness = NewHarness(profile: "claude-code-local");
+        using var harness = NewHarness(profile: "claude-plain");
 
         Assert.Equal(0, await harness.RunAsync("run", "task"));
 
-        var binding = (await LoadAsync(harness, harness.PrintedRunId())).RoleBindings[DirectPathRoles.RootRoleId];
-        Assert.Equal(new ProfileId("claude-code-local"), binding.Profile.Id);
-        Assert.Equal(("claude-code", null, null), (binding.Execution!.Harness, binding.Execution.Model, binding.Execution.Reasoning));
+        var binding = (await LoadAsync(harness, harness.PrintedRunId())).RoleBindings[DirectPathRoles.PrimaryRoleId];
+        Assert.Equal(new ProfileId("claude-plain"), binding.Profile.Id);
+        Assert.Equal(("claude-code", null, null), (binding.Execution.Harness, binding.Execution.Model, binding.Execution.Reasoning));
+
+        var launched = harness.Factory.Launches.Single().Find(DirectPathRoles.PrimaryRoleId)!.Execution;
+        Assert.Null(launched.Model);
+        Assert.Null(launched.Reasoning);
+    }
+
+    [Fact]
+    public async Task A_profile_the_project_does_not_define_is_neither_listed_nor_usable_whatever_it_is_called()
+    {
+        using var harness = NewHarness();
+
+        Assert.Equal(0, await harness.RunAsync("show"));
+        Assert.DoesNotContain("claude-code-local", harness.Out.ToString());
+
+        Assert.NotEqual(0, await harness.RunAsync("run", "task", "--primary-profile", "claude-code-local"));
+        Assert.Contains("Profile 'claude-code-local' does not exist", harness.Error.ToString());
+        Assert.True(NothingWasCreated(harness));
+    }
+
+    [Fact]
+    public async Task Run_names_a_role_s_profile_only_by_the_role_s_own_option_and_any_other_is_unknown()
+    {
+        using var harness = NewHarness();
+
+        Assert.Equal(2, await harness.RunAsync("run", "task", "--profile", "claude-plain"));
+
+        Assert.Contains("Unknown option '--profile'", harness.Error.ToString());
+        Assert.True(NothingWasCreated(harness));
+    }
+
+    [Fact]
+    public async Task The_name_root_is_not_a_role_on_the_command_line()
+    {
+        var (harness, runId) = await WaitingForReviewerAsync();
+        using var _ = harness;
+        var version = await VersionAsync(harness, runId);
+        harness.ResetOutput();
+
+        Assert.Equal(2, await harness.RunAsync("bind", runId.ToString(), "--role", "root", "--profile", "claude-plain"));
+
+        Assert.Contains("--role must be one of primary, worker, reviewer, prover, not 'root'", harness.Error.ToString());
+        Assert.Equal(version, await VersionAsync(harness, runId));
     }
 
     // ---- nothing is defaulted, substituted or guessed -------------------------------------------------------------------------------
@@ -147,7 +182,7 @@ public sealed class ExecutionBindingCliTests
     {
         using var harness = NewHarness();
 
-        var exit = await harness.RunAsync("run", "task", "--profile", "does-not-exist");
+        var exit = await harness.RunAsync("run", "task", "--primary-profile", "does-not-exist");
 
         Assert.Equal(2, exit);
         Assert.Contains("unknown_profile", harness.Error.ToString());
@@ -186,7 +221,7 @@ public sealed class ExecutionBindingCliTests
     }
 
     [Fact]
-    public async Task A_required_review_with_no_reviewer_profile_named_anywhere_is_refused_and_the_root_profile_is_never_used_instead()
+    public async Task A_required_review_with_no_reviewer_profile_named_anywhere_is_refused_and_the_Primary_profile_is_never_used_instead()
     {
         using var harness = NewHarness();
 
@@ -199,14 +234,14 @@ public sealed class ExecutionBindingCliTests
     }
 
     [Fact]
-    public async Task A_role_that_is_not_required_needs_no_binding_and_a_plain_run_binds_only_the_root()
+    public async Task A_role_that_is_not_required_needs_no_binding_and_a_plain_run_binds_only_the_Primary()
     {
         using var harness = NewHarness();
 
         Assert.Equal(0, await harness.RunAsync("run", "task"));
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
-        Assert.Equal([DirectPathRoles.RootRoleId], task.RoleBindings.Keys);
+        Assert.Equal([DirectPathRoles.PrimaryRoleId], task.RoleBindings.Keys);
     }
 
     // ---- an agent asks for a review mid-run and nobody chose a reviewer ------------------------------------------------------------
@@ -239,11 +274,11 @@ public sealed class ExecutionBindingCliTests
         Assert.Equal("review_required", missing.GetProperty("reason").GetString());
         Assert.DoesNotContain(json.RootElement.GetProperty("bindings").EnumerateArray(), b => b.GetProperty("role").GetString() == "reviewer");
 
-        var root = json.RootElement.GetProperty("bindings").EnumerateArray().Single(b => b.GetProperty("role").GetString() == "root");
-        Assert.Equal("claude-main", root.GetProperty("profile").GetProperty("id").GetString());
-        Assert.Equal("claude-code", root.GetProperty("configuration").GetProperty("harness").GetString());
-        Assert.Equal("opus", root.GetProperty("configuration").GetProperty("model").GetString());
-        Assert.Equal("high", root.GetProperty("configuration").GetProperty("reasoning").GetString());
+        var primary = json.RootElement.GetProperty("bindings").EnumerateArray().Single(b => b.GetProperty("role").GetString() == "primary");
+        Assert.Equal("claude-main", primary.GetProperty("profile").GetProperty("id").GetString());
+        Assert.Equal("claude-code", primary.GetProperty("configuration").GetProperty("harness").GetString());
+        Assert.Equal("opus", primary.GetProperty("configuration").GetProperty("model").GetString());
+        Assert.Equal("high", primary.GetProperty("configuration").GetProperty("reasoning").GetString());
     }
 
     [Fact]
@@ -281,7 +316,7 @@ public sealed class ExecutionBindingCliTests
         Assert.Single(done.Reviews);
         var resumed = harness.Factory.Launches.Last();
         Assert.Equal("sonnet", resumed.Find(DirectPathRoles.ReviewerRoleId)!.Execution.Model);
-        Assert.Equal("opus", resumed.Find(DirectPathRoles.RootRoleId)!.Execution.Model);
+        Assert.Equal("opus", resumed.Find(DirectPathRoles.PrimaryRoleId)!.Execution.Model);
     }
 
     [Fact]
@@ -300,22 +335,16 @@ public sealed class ExecutionBindingCliTests
     }
 
     [Fact]
-    public async Task Binding_a_role_to_a_different_profile_than_it_has_is_refused_and_the_recorded_binding_stands()
+    public async Task A_role_that_materialized_keeps_its_binding_and_the_Primary_has_from_the_start()
     {
         var (harness, runId) = await WaitingForReviewerAsync();
         using var _ = harness;
         Assert.Equal(0, await harness.RunAsync("bind", runId.ToString(), "--role", "reviewer", "--profile", "claude-review"));
         harness.ResetOutput();
 
-        var exit = await harness.RunAsync("bind", runId.ToString(), "--role", "reviewer", "--profile", "claude-plain");
-
-        Assert.Equal(18, exit);
-        Assert.Contains("already_bound", harness.Error.ToString());
-        Assert.Equal(new ProfileId("claude-review"), (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.ReviewerRoleId].Profile.Id);
-
-        // the root, bound when the run started, cannot be swapped for another profile either
-        Assert.Equal(18, await harness.RunAsync("bind", runId.ToString(), "--role", "root", "--profile", "claude-plain"));
-        Assert.Equal(new ProfileId("claude-main"), (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.RootRoleId].Profile.Id);
+        // the Primary, bound when the run started, cannot be swapped for another profile
+        Assert.Equal(18, await harness.RunAsync("bind", runId.ToString(), "--role", "primary", "--profile", "claude-plain"));
+        Assert.Equal(new ProfileId("claude-main"), (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.PrimaryRoleId].Profile.Id);
     }
 
     [Theory]
@@ -376,11 +405,11 @@ public sealed class ExecutionBindingCliTests
 
     // ---- the run keeps what it recorded -------------------------------------------------------------------------------------------
 
-    /// <summary>A run awaiting its ACCEPT gate whose request-changes continuation then failed once: BLOCKED, recoverable, with the root bound to claude-main (opus, high).</summary>
+    /// <summary>A run awaiting its ACCEPT gate whose request-changes continuation then failed once: BLOCKED, recoverable, with the Primary bound to claude-main (opus, high).</summary>
     private static async Task<(CliHarness Harness, TaskId RunId)> BlockedAsync(string profile = "claude-main")
     {
-        var harness = NewHarness(profile: profile, acceptance: "human", external: true);
-        Assert.Equal(17, await harness.RunAsync("run", "task", "--config", ExternalConfigPath(harness)));
+        var harness = NewHarness(profile: profile, acceptance: "human");
+        Assert.Equal(17, await harness.RunAsync("run", "task"));
         var runId = harness.PrintedRunId();
         var gateId = harness.PrintedGateId();
         harness.Factory.Conversations!.ResumeFailure = new AgentRuntimeException("the core is unreachable");
@@ -401,15 +430,15 @@ public sealed class ExecutionBindingCliTests
     {
         var (harness, runId) = await BlockedAsync();
         using var _ = harness;
-        Rewrite(harness, c => c.Replace("\"model\": \"opus\"", "\"model\": \"haiku\"").Replace("\"reasoning\": \"high\"", "\"reasoning\": \"low\""));
+        await SaveProfileAsync(harness, "claude-main", (_, profile) => (profile["model"], profile["reasoning"]) = ("haiku", "low"));
         var before = harness.Factory.Launches.Count;
 
         var exit = await harness.RunAsync("continue", runId.ToString());
 
         Assert.True(exit == 17, harness.Out.ToString() + harness.Error);
-        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.RootRoleId)!;
+        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(("opus", "high"), (resumed.Execution.Model, resumed.Execution.Reasoning));       // what the run recorded, not what the file says now
-        var recorded = (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.RootRoleId].Execution!;
+        var recorded = (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.PrimaryRoleId].Execution!;
         Assert.Equal(("opus", "high"), (recorded.Model, recorded.Reasoning));
     }
 
@@ -419,17 +448,17 @@ public sealed class ExecutionBindingCliTests
         var (harness, runId) = await BlockedAsync("pi-qwen");
         using var _ = harness;
 
-        var recorded = (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.RootRoleId].Execution!;
+        var recorded = (await LoadAsync(harness, runId)).RoleBindings[DirectPathRoles.PrimaryRoleId].Execution!;
         Assert.Equal(("pi", "llama/Qwen3.8-27B", "low"), (recorded.Harness, recorded.Model, recorded.Reasoning));
-        Assert.All(harness.Factory.Launches, launch => Assert.Equal("pi", launch.Find(DirectPathRoles.RootRoleId)!.Execution.Harness));   // nothing here ran as Claude
+        Assert.All(harness.Factory.Launches, launch => Assert.Equal("pi", launch.Find(DirectPathRoles.PrimaryRoleId)!.Execution.Harness));   // nothing here ran as Claude
 
-        Rewrite(harness, c => c.Replace("\"harness\": \"pi\", \"model\": \"llama/Qwen3.8-27B\", \"reasoning\": \"low\"", "\"harness\": \"claude-code\", \"model\": \"opus\", \"reasoning\": \"high\""));
+        await SaveProfileAsync(harness, "pi-qwen", (_, profile) => (profile["harness"], profile["model"], profile["reasoning"]) = ("claude-code", "opus", "high"));
         var before = harness.Factory.Launches.Count;
 
         var exit = await harness.RunAsync("continue", runId.ToString());
 
         Assert.True(exit == 17, harness.Out.ToString() + harness.Error);
-        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.RootRoleId)!;
+        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(("pi", "llama/Qwen3.8-27B", "low"), (resumed.Execution.Harness, resumed.Execution.Model, resumed.Execution.Reasoning));   // what the run recorded, not what the file says now
     }
 
@@ -438,29 +467,15 @@ public sealed class ExecutionBindingCliTests
     {
         var (harness, runId) = await BlockedAsync();
         using var _ = harness;
-        Rewrite(harness, c => c.Replace("\"claude-main\": {", "\"claude-renamed\": {").Replace("\"profile\": \"claude-main\"", "\"profile\": \"claude-renamed\""));
+        await SaveProfileAsync(harness, "claude-main", (config, profile) => (profile["id"], config["roles"]!["primary"]) = ("claude-renamed", "claude-renamed"));
         var before = harness.Factory.Launches.Count;
 
         var exit = await harness.RunAsync("continue", runId.ToString());
         Assert.True(exit == 17, harness.Out.ToString() + harness.Error);
 
-        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.RootRoleId)!;
+        var resumed = harness.Factory.Launches.Skip(before).Single().Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(new ProfileId("claude-main"), resumed.Profile);
         Assert.Equal("opus", resumed.Execution.Model);
-    }
-
-    [Fact]
-    public async Task A_change_to_what_the_work_is_still_refuses_a_continuation_even_though_profiles_may_change()
-    {
-        var (harness, runId) = await BlockedAsync();
-        using var _ = harness;
-        Rewrite(harness, c => c.Replace("\"maxTurns\": 3", "\"maxTurns\": 2"));
-        var before = harness.Factory.Launches.Count;
-
-        Assert.Equal(2, await harness.RunAsync("continue", runId.ToString()));
-        Assert.Contains("changed since this run started", harness.Error.ToString());
-
-        Assert.Equal(before, harness.Factory.Launches.Count);
     }
 
     [Fact]
@@ -480,47 +495,35 @@ public sealed class ExecutionBindingCliTests
         Assert.Equal(WorkflowState.Blocked, (await LoadAsync(harness, runId)).WorkflowState);
     }
 
-    // ---- runs recorded before bindings carried a configuration ----------------------------------------------------------------------
-
-    /// <summary>A run exactly as an older build left it: the root is bound to the project's profile with no execution configuration recorded.</summary>
-    private static async Task<TaskId> LegacyRunAsync(CliHarness harness)
-    {
-        var store = new RunStore(harness.Home);
-        var runId = new TaskId(Guid.CreateVersion7());
-        var project = ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
-        store.Create(runId, new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), harness.Workspace, DateTimeOffset.UtcNow, project.ConfigPath, project.ConfigSha256));
-        var tasks = await store.OpenNewAsync(runId, CancellationToken.None);
-        var created = await tasks.CreateAsync(runId, "task", CompletionBoundary.WorkingTree, AcceptanceRequirement.HumanRequired, CancellationToken.None);
-        await tasks.BindRoleAsync(created.Snapshot, DirectPathRoles.Root, project.ProfileDefinition, CancellationToken.None);
-
-        return runId;
-    }
+    // ---- a stored binding is complete or the run is unreadable ----------------------------------------------------------------------
 
     [Fact]
-    public async Task A_run_recorded_before_execution_configuration_existed_replays_with_null_configuration_and_launches_as_the_built_in_profile()
+    public async Task A_run_whose_stored_binding_lacks_its_launch_settings_is_unreadable_and_the_project_supplies_none()
     {
-        using var harness = NewHarness(profile: "claude-code-local", acceptance: "human");
-        var runId = await LegacyRunAsync(harness);
+        var (harness, runId) = await BlockedAsync();
+        using var _ = harness;
+        var database = new RunStore(harness.Home).DatabasePath(runId);
+        Execute(database, "UPDATE task_events SET payload_json = json_remove(payload_json, '$.binding.execution') WHERE event_kind = 'role_bound'");
+        var launches = harness.Factory.Launches.Count;
 
-        Assert.Equal(0, await harness.RunAsync("status", runId.ToString(), "--json"));
-        using var json = JsonDocument.Parse(harness.Out.ToString());
-        var binding = json.RootElement.GetProperty("bindings").EnumerateArray().Single();
-        Assert.Equal("claude-code-local", binding.GetProperty("profile").GetProperty("id").GetString());
-        Assert.Equal(JsonValueKind.Null, binding.GetProperty("configuration").ValueKind);
+        foreach (var command in new[] { "status", "continue" })
+        {
+            harness.ResetOutput();
 
-        var launch = Assert.Single(RunBindings.From(await LoadAsync(harness, runId)).All);
-        Assert.True(launch.IsLegacy);
-        Assert.Equal(("claude-code", null, null), (launch.Execution.Harness, launch.Execution.Model, launch.Execution.Reasoning));
+            Assert.NotEqual(0, await harness.RunAsync(command, runId.ToString()));
+            Assert.Contains("role_bound", harness.Out.ToString() + harness.Error);
+        }
+
+        Assert.Equal(launches, harness.Factory.Launches.Count);
     }
 
-    [Fact]
-    public async Task A_legacy_binding_of_any_other_profile_is_refused_rather_than_guessed()
+    private static void Execute(string database, string sql)
     {
-        using var harness = NewHarness();                        // the legacy run is bound to claude-main, which an older build never recorded a configuration for
-        var runId = await LegacyRunAsync(harness);
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={database};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
 
-        var task = await LoadAsync(harness, runId);
-
-        Assert.Throws<ConfigurationException>(() => RunBindings.From(task));
+        Assert.True(command.ExecuteNonQuery() > 0, "The damaging statement must change something, or the test proves nothing.");
     }
 }

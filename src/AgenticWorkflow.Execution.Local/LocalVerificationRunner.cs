@@ -8,9 +8,10 @@ namespace AgenticWorkflow.Execution.Local;
 /// and output is bounded. It reports how the process ended; whether that counts as a pass is the caller's rule
 /// (expected exit code), and the result is never taken from what the agent says.
 /// <para>
-/// The environment is the controller's own with two changes: <c>CLAUDE*</c> variables are removed (a check never needs
-/// an agent's session identity) and .NET build servers are disabled so a finished <c>dotnet</c> command leaves no
-/// background process holding the output pipes open.
+/// The environment is the controller's own with these changes: <c>CLAUDE*</c> variables are removed (a check never needs
+/// an agent's session identity), .NET build servers are disabled so a finished <c>dotnet</c> command leaves no
+/// background process holding the output pipes open, and the search for programs is the person's own again
+/// (<see cref="ProgramSearch"/>). A program named with a folder is taken from the check's working directory.
 /// </para>
 /// </summary>
 public sealed class LocalVerificationRunner : IVerificationRunner
@@ -39,7 +40,7 @@ public sealed class LocalVerificationRunner : IVerificationRunner
             return new CheckExecution(null, false, TimeSpan.Zero, string.Empty, string.Empty, $"working directory '{check.WorkingDirectory}' is not inside the workspace or does not exist");
 
         var result = await ProcessExecutor.RunAsync(
-            new ProcessSpec(check.Executable, check.Arguments, directory, check.Timeout, Environment(), MaxTailChars),
+            new ProcessSpec(ResolveExecutable(check.Executable, directory), check.Arguments, directory, check.Timeout, Environment(), MaxTailChars),
             cancellationToken).ConfigureAwait(false);
 
         return new CheckExecution(
@@ -65,6 +66,13 @@ public sealed class LocalVerificationRunner : IVerificationRunner
         return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Directory.Exists(full) ? full : null;
     }
 
+    /// <summary>
+    /// A relative path means a program of the folder the check runs in. Left to Windows it would mean one of whatever folder this process happens to be in, so what
+    /// a person read and trusted could run another folder's file. A bare name is searched for as usual.
+    /// </summary>
+    internal static string ResolveExecutable(string executable, string directory)
+        => executable.IndexOfAny(['\\', '/']) < 0 || Path.IsPathFullyQualified(executable) ? executable : Path.GetFullPath(executable, directory);
+
     internal static IReadOnlyDictionary<string, string?> Environment()
     {
         var overrides = new Dictionary<string, string?>(BuildQuietEnvironment);
@@ -74,6 +82,8 @@ public sealed class LocalVerificationRunner : IVerificationRunner
             if (entry.Key is string name && name.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase))
                 overrides[name] = null;
         }
+
+        ProgramSearch.Restore(overrides);
 
         return overrides;
     }

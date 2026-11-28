@@ -7,6 +7,7 @@ global using AgenticWorkflow.Core.Lifecycle;
 global using AgenticWorkflow.Core.Policy;
 global using AgenticWorkflow.Core.Revisions;
 global using AgenticWorkflow.Core.Roles;
+global using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Core.Tests;
 
@@ -24,31 +25,35 @@ internal static class Fixture
 
     public static DateTimeOffset At(int minutes) => T0.AddMinutes(minutes);
 
+    /// <summary>How a bound role is launched, for tests that are not about that.</summary>
+    public static ExecutionConfiguration Launch { get; } = new("claude-code", null, null, "fingerprint");
+
     public static readonly TaskId TaskOne = new(Guid.Parse("11111111-1111-1111-1111-111111111111"));
 
     public static readonly TaskId TaskTwo = new(Guid.Parse("22222222-2222-2222-2222-222222222222"));
 
     /// <summary>
     /// A new task. Most Core tests exercise structure (revisions, replay, gates) rather than the completion policy, so they default to
-    /// <see cref="AcceptanceRequirement.HumanRequired"/>, which opens gates (a plain COMPLETED is refused for it; tests that need one use <see cref="AsLegacy"/>). Tests about the no-acceptance path say <see cref="AcceptanceRequirement.NotRequired"/> explicitly (see <c>AcceptanceRequirementTests</c>).
+    /// <see cref="AcceptanceRequirement.HumanRequired"/>, which opens gates (a plain COMPLETED is refused for it; tests that need one use <see cref="CompletableTask"/>). Tests about the no-acceptance path say <see cref="AcceptanceRequirement.NotRequired"/> explicitly (see <c>AcceptanceRequirementTests</c>).
     /// </summary>
     public static TaskStream NewTask(IIdSource? ids = null, TaskId? id = null, AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired)
         => TaskStream.Create(id ?? TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit, T0, ids ?? new SequentialIdSource(), acceptance);
 
     /// <summary>
-    /// The same history as <paramref name="stream"/>, marked as recorded before the acceptance requirement existed (what a stored task_created version 1
-    /// decodes to). Only such a history may still complete by a plain recorded COMPLETED; use it for tests about structure, not about acceptance.
+    /// A task a plain COMPLETED is valid for: it requires no acceptance and its current implementation passed verification. For tests about terminal states
+    /// rather than about acceptance.
     /// </summary>
-    public static TaskStream AsLegacy(TaskStream stream)
+    public static TaskStream CompletableTask(IIdSource? ids = null)
     {
-        var first = stream.Events[0];
-        var created = (TaskCreated)first.Payload with { PredatesAcceptanceRequirement = true };
-        var events = stream.Events.Skip(1).Prepend(new EventEnvelope(first.Id, first.TaskId, first.Sequence, first.Timestamp, created));
+        var stream = NewTask(ids, acceptance: AcceptanceRequirement.NotRequired);
+        stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), T0);
+        stream.RecordVerification(
+            stream.State.CurrentImplementationRevisionId!.Value,
+            [new VerificationCheckResult(new VerificationCheckId("tests"), VerificationOutcome.Passed, "ok", 0)],
+            T0);
 
-        return TaskStream.Replay(events, new GuidIdSource());   // fresh ids: a sequential source would repeat the ids already in the history
+        return stream;
     }
-
-    public static TaskStream NewLegacyTask(IIdSource? ids = null, TaskId? id = null) => AsLegacy(NewTask(ids, id));
 
     public static ProfileCapability Cap(string value) => new(value);
 
@@ -73,7 +78,7 @@ internal static class Fixture
     public static TaskStream RichHistory(IIdSource? ids = null)
     {
         var stream = NewTask(ids);
-        stream.BindRole(Role("implementer", "code_edit"), Profile("p-impl", "code_edit", "repository_tools"), At(1));
+        stream.BindRole(Role("implementer", "code_edit"), Profile("p-impl", "code_edit", "repository_tools"), At(1), Launch);
         stream.ChangeAuthority(Envelope(["dependency_change"], ["deployment"]), "initial delegation", At(2));
         stream.CreateSemanticRevision(SemanticChangeKind.RequirementChange, "Importer must also retry on 429.", At(3));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:abc123"), At(4));

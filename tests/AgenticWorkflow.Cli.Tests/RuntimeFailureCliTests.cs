@@ -210,7 +210,11 @@ public sealed class RuntimeFailureCliTests
     private static async Task<(CliHarness Harness, TaskId RunId)> UnresolvedRunAsync()
     {
         var harness = new CliHarness(CliHarness.ValidConfig(maxTurns: 1));
-        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
+        harness.Factory.Runtime.Turn = (_, workspace, _) =>
+        {
+            File.WriteAllText(Path.Combine(workspace, "src", "Unfinished.txt"), "half of the work\n");
+            return Task.FromResult(AgentTurnOutcome.Done);
+        };
 
         Assert.Equal(12, await harness.RunAsync("run", "task"));
 
@@ -271,36 +275,38 @@ public sealed class RuntimeFailureCliTests
     }
 
     [Fact]
-    public async Task A_run_recorded_before_this_fix_still_replays_as_it_was_and_status_does_not_guess_a_state()
+    public async Task A_run_whose_process_ended_without_recording_why_is_reported_as_it_is_and_status_does_not_guess_a_state()
     {
-        // The D4 shape: the process ended on a runtime failure before this fix existed, so the stream says RUNNING and nothing else. Nothing reinterprets it.
+        // The process died before it could record anything, so the stream says RUNNING and nothing else. Nothing reinterprets it.
         using var harness = new CliHarness(CliHarness.ValidConfig());
-        var legacy = await LegacyRunningRunAsync(harness, new RunStore(harness.Home));
+        var abandoned = await AbandonedRunAsync(harness, new RunStore(harness.Home));
 
-        Assert.Equal(0, await harness.RunAsync("status", legacy.ToString()));
+        Assert.Equal(0, await harness.RunAsync("status", abandoned.ToString()));
 
         var status = harness.Out.ToString();
         Assert.Contains("State: RUNNING", status);
         Assert.Contains("no aw process currently holds this run", status);
         Assert.DoesNotContain("Resume is not yet supported", status);
-        Assert.DoesNotContain($"aw continue {legacy}", status);
+        Assert.DoesNotContain($"aw continue {abandoned}", status);
     }
 
-    /// <summary>A durable run exactly as an older build left it after a runtime failure: created and bound, nothing else, process gone.</summary>
-    private static async Task<TaskId> LegacyRunningRunAsync(CliHarness harness, RunStore store)
+    /// <summary>A durable run that was created and bound, nothing else, and whose process is gone.</summary>
+    private static async Task<TaskId> AbandonedRunAsync(CliHarness harness, RunStore store)
     {
         var runId = new TaskId(Guid.CreateVersion7());
         var project = ProjectOf(harness);
 
-        store.Create(runId, new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), harness.Workspace, DateTimeOffset.UtcNow, project.ConfigPath, project.ConfigSha256));
+        var metadata = new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), harness.Workspace, DateTimeOffset.UtcNow, project.ConfigPath, project.ConfigSha256);
+        store.Create(runId, metadata, project.Settings);
 
         var tasks = await store.OpenNewAsync(runId, CancellationToken.None);
         var created = await tasks.CreateAsync(runId, "task", CompletionBoundary.WorkingTree, AcceptanceRequirement.HumanRequired, CancellationToken.None);
-        await tasks.BindRoleAsync(created.Snapshot, DirectPathRoles.Root, project.ProfileDefinition, CancellationToken.None);
+        var primary = project.Defaults.Primary;
+        await tasks.BindRoleAsync(created.Snapshot, DirectPathRoles.Primary, primary.ToCoreProfile(DirectPathRoles.Primary), primary.ToExecution(), CancellationToken.None);
 
         return runId;
     }
 
     private static Cli.Configuration.ResolvedProject ProjectOf(CliHarness harness)
-        => Cli.Configuration.ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
+        => Cli.Configuration.ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
 }

@@ -1,7 +1,9 @@
+using System.Text;
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Cli.Commands;
 
@@ -9,7 +11,7 @@ namespace AgenticWorkflow.Cli.Commands;
 /// <c>aw accept &lt;run-id&gt; [--gate &lt;gate-id&gt;]</c>: the person's explicit ACCEPT of the run's workflow-owned gate. It works from a fresh process, long after the
 /// run's process and its agent session ended: it needs only the durable event stream and the working tree. It makes no model call and starts no agent.
 /// The decision is the command itself; no text is read as approval. Completion is recorded by the controller (Core) in the same atomic append as the
-/// acceptance, and only if the gate is the open one, still current, and the working tree is still exactly the verified state.
+/// acceptance, and only if the gate is the open one, still current, and the working tree is still exactly the state the gate describes.
 /// </summary>
 internal sealed class AcceptCommand(CliServices services)
 {
@@ -25,14 +27,30 @@ internal sealed class AcceptCommand(CliServices services)
             var task = outcome.Change.Task;
             var implementation = task.ImplementationRevisions.First(r => r.Id == outcome.Gate.ImplementationRevisionId);
 
+            var verification = task.Verifications.First(v => v.Id == outcome.Gate.VerificationRunId);
+
             services.Out.WriteLine("COMPLETED");
             services.Out.WriteLine();
-            services.Out.WriteLine("You accepted the verified result. No agent or model was involved.");
+            var noChange = task.NoChangeFor(implementation.Id);
+
+            services.Out.WriteLine(verification.Outcome == VerificationOutcome.Unavailable
+                ? "You accepted a result the controller could not verify (the project defines no check). No agent or model was involved."
+                : noChange is null
+                    ? "You accepted the verified result. No agent or model was involved."
+                    : "You accepted the conclusion that no project change is required; nothing was implemented. No agent or model was involved.");
             services.Out.WriteLine($"Run: {runId}");
             services.Out.WriteLine($"State: {Format.State(task.WorkflowState)}");
             services.Out.WriteLine($"Accepted gate: {outcome.Gate.Id}");
-            services.Out.WriteLine($"Implementation: {Format.ShortFingerprint(implementation.Fingerprint.Value)}");
-            services.Out.WriteLine($"Verification: {task.Verifications.First(v => v.Id == outcome.Gate.VerificationRunId).Outcome.ToString().ToUpperInvariant()}");
+            services.Out.WriteLine($"Implementation: {(noChange is null ? Format.ShortFingerprint(implementation.Fingerprint.Value) : RunReportRenderer.NoImplementation(implementation))}");
+
+            if (noChange is not null)
+            {
+                var section = new StringBuilder();
+                NoChangeSection.Append(section, task, noChange, current: true);
+                services.Out.Write(section.ToString());
+            }
+
+            services.Out.WriteLine($"Verification: {verification.Outcome.ToString().ToUpperInvariant()}");
 
             return ExitCodes.Success;
         }
@@ -57,7 +75,7 @@ internal sealed class AcceptCommand(CliServices services)
         {
             throw new GateRefusedException(
                 GateRefusal.WorkspaceUnavailable,
-                $"The run's workspace is unknown ({metadataProblem}), so the working tree cannot be confirmed to be the verified state.");
+                $"The run's workspace is unknown ({metadataProblem}), so the working tree cannot be confirmed to be the state the gate describes.");
         }
 
         var outcome = await new AcceptGateService(tasks, services.Workspace)
@@ -77,13 +95,13 @@ internal sealed class AcceptCommand(CliServices services)
                 RunOutcomeRecord.CurrentVersion,
                 nameof(RunOutcome.Completed),
                 ExitCodes.Success,
-                "accepted: the human accepted the verified result with 'aw accept'",
+                "accepted: the human accepted the result with 'aw accept'",
                 services.Clock.UtcNow,
                 0));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            services.Error.WriteLine($"warning: the run outcome could not be recorded ({e.Message}).");
+            services.Error.WriteLine($"warning: the run outcome could not be recorded ({services.Describe(e)}).");
         }
     }
 }

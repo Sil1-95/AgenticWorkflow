@@ -11,16 +11,16 @@ namespace AgenticWorkflow.Core.Tests;
 /// </summary>
 public sealed class ReviewTests
 {
-    private const string ImplementerSession = "implementer-conversation";
+    private const string WorkingAgentSession = "working-agent-conversation";
 
     private static TaskStream NewStream(bool review = true, bool what = false, bool how = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
         => TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new SequentialIdSource(), acceptance, what, how, review);
 
     private static void BindReviewer(TaskStream stream, string profile = "p-reviewer", int at = 1)
-        => stream.BindRole(Role("reviewer", "repository_tools"), Profile(profile, "repository_tools"), At(at));
+        => stream.BindRole(Role("reviewer", "repository_tools"), Profile(profile, "repository_tools"), At(at), Launch);
 
-    private static void BindImplementer(TaskStream stream, string profile = "p-impl", int at = 1)
-        => stream.BindRole(Role("root", "code_edit", "repository_tools"), Profile(profile, "code_edit", "repository_tools"), At(at));
+    private static void BindWorkingAgent(TaskStream stream, string profile = "p-impl", int at = 1)
+        => stream.BindRole(Role("primary", "code_edit", "repository_tools"), Profile(profile, "code_edit", "repository_tools"), At(at), Launch);
 
     private static VerificationRun Implement(TaskStream stream, int at, string fingerprint = "tree:1", VerificationOutcome outcome = VerificationOutcome.Passed)
     {
@@ -36,14 +36,14 @@ public sealed class ReviewTests
     private static ReviewReport Changes(string title = "Empty input returns null")
         => new(ReviewVerdict.ChangesRequired, "One real defect.", [new ReviewFinding(title, "Importer.cs:12 returns null for an empty file.", "Callers crash.", "Return an empty list.", "Importer.cs:12")]);
 
-    private static Review Record(TaskStream stream, int at, ReviewReport? report = null, string reviewerSession = "reviewer-1", string implementerSession = ImplementerSession, string profile = "p-reviewer")
-        => stream.RecordReview(new ReviewId(Guid.NewGuid()), report ?? Pass(), new ProfileId(profile), reviewerSession, implementerSession, 1200, 1, ["git diff"], false, At(at));
+    private static Review Record(TaskStream stream, int at, ReviewReport? report = null, string reviewerSession = "reviewer-1", string workingAgentSession = WorkingAgentSession, string profile = "p-reviewer")
+        => stream.RecordReview(new ReviewId(Guid.NewGuid()), report ?? Pass(), new ProfileId(profile), reviewerSession, workingAgentSession, 1200, 1, ["git diff"], false, At(at));
 
     /// <summary>REVIEW required, both roles bound, implemented and verified (passing): the moment a fresh reviewer is due.</summary>
     private static TaskStream Verified(bool review = true, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
     {
         var stream = NewStream(review, acceptance: acceptance);
-        BindImplementer(stream);
+        BindWorkingAgent(stream);
         BindReviewer(stream);
         Implement(stream, 2);
         return stream;
@@ -92,13 +92,13 @@ public sealed class ReviewTests
     }
 
     [Fact]
-    public void A_review_without_an_explicit_reviewer_binding_is_refused_and_the_implementers_profile_is_never_substituted()
+    public void A_review_without_an_explicit_reviewer_binding_is_refused_and_the_working_agents_profile_is_never_substituted()
     {
         var stream = NewStream();
-        BindImplementer(stream);
+        BindWorkingAgent(stream);
         Implement(stream, 2);
 
-        // The Reviewer role is unbound; the implementer's own profile is bound to the root role only.
+        // The Reviewer role is unbound; the working agent's own profile is bound to the Primary role only.
         var unbound = Assert.Throws<InvalidReviewException>(() => Record(stream, 4, profile: "p-impl"));
         Assert.Contains("not explicitly bound", unbound.Message);
         Assert.False(stream.State.RoleBindings.ContainsKey(new RoleId("reviewer")));
@@ -106,10 +106,10 @@ public sealed class ReviewTests
     }
 
     [Fact]
-    public void An_explicit_binding_of_the_reviewer_role_to_the_implementers_profile_is_allowed()
+    public void An_explicit_binding_of_the_reviewer_role_to_the_working_agents_profile_is_allowed()
     {
         var stream = NewStream();
-        BindImplementer(stream, profile: "p-both");
+        BindWorkingAgent(stream, profile: "p-both");
         BindReviewer(stream, profile: "p-both");
         Implement(stream, 2);
 
@@ -120,13 +120,13 @@ public sealed class ReviewTests
     }
 
     [Fact]
-    public void A_review_from_the_implementers_own_conversation_is_refused()
+    public void A_review_from_the_working_conversation_is_refused()
     {
         var stream = Verified();
 
-        var refused = Assert.Throws<InvalidReviewException>(() => Record(stream, 4, reviewerSession: ImplementerSession));
+        var refused = Assert.Throws<InvalidReviewException>(() => Record(stream, 4, reviewerSession: WorkingAgentSession));
 
-        Assert.Contains("implementer's own conversation", refused.Message);
+        Assert.Contains("working conversation", refused.Message);
         Assert.Empty(stream.State.Reviews);
     }
 
@@ -190,7 +190,7 @@ public sealed class ReviewTests
         Assert.Throws<InvalidReviewException>(() => requested.RequestReview(new ReviewRequestId(Guid.NewGuid()), "Second.", 2, null, At(2)));
 
         // No de-escalation exists: the requirement stays however the task moves on.
-        BindImplementer(requested);
+        BindWorkingAgent(requested);
         Implement(requested, 3);
         Assert.True(requested.State.IsReviewRequired);
         Assert.Contains(typeof(TaskStream).GetMethods().Select(m => m.Name), name => name == nameof(TaskStream.RequestReview));
@@ -201,7 +201,7 @@ public sealed class ReviewTests
     public void A_history_without_review_events_replays_unchanged_and_completes_as_before()
     {
         var stream = NewStream(review: false);
-        BindImplementer(stream);
+        BindWorkingAgent(stream);
         Implement(stream, 2);
         stream.CompleteVerified(At(5));
 
@@ -233,7 +233,7 @@ public sealed class ReviewTests
     }
 
     [Fact]
-    public void A_failing_verification_is_never_reviewed_the_implementer_repairs_first()
+    public void A_failing_verification_is_never_reviewed_the_working_agent_repairs_first()
     {
         var stream = NewStream();
         BindReviewer(stream);
@@ -271,7 +271,7 @@ public sealed class ReviewTests
 
         Assert.Equal(ReviewStatus.ChangesRequired, stream.State.ReviewStatus);
         Assert.False(stream.State.IsReviewSatisfied);
-        Assert.False(stream.State.IsReviewDue);   // answered by the implementer first, not by another review of the same state
+        Assert.False(stream.State.IsReviewDue);   // answered by the working agent first, not by another review of the same state
         Assert.ThrowsAny<DomainException>(() => stream.CompleteVerified(At(5)));
 
         Implement(stream, 6, "tree:2");
@@ -344,7 +344,7 @@ public sealed class ReviewTests
         Assert.Equal(verification.Id, review.VerificationRunId);
         Assert.Equal(1, review.Round);
         Assert.Equal(review.Report.ContentHash, review.ReportHash);
-        Assert.Equal(ImplementerSession, review.ImplementerSession);
+        Assert.Equal(WorkingAgentSession, review.WorkingAgentSession);
         Assert.Equal("reviewer-9", review.ReviewerSession);
         Assert.Equal(new ProfileId("p-reviewer"), review.ReviewerProfile);
         Assert.True(stream.State.IsReviewCurrent(review));
@@ -366,7 +366,7 @@ public sealed class ReviewTests
     public void A_reclassification_makes_the_review_stale_and_keeps_REVIEW_required()
     {
         var stream = NewStream(review: true, how: true);
-        BindImplementer(stream);
+        BindWorkingAgent(stream);
         BindReviewer(stream);
         var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), new HowProposal("Introduce a retry policy object.", "RetryPolicy decides.", null, null, "One more class.", null, "Two shapes are plausible.", 1), At(1));
         stream.ApproveHow(how.Id, At(2));
@@ -424,7 +424,7 @@ public sealed class ReviewTests
             Pass().ContentHash,
             new ProfileId("p-reviewer"),
             "reviewer-1",
-            ImplementerSession,
+            WorkingAgentSession,
             stream.State.CurrentSemanticRevisionId,
             other.State.CurrentImplementationRevisionId!.Value,   // an implementation this history never made current
             stream.State.CurrentVerification!.Id,
@@ -441,7 +441,7 @@ public sealed class ReviewTests
     }
 
     [Fact]
-    public void A_forged_review_from_the_implementers_session_fails_replay()
+    public void A_forged_review_from_the_working_agents_session_fails_replay()
     {
         var stream = Verified();
         var forged = new Review(
@@ -450,8 +450,8 @@ public sealed class ReviewTests
             Pass(),
             Pass().ContentHash,
             new ProfileId("p-reviewer"),
-            ImplementerSession,                                   // the reviewer "is" the implementer
-            ImplementerSession,
+            WorkingAgentSession,                                   // the reviewer "is" the working agent
+            WorkingAgentSession,
             stream.State.CurrentSemanticRevisionId,
             stream.State.CurrentImplementationRevisionId!.Value,
             stream.State.CurrentVerification!.Id,
@@ -472,7 +472,7 @@ public sealed class ReviewTests
         var report = Pass();
 
         var refused = Assert.Throws<InvalidReviewException>(() => new Review(
-            new ReviewId(Guid.NewGuid()), 1, report, new string('0', 64), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession,
+            new ReviewId(Guid.NewGuid()), 1, report, new string('0', 64), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession,
             new SemanticRevisionId(Guid.NewGuid()), new ImplementationRevisionId(Guid.NewGuid()), new VerificationRunId(Guid.NewGuid()), At(1), 1, 0, [], false));
 
         Assert.Contains("hash", refused.Message);

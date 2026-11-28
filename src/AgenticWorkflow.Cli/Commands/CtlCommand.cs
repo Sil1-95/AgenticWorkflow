@@ -33,7 +33,7 @@ internal sealed class CtlCommand(CliServices services)
             if (decoded is null)
                 return Fail(error!.Code, error.Message);
 
-            sent = decoded;
+            sent = InCallersCore(decoded);
         }
 
         var connector = new ControllerConnector(
@@ -61,6 +61,10 @@ internal sealed class CtlCommand(CliServices services)
 
             var typed = request.Action == CtlAction.Send ? sent! : ToRequest(request);
             var reply = await session.SendAsync(typed, cancellationToken).ConfigureAwait(false);
+
+            // An accepted stop is reported once it is true: the controller has given up the state root, so no later command can reach it.
+            if (reply.Result is ShutdownResult { Accepted: true } && !await connector.WaitUntilReleasedAsync(session.Controller.InstanceId, cancellationToken).ConfigureAwait(false))
+                return Fail(ControllerErrorCodes.ControllerUnresponsive, $"The controller accepted the stop but has not finished stopping; see '{new ControllerPaths(root).Log}'.");
 
             return Report(reply);
         }
@@ -99,6 +103,17 @@ internal sealed class CtlCommand(CliServices services)
         return ControllerWire.DecodeRequest(System.Text.Encoding.UTF8.GetBytes(buffer, 0, length));
     }
 
+    /// <summary>A display target names a space of the app the caller runs in, so its core is the caller's own unless the request names one.</summary>
+    private ControllerRequest InCallersCore(ControllerRequest request)
+    {
+        if (request is not AgentWorkRequest { Display: { Session: null } display } work)
+            return request;
+
+        var session = services.GetEnvironmentVariable(CliEnvironment.HerdrSessionVariable);
+
+        return work with { Display = display with { Session = string.IsNullOrWhiteSpace(session) ? CliEnvironment.DefaultHerdrSession : session } };
+    }
+
     /// <summary>The same request, read from a file the caller wrote (<c>--request-file</c>) for a caller that cannot feed standard input; see <see cref="RequestFile"/>.</summary>
     private static async Task<(ControllerRequest? Request, ControllerError? Error)> ReadRequestFileAsync(string path, CancellationToken cancellationToken)
     {
@@ -109,10 +124,13 @@ internal sealed class CtlCommand(CliServices services)
             : ControllerWire.DecodeRequest(bytes);
     }
 
-    private static ControllerRequest ToRequest(CtlRequest request) => request.Action switch
+    /// <summary>A relative path means relative to where the caller is, which the controller does not know.</summary>
+    private string? InDirectory(string? workspace) => workspace is null ? null : Path.GetFullPath(workspace, services.CurrentDirectory);
+
+    private ControllerRequest ToRequest(CtlRequest request) => request.Action switch
     {
         CtlAction.Health => new HealthRequest(),
-        CtlAction.Tasks => new ListTasksRequest { Limit = request.Limit },
+        CtlAction.Tasks => new ListTasksRequest { Limit = request.Limit, Workspace = InDirectory(request.Workspace) },
         CtlAction.Task => new ReadTaskRequest { TaskId = request.TaskId! },
         CtlAction.Stop => new ShutdownRequest { Force = request.Force },
         _ => throw new InvalidOperationException("Not a request to the controller."),
@@ -149,7 +167,7 @@ internal sealed class CtlCommand(CliServices services)
     internal static int ExitCode(string code) => code switch
     {
         ControllerErrorCodes.InvalidTaskId or ControllerErrorCodes.InvalidArgument or ControllerErrorCodes.MalformedRequest or ControllerErrorCodes.UnsupportedOperation => ExitCodes.UsageOrConfiguration,
-        ControllerErrorCodes.InvalidGateId => ExitCodes.UsageOrConfiguration,
+        ControllerErrorCodes.InvalidGateId or ControllerErrorCodes.CommandsNotTrusted => ExitCodes.UsageOrConfiguration,
         ControllerErrorCodes.MissingBinding or ControllerErrorCodes.UnknownProfile or ControllerErrorCodes.UnsupportedHarness or ControllerErrorCodes.UnsupportedConfiguration => ExitCodes.UsageOrConfiguration,
         ControllerErrorCodes.AlreadyBound => ExitCodes.GateDecisionRefused,
         ControllerErrorCodes.NoSuchGate or ControllerErrorCodes.AlreadyDecided or ControllerErrorCodes.StaleGate or ControllerErrorCodes.StaleBinding or ControllerErrorCodes.WrongGateKind

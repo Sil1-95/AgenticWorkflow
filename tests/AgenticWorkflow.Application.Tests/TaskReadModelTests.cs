@@ -38,6 +38,11 @@ public sealed class TaskReadModelTests
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, reviewerProfile: reviewer, proveRequired: proveRequired, proverProfile: prover);
         await Approve(h, GateType.What, whatRequired);
         await Approve(h, GateType.How, howRequired);
+
+        // Where PROVE is required the contract exists before anything is implemented.
+        if (proveRequired)
+            await Contract(h);
+
         await Implement(h);
         await Verify(h);
         return h;
@@ -66,11 +71,11 @@ public sealed class TaskReadModelTests
 
     private static ReviewReport Failing() => new(ReviewVerdict.ChangesRequired, "One defect.", [new ReviewFinding("Null caller", "Meal.cs:12 dereferences null.", "Crash at startup.", "Guard the call.", "Meal.cs:12")]);
 
-    private static Task Review(DirectHarness h, ReviewReport report) => Do(h, s => h.Service.RecordReviewAsync(s, report, new ProfileId("reviewer-profile"), "reviewer-session", "implementer-session", 900, ["git diff"], 1, false));
+    private static Task Review(DirectHarness h, ReviewReport report) => Do(h, s => h.Service.RecordReviewAsync(s, report, new ProfileId("reviewer-profile"), "reviewer-session", "working-agent-session", 900, ["git diff"], 1, false));
 
     private static ProofClaim Claim() => new("c1", "GetMeal no longer exists.", [ProofEvidenceRequirement.Verification("tests")], "No GetMeal reference remains.");
 
-    private static Task Contract(DirectHarness h) => Do(h, s => h.Service.RecordProofContractAsync(s, "These claims matter.", [Claim()], 1, "implementer-session"));
+    private static Task Contract(DirectHarness h) => Do(h, s => h.Service.RecordProofContractAsync(s, "These claims matter.", [Claim()], 1, "working-agent-session"));
 
     private static Task Prove(DirectHarness h, ProofVerdict verdict)
         => Do(h, s => h.Service.RecordProofAsync(
@@ -78,7 +83,7 @@ public sealed class TaskReadModelTests
             new ProofReport("Judged.", [new ProofClaimResult("c1", verdict, [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "tests")], "Because.")]),
             new ProfileId("prover-profile"),
             "prover-session",
-            "implementer-session",
+            "working-agent-session",
             1200,
             ["git grep GetMeal"],
             1,
@@ -105,7 +110,7 @@ public sealed class TaskReadModelTests
         Assert.Empty(model.Gates);
         Assert.Equal(1, model.SemanticRevision.Ordinal);
         Assert.Equal(h.Snapshot.Task.LastSequence, model.StreamVersion);
-        Assert.Equal("root", Assert.Single(model.Bindings).Role);
+        Assert.Equal("primary", Assert.Single(model.Bindings).Role);
     }
 
     [Fact]
@@ -251,13 +256,18 @@ public sealed class TaskReadModelTests
     [Fact]
     public async Task Prove_owes_a_contract_first_then_is_due_and_a_passing_proof_opens_the_acceptance()
     {
-        var h = await VerifiedAsync(proveRequired: true, prover: "prover-profile");
+        var h = await DirectHarness.CreateAsync(proveRequired: true, proverProfile: "prover-profile");
 
         var owed = Project(h);
         Assert.Equal((WorkflowStage.Prove, StageReason.ProofContractOwed), (owed.Stage, owed.StageReason));
         Assert.True(owed.Proof.IsContractMissing);
 
         await Contract(h);
+
+        Assert.Equal(WorkflowStage.Implement, Project(h).Stage);
+
+        await Implement(h);
+        await Verify(h);
 
         var due = Project(h);
         Assert.Equal((WorkflowStage.Prove, StageReason.ProveDue), (due.Stage, due.StageReason));
@@ -456,8 +466,7 @@ public sealed class TaskReadModelTests
         var second = TaskReadModelJson.Serialize(Project(h));
 
         Assert.Equal(first, second);
-        Assert.Equal(["prover", "reviewer", "root"], Project(h).Bindings.Select(b => b.Role));
-        Assert.All(Project(h).Bindings, b => Assert.Null(b.Configuration));
+        Assert.Equal(["primary", "prover", "reviewer"], Project(h).Bindings.Select(b => b.Role));
     }
 
     // ---- execution configuration and missing bindings --------------------------------------------------------------
@@ -465,28 +474,15 @@ public sealed class TaskReadModelTests
     [Fact]
     public async Task A_binding_with_a_recorded_execution_configuration_shows_harness_model_reasoning_and_fingerprint()
     {
-        var h = await DirectHarness.CreateAsync(bindRoot: false);
+        var h = await DirectHarness.CreateAsync(bindPrimary: false);
         var execution = new ExecutionConfiguration("claude-code", "opus", "high", "fp-1");
-        await Do(h, s => h.Service.BindRoleAsync(s, DirectPathRoles.Root, Fixture.Profile("claude-main", "code_edit", "repository_tools"), CancellationToken.None, execution));
+        await Do(h, s => h.Service.BindRoleAsync(s, DirectPathRoles.Primary, Fixture.Profile("claude-main", "code_edit", "repository_tools"), execution));
 
         var binding = Assert.Single(Project(h).Bindings);
 
-        Assert.Equal("root", binding.Role);
+        Assert.Equal("primary", binding.Role);
         Assert.Equal("claude-main", binding.Profile.Id);
         Assert.Equal(new ExecutionConfigurationView { Harness = "claude-code", Model = "opus", Reasoning = "high", Fingerprint = "fp-1" }, binding.Configuration);
-    }
-
-    [Fact]
-    public async Task A_binding_recorded_without_an_execution_configuration_replays_with_null_configuration()
-    {
-        var h = await DirectHarness.CreateAsync();
-
-        var binding = Assert.Single(Project(h).Bindings);
-
-        Assert.Null(binding.Configuration);
-
-        using var document = System.Text.Json.JsonDocument.Parse(TaskReadModelJson.Serialize(Project(h)));
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, document.RootElement.GetProperty("bindings")[0].GetProperty("configuration").ValueKind);
     }
 
     [Fact]
@@ -521,14 +517,27 @@ public sealed class TaskReadModelTests
         Assert.Empty(Project(h).MissingBindings);
     }
 
-    [Fact]
-    public async Task A_task_without_a_root_binding_reports_the_root_as_missing()
+    [Theory]
+    [InlineData(ExecutionStrategy.Adaptive)]
+    [InlineData(ExecutionStrategy.PrimaryOnly)]
+    public async Task A_task_without_bindings_needs_only_a_Primary_unless_delegation_is_required(ExecutionStrategy strategy)
     {
-        var h = await DirectHarness.CreateAsync(bindRoot: false);
+        var h = await DirectHarness.CreateAsync(bindPrimary: false, strategy: strategy);
 
-        var missing = Assert.Single(Project(h).MissingBindings);
+        var model = Project(h);
 
-        Assert.Equal(("root", "work_requires_root"), (missing.Role, missing.Reason));
+        Assert.Equal([("primary", "work_requires_primary")], model.MissingBindings.Select(m => (m.Role, m.Reason)));
+        Assert.Equal(strategy, model.ExecutionStrategy);
+    }
+
+    [Fact]
+    public async Task A_task_that_requires_delegation_needs_a_Worker_binding_too()
+    {
+        var h = await DirectHarness.CreateAsync(bindPrimary: false, strategy: ExecutionStrategy.DelegateExecution);
+
+        var missing = Project(h).MissingBindings;
+
+        Assert.Equal([("primary", "work_requires_primary"), ("worker", "delegation_required")], missing.Select(m => (m.Role, m.Reason)));
     }
 
     // ---- JSON -------------------------------------------------------------------------------------------------------
@@ -546,7 +555,7 @@ public sealed class TaskReadModelTests
         using var document = System.Text.Json.JsonDocument.Parse(json);
         var root = document.RootElement;
 
-        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(TaskReadModel.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("awaiting_human", root.GetProperty("state").GetString());
         Assert.Equal("accept", root.GetProperty("stage").GetString());
         Assert.Equal("awaiting_human_acceptance", root.GetProperty("stageReason").GetString());
@@ -568,7 +577,7 @@ public sealed class TaskReadModelTests
 
         using var document = System.Text.Json.JsonDocument.Parse(json);
 
-        Assert.Equal(1, document.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(TaskReadModel.CurrentSchemaVersion, document.RootElement.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("not_found", document.RootElement.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("No run 'x'.", document.RootElement.GetProperty("error").GetProperty("message").GetString());
         Assert.False(document.RootElement.TryGetProperty("state", out _));

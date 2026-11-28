@@ -62,9 +62,10 @@ public sealed class WorkflowTaskService
         bool whatRequired = false,
         bool howRequired = false,
         bool reviewRequired = false,
-        bool proveRequired = false)
+        bool proveRequired = false,
+        ExecutionStrategy strategy = ExecutionStrategy.Adaptive)
     {
-        var stream = TaskStream.Create(taskId, intent, completionBoundary, _clock.UtcNow, _ids, acceptance, whatRequired, howRequired, reviewRequired, proveRequired);
+        var stream = TaskStream.Create(taskId, intent, completionBoundary, _clock.UtcNow, _ids, acceptance, whatRequired, howRequired, reviewRequired, proveRequired, strategy);
         var events = stream.Events.ToList();
 
         try
@@ -119,13 +120,35 @@ public sealed class WorkflowTaskService
         CancellationToken cancellationToken = default)
         => MutateAsync(basis, (stream, at) => stream.RecordImplementationRevision(fingerprint, at), cancellationToken);
 
+    /// <summary>
+    /// Records the Primary's conclusion that the task needs no project change, with the implementation revision that identifies the workspace state it is about,
+    /// in one append. Core refuses it unless the task is RUNNING and may be implemented, execution is not delegated and the state is unchanged since any
+    /// implementation of earlier semantics.
+    /// </summary>
+    public Task<TaskChange> ReportNoChangeAsync(TaskSnapshot basis, NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.ReportNoChange(category, rationale, evidence, turn, primarySession, fingerprint, at), cancellationToken);
+
     public Task<TaskChange> BindRoleAsync(
         TaskSnapshot basis,
         Role role,
         Profile profile,
-        CancellationToken cancellationToken = default,
-        ExecutionConfiguration? execution = null)
+        ExecutionConfiguration execution,
+        CancellationToken cancellationToken = default)
         => MutateAsync(basis, (stream, at) => stream.BindRole(role, profile, at, execution), cancellationToken);
+
+    /// <summary>A person's explicit replacement of the binding of a role that never materialized. Nothing a runtime or an agent signals leads here.</summary>
+    public Task<TaskChange> RebindRoleAsync(
+        TaskSnapshot basis,
+        Role role,
+        Profile profile,
+        BindingChangeOrigin origin,
+        ExecutionConfiguration execution,
+        CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.RebindRole(role, profile, origin, at, execution), cancellationToken);
+
+    /// <summary>Records that a native conversation started as a role's instance.</summary>
+    public Task<TaskChange> RecordRoleMaterializationAsync(TaskSnapshot basis, RoleInstance instance, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.RecordRoleMaterialization(instance, at), cancellationToken);
 
     public Task<TaskChange> ChangeAuthorityEnvelopeAsync(
         TaskSnapshot basis,
@@ -294,15 +317,26 @@ public sealed class WorkflowTaskService
         => MutateAsync(basis, (stream, at) => stream.RequestReview(NewReviewRequestId(), reason, turn, session, at), cancellationToken);
 
     /// <summary>
+    /// Records that the Primary delegated EXECUTE to the bound Worker, under the current semantic revision. Core refuses it unless the task's execution strategy
+    /// allows it, the task is RUNNING and may be implemented, a Worker is bound and no delegation is active.
+    /// </summary>
+    public Task<TaskChange> DelegateExecutionAsync(TaskSnapshot basis, string brief, DelegationReasonCategory category, string rationale, int turn, string? primarySession, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.DelegateExecution(brief, category, rationale, turn, primarySession, at), cancellationToken);
+
+    /// <summary>Records that the Worker handed the active delegation back to the Primary.</summary>
+    public Task<TaskChange> ReturnExecutionAsync(TaskSnapshot basis, string reason, int turn, string? workerSession, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.ReturnExecution(reason, turn, workerSession, at), cancellationToken);
+
+    /// <summary>
     /// Records an independent review of the current verified implementation in one append. Core binds it to the current semantic revision, implementation revision and
-    /// verification run, and refuses one that is stale, duplicated, from the implementer's own conversation or not from the explicitly bound Reviewer profile.
+    /// verification run, and refuses one that is stale, duplicated, from the working conversation or not from the explicitly bound Reviewer profile.
     /// </summary>
     public Task<TaskChange> RecordReviewAsync(
         TaskSnapshot basis,
         ReviewReport report,
         ProfileId reviewerProfile,
         string reviewerSession,
-        string implementerSession,
+        string workingAgentSession,
         long reviewerMilliseconds,
         IReadOnlyList<string> reviewerCommands,
         int reviewerCommandCount,
@@ -315,7 +349,7 @@ public sealed class WorkflowTaskService
                 report,
                 reviewerProfile,
                 reviewerSession,
-                implementerSession,
+                workingAgentSession,
                 reviewerMilliseconds,
                 reviewerCommandCount,
                 reviewerCommands,
@@ -339,7 +373,7 @@ public sealed class WorkflowTaskService
 
     /// <summary>
     /// Records a formal proof of the current verified (and reviewed, when required) implementation over the current Proof Contract in one append. Core binds it to the
-    /// contract, semantic revision, implementation revision, verification run and review, and refuses one that is stale, duplicated, from the implementer's or a reviewer's
+    /// contract, semantic revision, implementation revision, verification run and review, and refuses one that is stale, duplicated, from the working agent's or a reviewer's
     /// conversation, not from the explicitly bound Prover profile, or whose report does not resolve against the state.
     /// </summary>
     public Task<TaskChange> RecordProofAsync(
@@ -347,7 +381,7 @@ public sealed class WorkflowTaskService
         ProofReport report,
         ProfileId proverProfile,
         string proverSession,
-        string implementerSession,
+        string workingAgentSession,
         long proverMilliseconds,
         IReadOnlyList<string> proverCommands,
         int proverCommandCount,
@@ -361,7 +395,7 @@ public sealed class WorkflowTaskService
                 report,
                 proverProfile,
                 proverSession,
-                implementerSession,
+                workingAgentSession,
                 proverMilliseconds,
                 proverCommandCount,
                 proverCommands,

@@ -26,9 +26,12 @@ public sealed class ControllerProtocolTests
 
         public bool Fail { get; set; }
 
-        public Task<TaskListing> ListAsync(int limit, CancellationToken cancellationToken)
+        public string? Workspace { get; private set; }
+
+        public Task<TaskListing> ListAsync(int limit, string? workspace, CancellationToken cancellationToken)
         {
             Calls++;
+            Workspace = workspace;
 
             if (Fail)
                 throw new InvalidOperationException("secret detail that must not reach a client");
@@ -134,15 +137,21 @@ public sealed class ControllerProtocolTests
 
     // ---- version negotiation ------------------------------------------------------------------------------------------
 
+    [Fact]
+    public void This_build_speaks_protocol_2_and_no_other()
+        => Assert.Equal((2, 2), (ControllerProtocol.MinimumVersion, ControllerProtocol.Version));
+
     [Theory]
-    [InlineData(1, 1, 1)]
-    [InlineData(1, 5, 1)]
-    [InlineData(0, 3, 1)]
+    [InlineData(2, 2, 2)]
+    [InlineData(1, 2, 2)]
+    [InlineData(2, 5, 2)]
+    [InlineData(0, 3, 2)]
     public void Overlapping_ranges_negotiate_the_newest_shared_version(int minimum, int maximum, int expected)
         => Assert.Equal(expected, ControllerProtocol.Negotiate(minimum, maximum));
 
     [Theory]
-    [InlineData(2, 3)]
+    [InlineData(1, 1)]
+    [InlineData(3, 4)]
     [InlineData(-5, 0)]
     [InlineData(3, 2)]
     public void Disjoint_or_inverted_ranges_negotiate_nothing(int minimum, int maximum)
@@ -166,12 +175,33 @@ public sealed class ControllerProtocolTests
     {
         await using var connection = new Connection();
 
-        await SendRawAsync(connection.Client, """{"client":"future","minimumProtocolVersion":7,"maximumProtocolVersion":9}""");
+        await SendRawAsync(connection.Client, """{"client":"AW_PRIVATE_CLIENT_NAME","minimumProtocolVersion":7,"maximumProtocolVersion":9}""");
         var welcome = await ReadRawAsync(connection.Client);
 
         Assert.False(welcome.GetProperty("ok").GetBoolean());
         Assert.Equal(ControllerErrorCodes.IncompatibleProtocol, welcome.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal(ControllerProtocol.Version, welcome.GetProperty("serverMaximumProtocolVersion").GetInt32());
+        Assert.Equal(SessionEnd.HandshakeRefused, await connection.EndAsync());
+
+        // What a peer calls itself is not the controller's to write down.
+        Assert.Contains(connection.Log, line => line.Contains("protocol 7..9", StringComparison.Ordinal));
+        Assert.DoesNotContain(connection.Log, line => line.Contains("AW_PRIVATE_CLIENT_NAME", StringComparison.Ordinal));
+        Assert.Equal(0, connection.Catalog.Calls);
+    }
+
+    [Fact]
+    public async Task A_version_1_client_is_told_which_protocols_disagree_and_nothing_is_read_from_it()
+    {
+        await using var connection = new Connection();
+
+        await SendRawAsync(connection.Client, """{"client":"aw-ctl","minimumProtocolVersion":1,"maximumProtocolVersion":1}""");
+        var welcome = await ReadRawAsync(connection.Client);
+
+        Assert.False(welcome.GetProperty("ok").GetBoolean());
+        Assert.Equal(ControllerErrorCodes.IncompatibleProtocol, welcome.GetProperty("error").GetProperty("code").GetString());
+        var message = welcome.GetProperty("error").GetProperty("message").GetString();
+        Assert.Contains("controller speaks protocol 2..2", message);
+        Assert.Contains("client speaks 1..1", message);
         Assert.Equal(SessionEnd.HandshakeRefused, await connection.EndAsync());
         Assert.Equal(0, connection.Catalog.Calls);
     }
@@ -306,6 +336,35 @@ public sealed class ControllerProtocolTests
 
         Assert.Equal(ControllerErrorCodes.InvalidArgument, reply.Error!.Code);
         Assert.Equal(0, connection.Catalog.Calls);
+    }
+
+    [Theory]
+    [InlineData("relative")]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task A_project_to_list_is_named_by_an_absolute_path(string workspace)
+    {
+        await using var connection = new Connection();
+        await using var client = await HandshakeAsync(connection);
+
+        var reply = await client.SendAsync(new ListTasksRequest { Workspace = workspace }, CancellationToken.None);
+
+        Assert.Equal(ControllerErrorCodes.InvalidArgument, reply.Error!.Code);
+        Assert.Equal(0, connection.Catalog.Calls);
+    }
+
+    [Fact]
+    public async Task The_catalog_is_asked_for_the_project_the_request_names_or_for_all()
+    {
+        await using var connection = new Connection();
+        await using var client = await HandshakeAsync(connection);
+        var project = Path.Combine(Path.GetTempPath(), "project");
+
+        await client.SendAsync(new ListTasksRequest { Workspace = project }, CancellationToken.None);
+        Assert.Equal(project, connection.Catalog.Workspace);
+
+        await client.SendAsync(new ListTasksRequest(), CancellationToken.None);
+        Assert.Null(connection.Catalog.Workspace);
     }
 
     [Fact]
@@ -517,10 +576,22 @@ public sealed class ControllerProtocolTests
     [Fact]
     public void A_client_ignores_what_a_newer_controller_adds_but_a_controller_refuses_what_a_newer_client_adds()
     {
-        var newerReply = """{"protocolVersion":1,"ok":true,"result":{"kind":"shutdown","accepted":true,"somethingNew":1},"error":null,"alsoNew":2}"""u8.ToArray();
+        var newerReply = """{"protocolVersion":2,"ok":true,"result":{"kind":"shutdown","accepted":true,"somethingNew":1},"error":null,"alsoNew":2}"""u8.ToArray();
         Assert.IsType<ShutdownResult>(ControllerWire.DecodeFromController<ControllerReply>(newerReply).Result);
 
         var (request, error) = ControllerWire.DecodeRequest("""{"operation":"health","somethingNew":1}"""u8.ToArray());
+        Assert.Null(request);
+        Assert.Equal(ControllerErrorCodes.MalformedRequest, error!.Code);
+    }
+
+    [Fact]
+    public void A_start_cannot_name_a_configuration_file()
+    {
+        var start = """{"operation":"start_task","objective":"Add it.","workingDirectory":"C:\\project"}""";
+        var naming = start[..^1] + ""","config":"C:\\elsewhere.json"}""";
+
+        Assert.IsType<StartTaskRequest>(ControllerWire.DecodeRequest(Encoding.UTF8.GetBytes(start)).Request);
+        var (request, error) = ControllerWire.DecodeRequest(Encoding.UTF8.GetBytes(naming));
         Assert.Null(request);
         Assert.Equal(ControllerErrorCodes.MalformedRequest, error!.Code);
     }

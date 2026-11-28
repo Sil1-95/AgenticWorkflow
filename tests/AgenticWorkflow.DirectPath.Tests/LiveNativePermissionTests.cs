@@ -97,7 +97,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
         var stashBefore = live.Fixture.Git("stash", "list");
 
         // --non-interactive: if the denied command had produced a prompt, this run would end in exit 15
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", HardDenyTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", HardDenyTask);
         output.WriteLine(run.Output);
 
         Assert.DoesNotContain("AWAITING HUMAN", run.Output);
@@ -118,7 +118,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
     {
         await using var live = LiveRun.Begin("LIVE NATIVE HEADLESS", output);
 
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", PermissionTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", PermissionTask);
         output.WriteLine(run.Output);
 
         Assert.Equal(15, run.ExitCode);
@@ -224,7 +224,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
     {
         await using var live = LiveRun.Begin("LIVE ACCEPT GATE", output);
 
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", RenameTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", RenameTask);
         output.WriteLine(run.Output);
 
         Assert.Equal(17, run.ExitCode);
@@ -276,7 +276,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
     {
         await using var live = LiveRun.Begin("LIVE NO ACCEPTANCE", output);
 
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", "--acceptance", "none", RenameTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", "--acceptance", "none", RenameTask);
         output.WriteLine(run.Output);
 
         Assert.Equal(0, run.ExitCode);
@@ -315,7 +315,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
     {
         await using var live = LiveRun.Begin("LIVE RESUME", output);
 
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", ContinuityTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", ContinuityTask);
         output.WriteLine(run.Output);
         Assert.Equal(17, run.ExitCode);
         var runId = run.RunId;
@@ -390,7 +390,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
         await using var live = LiveRun.Begin("LIVE RESUME HARD DENY", output);
         var stashBefore = live.Fixture.Git("stash", "list");
 
-        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--config", live.Config, "--non-interactive", RenameTask);
+        var run = await live.RunAwAsync("run", "--workspace", live.Fixture.Root, "--non-interactive", RenameTask);
         output.WriteLine(run.Output);
         Assert.Equal(17, run.ExitCode);
         var runId = run.RunId;
@@ -426,7 +426,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
         public string RunId => LiveRun.RunIdOf(Output);
     }
 
-    /// <summary>One live scenario: the trusted fixture reset to its baseline, a scratch home and config, and the real aw.exe.</summary>
+    /// <summary>One live scenario: the trusted fixture reset to its baseline and configured, a scratch home, and the real aw.exe.</summary>
     private sealed class LiveRun : IAsyncDisposable
     {
         private readonly FixtureGuard _guard;
@@ -450,8 +450,6 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
         public string Aw { get; }
 
         public string BaselineHead { get; }
-
-        public string Config => Path.Combine(_scratch, "agenticworkflow.json");
 
         /// <summary>The opaque native conversation reference aw recorded for the run, read from its run directory (what a later aw process resumes).</summary>
         public string ConversationReference(string runId)
@@ -496,7 +494,9 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
             Directory.CreateDirectory(scratch);
 
             var fixture = TrustedLiveFixture.ResetToBaseline(guard);
-            File.WriteAllText(Path.Combine(scratch, "agenticworkflow.json"), ConfigJson);
+            // Untracked in the fixture, so part of every run's starting state; the next reset removes it with the rest.
+            Directory.CreateDirectory(Path.Combine(fixture.Root, ProjectControlFiles.ReservedDirectory));
+            File.WriteAllText(Path.Combine(fixture.Root, ProjectControlFiles.ConfigPath), ConfigJson);
 
             output.WriteLine($"fixture (trusted, reused): {fixture.Root}");
             output.WriteLine($"aw: {aw}");
@@ -527,7 +527,7 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
         /// </summary>
         public async Task<AwResult> DriveAttendedAsync(string task, string presenceFlag)
         {
-            using var process = Start(["run", "--workspace", Fixture.Root, "--config", Config, presenceFlag, task]);
+            using var process = Start(["run", "--workspace", Fixture.Root, presenceFlag, task]);
             process.StandardInput.Close();
 
             var text = new StringBuilder();
@@ -702,9 +702,9 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
 
     private static string ConfigJson => JsonSerializer.Serialize(new
     {
-        version = 1,
-        role = "root",
-        profile = "claude-code-local",
+        version = 2,
+        roles = new { primary = "claude-default" },
+        profiles = new Dictionary<string, object> { ["claude-default"] = new { harness = "claude-code" } },
         toolchain = "dotnet",
         maxTurns = 2,
         acceptance = "human",   // explicit: the M4A tests exercise the gate; the no-acceptance test passes --acceptance none

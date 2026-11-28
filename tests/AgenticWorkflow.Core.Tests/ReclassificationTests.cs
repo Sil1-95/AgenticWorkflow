@@ -170,7 +170,7 @@ public sealed class ReclassificationTests
         var state = stream.State;
         Assert.False(state.IsImplementationCurrent);
         Assert.True(state.IsVerificationStale);
-        Assert.False(state.HasCurrentPassingVerification);
+        Assert.False(state.HasCurrentJudgeableVerification);
         Assert.Equal(implementation, state.ImplementationRevisions.Single());
         Assert.Equal(verification, Assert.Single(state.Verifications));
         Assert.Equal(VerificationOutcome.Passed, state.CurrentVerification!.Outcome);   // still a PASS, but of a stale implementation
@@ -185,7 +185,7 @@ public sealed class ReclassificationTests
         ApproveHow(stream, 10, "Inline retry loop.");   // every stage is satisfied again, but nothing was re-implemented
 
         Assert.True(stream.State.MayImplement);
-        Assert.False(stream.State.HasCurrentPassingVerification);
+        Assert.False(stream.State.HasCurrentJudgeableVerification);
         Assert.Throws<InvalidWorkflowTransitionException>(() => stream.CompleteVerified(At(12)));
         Assert.Throws<InvalidWorkflowTransitionException>(() => stream.ChangeWorkflowState(WorkflowState.Completed, "done", At(12)));
 
@@ -570,17 +570,6 @@ public sealed class ReclassificationTests
     }
 
     [Fact]
-    public void A_legacy_history_cannot_use_its_plain_completion_after_a_reclassification()
-    {
-        var stream = NewLegacyTask();
-        Reclassify(stream, ReclassificationStage.How, 2);
-        ApproveHow(stream, 4);
-        var events = Forge(stream, new WorkflowStateChanged(WorkflowState.Running, WorkflowState.Completed, "legacy completion"));
-
-        Assert.Throws<InvalidWorkflowTransitionException>(() => TaskStream.Replay(events, new GuidIdSource()));
-    }
-
-    [Fact]
     public void Replaying_a_reclassified_history_yields_exactly_the_live_state()
     {
         var (stream, _, _) = ApprovedAndImplemented();
@@ -592,7 +581,7 @@ public sealed class ReclassificationTests
         var replayed = TaskStream.Replay(stream.Events, new GuidIdSource()).State;
 
         Assert.Equal(stream.State, replayed);
-        Assert.True(replayed.HasCurrentPassingVerification);
+        Assert.True(replayed.HasCurrentJudgeableVerification);
         Assert.False(replayed.HasProvisionalWork);
     }
 

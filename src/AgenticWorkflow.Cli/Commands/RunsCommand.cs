@@ -121,7 +121,7 @@ internal sealed class RunsCommand(CliServices services)
     };
 
     /// <summary>
-    /// <c>(PROVE)</c> while the work is at the formal proof (the verified, reviewed work is due its proof) and <c>(PROVE REPAIR)</c> while the implementer answers a failed or
+    /// <c>(PROVE)</c> while the work is at the formal proof (the verified, reviewed work is due its proof) and <c>(PROVE REPAIR)</c> while the working agent answers a failed or
     /// inconclusive proof, after the review stage's own annotation. Derived from the durable history only; empty when the run is at neither stage.
     /// </summary>
     private static string DescribeStagePhase(WorkflowTask task)
@@ -138,7 +138,7 @@ internal sealed class RunsCommand(CliServices services)
     }
 
     /// <summary>
-    /// <c>(REVIEW)</c> while the work is at the independent review (the verified implementation is due its review) and <c>(REVIEW REPAIR)</c> while the implementer repairs the
+    /// <c>(REVIEW)</c> while the work is at the independent review (the verified implementation is due its review) and <c>(REVIEW REPAIR)</c> while the working agent repairs the
     /// findings of the latest review. Derived from the durable history only; empty when the run is not at that stage.
     /// </summary>
     private static string DescribeReviewPhase(WorkflowTask task)

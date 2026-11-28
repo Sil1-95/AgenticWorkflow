@@ -42,11 +42,16 @@ if (-not $PublishDirectory) {
     if (Test-Path -LiteralPath $PublishDirectory) { Remove-Item -LiteralPath $PublishDirectory -Recurse -Force }
 
     # One folder holds both executables and one copy of the runtime. -p:ContinuousIntegrationBuild makes the build deterministic and keeps the repository's path out of the binaries.
-    $common = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-o', $PublishDirectory, '-p:ContinuousIntegrationBuild=true', '-p:DebugType=none', '-p:DebugSymbols=false', '-p:PublishTrimmed=false', '-p:PublishSingleFile=false')
+    # --disable-build-servers: no MSBuild node or compiler server outlives this build. A survivor can inherit this script's output and keep a caller that reads it waiting for
+    # as long as the survivor idles (many minutes).
+    $common = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--disable-build-servers', '-p:ContinuousIntegrationBuild=true', '-p:DebugType=none', '-p:DebugSymbols=false', '-p:PublishTrimmed=false', '-p:PublishSingleFile=false')
 
     foreach ($project in 'src\AgenticWorkflow.Cli', 'src\AgenticWorkflow.ClaudeEvidenceHook') {
         Write-Host "Publishing $project ..."
-        & dotnet publish (Join-Path $repo $project) @common --nologo -v quiet
+        # Compiled afresh first: an earlier Release build leaves libraries compiled without the properties above, and an incremental build would publish those.
+        & dotnet build (Join-Path $repo $project) @common --no-incremental --nologo -v quiet
+        if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $project." }
+        & dotnet publish (Join-Path $repo $project) @common -o $PublishDirectory --nologo -v quiet
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $project." }
     }
 }

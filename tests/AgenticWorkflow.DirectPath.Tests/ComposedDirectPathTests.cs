@@ -81,9 +81,9 @@ public sealed class ComposedDirectPathTests : IDisposable
     }
 
     [Fact]
-    public async Task A_done_agent_that_changed_nothing_is_not_completed_and_gets_one_repair_message_then_succeeds()
+    public async Task An_agent_that_left_the_rename_half_done_gets_one_repair_message_then_succeeds()
     {
-        var (result, service, runtime) = await RunAsync(() => { }, RenameEverywhere);
+        var (result, service, runtime) = await RunAsync(() => _repo.Write("src/Meals/Waiter.cs", _repo.Read("src/Meals/Waiter.cs") + "// started\n"), RenameEverywhere);
 
         Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
         Assert.Equal(2, result.TurnsUsed);
@@ -96,6 +96,21 @@ public sealed class ComposedDirectPathTests : IDisposable
         Assert.Equal(VerificationOutcome.Failed, task.Verifications[0].Outcome);
         Assert.Equal(VerificationOutcome.Passed, task.Verifications[1].Outcome);
         Assert.NotEqual(task.Verifications[0].ImplementationRevisionId, task.Verifications[1].ImplementationRevisionId);
+    }
+
+    [Fact]
+    public async Task A_done_agent_that_changed_nothing_in_a_real_repository_is_reminded_once_and_nothing_is_verified_or_completed()
+    {
+        var (result, service, runtime) = await RunAsync(() => { }, () => { });
+
+        Assert.Equal(DirectRunStatus.UnchangedWithoutConclusion, result.Status);
+        Assert.Equal(2, runtime.Prompts.Count);
+        Assert.StartsWith("No project change was observed.", runtime.Prompts[1]);
+
+        var task = (await service.LoadAsync(DirectPathSetup.TaskId)).Task;
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.Empty(task.ImplementationRevisions);
+        Assert.Empty(task.Verifications);
     }
 
     [Fact]

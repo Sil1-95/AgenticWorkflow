@@ -76,10 +76,10 @@ public sealed class DirectPathRunnerTests
 
         var result = await h.RunAsync(h.Definition(maxTurns: 1));
 
-        Assert.Equal(DirectRunStatus.VerificationUnresolved, result.Status);
+        Assert.Equal(DirectRunStatus.UnchangedWithoutConclusion, result.Status);
         Assert.Equal(WorkflowState.Blocked, (await h.ReloadAsync()).WorkflowState);
         Assert.Equal(1, Events(h, EventKinds.WorkflowStateChanged));
-        Assert.Equal(VerificationOutcome.Failed, (await h.ReloadAsync()).CurrentVerification!.Outcome);
+        Assert.Null((await h.ReloadAsync()).CurrentVerification);   // nothing was implemented, so nothing was verified
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public sealed class DirectPathRunnerTests
     public async Task Failed_verification_sends_concise_evidence_to_the_same_session_and_then_completes()
     {
         var h = await DirectHarness.CreateAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), h.Renames());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), h.Renames());
 
         var result = await h.RunAsync();
 
@@ -146,7 +146,7 @@ public sealed class DirectPathRunnerTests
     public async Task The_turn_limit_ends_unresolved_never_completed_or_failed()
     {
         var h = await DirectHarness.CreateAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
 
         var result = await h.RunAsync(h.Definition(maxTurns: 3));
 
@@ -183,9 +183,9 @@ public sealed class DirectPathRunnerTests
         Assert.Equal(expected, result.Status);
         Assert.Contains("needs a human", result.Reason);
 
-        // no revision, no verification, no Failed: the only thing recorded is that nothing can progress any more (BLOCKED, once)
+        // no revision, no verification, no Failed: besides the Primary's started conversation, the only thing recorded is that nothing can progress any more (BLOCKED, once)
         var task = await h.ReloadAsync();
-        Assert.Equal(before + 1, h.Store.History(Fixture.TaskOne).Count);
+        Assert.Equal(before + 2, h.Store.History(Fixture.TaskOne).Count);
         Assert.Equal(1, Events(h, EventKinds.WorkflowStateChanged));
         Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
         Assert.True(RuntimeFailureBlock.IsBlockedBy(task));
@@ -200,7 +200,7 @@ public sealed class DirectPathRunnerTests
     [Fact]
     public async Task An_unbound_role_is_rejected_and_nothing_is_launched()
     {
-        var h = await DirectHarness.CreateAsync(bindRoot: false);
+        var h = await DirectHarness.CreateAsync(bindPrimary: false);
 
         var result = await h.RunAsync();
 
@@ -356,7 +356,7 @@ public sealed class DirectPathRunnerTests
     public async Task A_new_implementation_revision_is_recorded_when_files_change_between_turns()
     {
         var h = await DirectHarness.CreateAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), h.Renames());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), h.Renames());
 
         await h.RunAsync();
 
@@ -437,7 +437,7 @@ public sealed class DirectPathRunnerTests
         Assert.Equal(DirectRunStatus.Indeterminate, result.Status);
         Assert.Contains("not repeated", result.Reason);
         Assert.NotNull(result.Task);
-        Assert.Equal(1, h.Store.AppendCalls - appendsBefore);
+        Assert.Equal(2, h.Store.AppendCalls - appendsBefore);   // the Primary's started conversation, then the one that failed
         Assert.Single(h.Runtime.Stops);
     }
 
@@ -473,7 +473,7 @@ public sealed class DirectPathRunnerTests
         var result = await h.RunAsync(ct: cts.Token);
 
         Assert.Equal(DirectRunStatus.Interrupted, result.Status);
-        Assert.Equal(before + 1, h.Store.History(Fixture.TaskOne).Count);
+        Assert.Equal(before + 2, h.Store.History(Fixture.TaskOne).Count);   // the Primary's started conversation, then BLOCKED
         Assert.True(RuntimeFailureBlock.IsBlockedBy(await h.ReloadAsync()));
         Assert.Single(h.Runtime.Stops);
     }
@@ -552,17 +552,15 @@ public sealed class DirectPathRunnerTests
     // ---- definition validation ---------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_definition_needs_checks_a_sane_turn_budget_and_unique_check_ids()
+    public async Task A_definition_needs_a_sane_turn_budget_and_unique_check_ids()
     {
         var h = await DirectHarness.CreateAsync();
         var good = h.Definition();
 
-        Assert.Throws<ArgumentException>(() => new DirectTaskDefinition(
-            "x", @"C:\w", good.RootRole, good.ExecutionProfile, good.Scope, [], 3));
         Assert.Throws<ArgumentOutOfRangeException>(() => h.Definition(maxTurns: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => h.Definition(maxTurns: DirectTaskDefinition.MaxAllowedTurns + 1));
         Assert.Throws<ArgumentException>(() => new DirectTaskDefinition(
-            "x", @"C:\w", good.RootRole, good.ExecutionProfile, good.Scope, [good.Checks[0], good.Checks[0]], 3));
+            "x", @"C:\w", good.PrimaryProfile, good.Scope, [good.Checks[0], good.Checks[0]], 3));
     }
 
     [Theory]

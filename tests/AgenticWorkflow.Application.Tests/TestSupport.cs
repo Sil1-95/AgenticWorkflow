@@ -144,6 +144,12 @@ internal static class Fixture
 {
     public static readonly DateTimeOffset T0 = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
+    /// <summary>How a bound role is launched, for tests that are not about that.</summary>
+    public static ExecutionConfiguration Launch { get; } = new("claude-code", null, null, "fingerprint");
+
+    /// <summary>A role the project configured with <paramref name="profile"/>, or null when it configured nothing.</summary>
+    public static AgenticWorkflow.Application.Direct.ConfiguredRole? Configured(Profile? profile) => profile is null ? null : new(profile, Launch);
+
     public static readonly TaskId TaskOne = new(Guid.Parse("11111111-1111-1111-1111-111111111111"));
 
     public static readonly TaskId TaskTwo = new(Guid.Parse("22222222-2222-2222-2222-222222222222"));
@@ -171,7 +177,7 @@ internal static class Fixture
     public static async Task<TaskChange> RunStandardSequenceAsync(WorkflowTaskService service)
     {
         var change = await CreateAsync(service);
-        change = await service.BindRoleAsync(change.Snapshot, Role("implementer", "code_edit"), Profile("p-impl", "code_edit"));
+        change = await service.BindRoleAsync(change.Snapshot, Role("implementer", "code_edit"), Profile("p-impl", "code_edit"), Launch);
         change = await service.ChangeAuthorityEnvelopeAsync(change.Snapshot, Envelope(["dependency_change"], ["deployment"]), "initial delegation");
         change = await service.CreateSemanticRevisionAsync(change.Snapshot, SemanticChangeKind.RequirementChange, "Also retry on 429.");
         change = await service.RecordImplementationRevisionAsync(change.Snapshot, new ImplementationFingerprint("tree:abc123"));

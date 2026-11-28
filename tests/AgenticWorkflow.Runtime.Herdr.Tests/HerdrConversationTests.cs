@@ -163,8 +163,8 @@ public sealed class HerdrConversationTests : IAsyncLifetime
     [Theory]
     [InlineData(AgentSessionPurpose.Review, true)]
     [InlineData(AgentSessionPurpose.Prove, true)]
-    [InlineData(AgentSessionPurpose.Implementation, false)]
-    public async Task Every_turn_sent_to_a_reviewer_or_prover_is_recorded_for_its_report_tool_and_an_implementers_is_not(AgentSessionPurpose purpose, bool recorded)
+    [InlineData(AgentSessionPurpose.Primary, false)]
+    public async Task Every_turn_sent_to_a_reviewer_or_prover_is_recorded_for_its_report_tool_and_a_Primarys_is_not(AgentSessionPurpose purpose, bool recorded)
     {
         var hook = Path.Combine(_workspace, "hook.exe");
         File.WriteAllText(hook, string.Empty);
@@ -187,6 +187,42 @@ public sealed class HerdrConversationTests : IAsyncLifetime
 
         var turns = Directory.EnumerateFiles(channel.Directory, ClaudeEvidenceFormat.TurnPrefix + "*").ToList();
         Assert.Equal(recorded ? 2 : 0, turns.Count);
+
+        await runtime.StopSessionAsync(session);
+
+        if (Directory.Exists(evidenceRoot))
+            Directory.Delete(evidenceRoot, recursive: true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_a_guarded_session_can_be_locked_and_locking_any_other_fails_instead_of_pretending(bool guarded)
+    {
+        var hook = Path.Combine(_workspace, "hook.exe");
+        File.WriteAllText(hook, string.Empty);
+        var evidenceRoot = Path.Combine(_workspace, "..", "aw-guard-evidence-" + Guid.NewGuid().ToString("N")[..8]);
+        var options = new ClaudeEvidenceOptions { HookExecutable = hook, EvidenceRoot = evidenceRoot, OfferClarification = true, Guarded = guarded };
+
+        await using var runtime = NewRuntime(ClaudeCodeLaunch.Profile(Profile, evidence: options));
+        var session = await runtime.StartSessionAsync(Request());
+        var lockFile = ImplementationLock.PathIn(runtime.EvidenceChannelOf(session)!.Directory);
+
+        Assert.Equal(guarded, runtime.CanGuard(Profile, AgentSessionPurpose.Primary));
+        Assert.False(runtime.CanGuard(Profile, AgentSessionPurpose.Worker));
+
+        if (guarded)
+        {
+            await runtime.SetImplementationLockedAsync(session, locked: true);
+            Assert.True(File.Exists(lockFile));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.SetImplementationLockedAsync(session, locked: true));
+        }
+
+        await runtime.SetImplementationLockedAsync(session, locked: false);
+        Assert.False(File.Exists(lockFile));
 
         await runtime.StopSessionAsync(session);
 

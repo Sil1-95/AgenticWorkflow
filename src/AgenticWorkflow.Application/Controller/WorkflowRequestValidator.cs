@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Roles;
@@ -19,6 +20,10 @@ public static class WorkflowRequestValidator
 
     private const int MaxContentHashLength = 128;
 
+    /// <summary>Whether <paramref name="path"/> names a place on its own, wherever the controller runs: absolute and of a bounded length.</summary>
+    public static bool IsAbsolutePath(string? path)
+        => !string.IsNullOrWhiteSpace(path) && path.Length <= MaxPathLength && Path.IsPathFullyQualified(path);
+
     /// <summary>True for the requests that start or decide work (and so need a workflow); false for the read-only and lifecycle requests.</summary>
     public static bool IsWorkflowRequest(ControllerRequest request)
         => request is StartTaskRequest or AnswerClarificationRequest or ApproveProposalRequest or RequestTaskChangesRequest or AcceptTaskRequest or AbortTaskRequest or ContinueTaskRequest or BindRoleRequest;
@@ -27,7 +32,7 @@ public static class WorkflowRequestValidator
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return request switch
+        var (instruction, error) = request switch
         {
             StartTaskRequest start => Start(start),
             AnswerClarificationRequest answer => Answer(answer),
@@ -39,6 +44,13 @@ public static class WorkflowRequestValidator
             BindRoleRequest bind => Bind(bind),
             _ => (null, new ControllerError(ControllerErrorCodes.UnsupportedOperation, "This controller has no such operation.")),
         };
+
+        if (instruction is null || request is not AgentWorkRequest { Display: { } display })
+            return (instruction, error);
+
+        return AgentDisplayTarget.IsSession(display.Session) && AgentDisplayTarget.IsId(display.Space)
+            ? (instruction with { Display = display }, null)
+            : Invalid("'display' names a Herdr core ('session') and one of its spaces on this machine ('space').");
     }
 
     private static (WorkflowInstruction?, ControllerError?) Start(StartTaskRequest request)
@@ -49,17 +61,17 @@ public static class WorkflowRequestValidator
         if (request.Objective.Length > MaxObjectiveLength)
             return Invalid($"'objective' must not exceed {MaxObjectiveLength} characters.");
 
-        if (string.IsNullOrWhiteSpace(request.WorkingDirectory) || request.WorkingDirectory.Length > MaxPathLength || !Path.IsPathFullyQualified(request.WorkingDirectory))
+        if (!IsAbsolutePath(request.WorkingDirectory))
             return Invalid("'workingDirectory' must be an absolute path.");
 
         if (request.Workspace is { } workspace && (string.IsNullOrWhiteSpace(workspace) || workspace.Length > MaxPathLength))
             return Invalid("'workspace' must be a path of at most " + MaxPathLength + " characters.");
 
-        if (request.Config is { } config && (string.IsNullOrWhiteSpace(config) || config.Length > MaxPathLength))
-            return Invalid("'config' must be a path of at most " + MaxPathLength + " characters.");
-
         if (request.Acceptance is { } acceptance && !Enum.IsDefined(acceptance))
             return Invalid("'acceptance' is not a known requirement.");
+
+        if (request.ExecutionStrategy is { } strategy && !Enum.IsDefined(strategy))
+            return Invalid("'executionStrategy' is not a known strategy.");
 
         var (bindings, bindingProblem) = Bindings(request.Bindings);
 
@@ -70,17 +82,17 @@ public static class WorkflowRequestValidator
             request.Objective.Trim(),
             request.WorkingDirectory,
             request.Workspace,
-            request.Config,
             request.Acceptance,
             request.RequireWhat,
             request.RequireHow,
             request.RequireReview,
             request.RequireProve,
+            request.ExecutionStrategy,
             Presence(request.Presence),
             bindings), null);
     }
 
-    /// <summary>The most role-to-profile choices a start can carry: there are three bindable roles, so more than that names a role twice or a role that is not there.</summary>
+    /// <summary>The most role-to-profile choices a start can carry; more than that names a role twice or a role that is not there.</summary>
     private const int MaxBindings = 8;
 
     private static (IReadOnlyDictionary<RoleId, ProfileId> Bindings, string? Problem) Bindings(IReadOnlyDictionary<string, string>? requested)

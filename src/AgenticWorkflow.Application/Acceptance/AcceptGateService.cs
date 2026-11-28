@@ -193,14 +193,14 @@ public sealed class AcceptGateService
         {
             throw new GateRefusedException(
                 GateRefusal.WorkspaceUnavailable,
-                $"The working tree '{workspacePath}' could not be inspected ({e.Message}), so it cannot be confirmed to be the state that was verified.");
+                $"The working tree '{workspacePath}' could not be inspected ({e.Message}), so it cannot be confirmed to be the state the gate describes.");
         }
 
         if (current.Fingerprint != reviewed.Fingerprint)
         {
             throw new GateRefusedException(
                 GateRefusal.WorkspaceChanged,
-                $"The working tree changed after it was verified, so gate {gate.Id} does not describe it. Nothing was accepted; request changes to have it verified again.");
+                $"The working tree changed after its result was recorded, so gate {gate.Id} does not describe it. Nothing was accepted; request changes to continue from the working tree as it is now.");
         }
     }
 

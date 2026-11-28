@@ -39,7 +39,7 @@ internal sealed class SupervisedController : IAsyncDisposable
 
     public Task<ControllerExit> Exit { get; }
 
-    public static async Task<SupervisedController> StartAsync(CliHarness harness, TimeSpan? idle = null, bool durable = true)
+    public static async Task<SupervisedController> StartAsync(CliHarness harness, TimeSpan? idle = null, bool durable = true, TimeProvider? time = null)
     {
         var services = harness.Services();
         var root = RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData);
@@ -54,7 +54,7 @@ internal sealed class SupervisedController : IAsyncDisposable
         var host = new ControllerHost(
             ControllerEndpoints.For(root, services.GetEnvironmentVariable),
             new RunTaskCatalog(services, store),
-            new ControllerHostOptions { InstanceLockPath = paths.InstanceLock, Version = "test", InstanceId = instanceId, IdleTimeout = idle ?? TimeSpan.Zero, WorkShutdownGrace = TimeSpan.FromSeconds(3) },
+            new ControllerHostOptions { InstanceLockPath = paths.InstanceLock, Version = "test", InstanceId = instanceId, IdleTimeout = idle ?? TimeSpan.Zero, WorkShutdownGrace = TimeSpan.FromSeconds(3), Time = time ?? TimeProvider.System },
             log,
             new ControllerWorkflow(services, store, supervisor, reconciler, log.Write),
             durable);
@@ -155,12 +155,12 @@ public sealed class ControllerSupervisionTests
         };
 
     private const string PiProfiles = """
-        "profiles": { "pi-qwen": { "harness": "pi", "model": "llama/Qwen3.8-27B", "reasoning": "low" } },
+        { "pi-qwen": { "harness": "pi", "model": "llama/Qwen3.8-27B", "reasoning": "low" } }
         """;
 
     private static CliHarness NewHarness(string? acceptance = "none", string? profile = null)
     {
-        var harness = new CliHarness(profile is null ? CliHarness.ValidConfig(acceptance: acceptance) : CliHarness.ValidConfig(profile: profile, acceptance: acceptance, extra: PiProfiles));
+        var harness = new CliHarness(profile is null ? CliHarness.ValidConfig(acceptance: acceptance) : CliHarness.ValidConfig(profile: profile, acceptance: acceptance, profiles: PiProfiles));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
 
@@ -218,6 +218,70 @@ public sealed class ControllerSupervisionTests
         return (harness, controller, task);
     }
 
+    // ---- what the controller's log holds ------------------------------------------------------------------------------------------
+
+    private const string TaskMarker = "AW_PRIVATE_TASK_TEXT";
+    private const string PathMarker = @"C:\aw-private-path\secret.txt";
+
+    private static string ControllerLogOf(CliHarness harness) => File.ReadAllText(new ControllerPaths(harness.Home).Log);
+
+    [Fact]
+    public async Task A_failure_to_record_an_outcome_is_logged_by_its_type_without_the_path_or_any_task_text()
+    {
+        using var harness = NewHarness();
+        var writes = Writes();
+
+        // A directory where the outcome file belongs: the write fails with an error whose message names the file.
+        harness.Factory.Runtime.Turn = (turn, workspace, token) =>
+        {
+            Directory.CreateDirectory(Path.Combine(Directory.GetDirectories(Path.Combine(harness.Home, "runs")).Single(), RunStore.OutcomeFileName));
+
+            return writes(turn, workspace, token);
+        };
+
+        await using var controller = await SupervisedController.StartAsync(harness);
+        var runId = IdOf(await controller.StartTaskAsync($"{Objective} {TaskMarker} {PathMarker}"));
+        await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await UntilAsync(() => controller.Supervisor.ActiveRuns == 0);
+
+        var log = ControllerLogOf(harness);
+
+        Assert.Matches($@"run {runId}: warning: the run outcome could not be recorded \((IOException|UnauthorizedAccessException)\)\.", log);
+        Assert.Contains($"run {runId}: stretch ended", log, StringComparison.Ordinal);
+
+        foreach (var secret in new[] { TaskMarker, PathMarker, harness.Home, harness.Workspace, RunStore.OutcomeFileName })
+            Assert.DoesNotContain(secret, log, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task An_unforeseen_failure_of_a_stretch_is_logged_by_its_type_and_never_by_its_message()
+    {
+        using var harness = NewHarness();
+        harness.Factory.CreateFailure = new NotSupportedException($"{TaskMarker} conversation conv-private-marker at {PathMarker}");
+
+        await using var controller = await SupervisedController.StartAsync(harness);
+        var runId = IdOf(await controller.StartTaskAsync($"{Objective} {TaskMarker}"));
+        await UntilAsync(() => controller.Supervisor.ActiveRuns == 0);
+
+        var log = ControllerLogOf(harness);
+
+        Assert.Contains($"run {runId}: stretch failed unexpectedly (NotSupportedException)", log, StringComparison.Ordinal);
+
+        foreach (var secret in new[] { TaskMarker, PathMarker, "conv-private-marker", harness.Workspace })
+            Assert.DoesNotContain(secret, log, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Only_supervised_work_reduces_a_failure_to_its_type()
+    {
+        using var harness = NewHarness();
+        var services = harness.Services();
+        var failure = new IOException(PathMarker);
+
+        Assert.Equal(PathMarker, services.Describe(failure));
+        Assert.Equal(nameof(IOException), services.ForSupervision(TextWriter.Null).Describe(failure));
+    }
+
     // ---- non-blocking start and ownership ----------------------------------------------------------------------------------------
 
     [Fact]
@@ -229,9 +293,8 @@ public sealed class ControllerSupervisionTests
         harness.Factory.Runtime.Turn = Gated(started, release);
         await using var controller = await SupervisedController.StartAsync(harness);
 
-        var clock = Stopwatch.StartNew();
-        var accepted = await controller.StartTaskAsync();
-        var returnedAfter = clock.Elapsed;
+        // The agent's turn is held until it is released below, so a reply at all shows that start_task did not wait for it.
+        var accepted = await controller.StartTaskAsync().WaitAsync(ControllerTestSupport.Patience);
         var runId = IdOf(accepted);
 
         Assert.True(accepted.WorkScheduled);
@@ -240,7 +303,6 @@ public sealed class ControllerSupervisionTests
         Assert.Equal(Objective, accepted.Task.Intent);
         Assert.Equal(1, controller.Supervisor.ActiveRuns);
         Assert.True(controller.Supervisor.Owns(runId));
-        Assert.True(returnedAfter < TimeSpan.FromSeconds(10), $"start_task waited for the agent ({returnedAfter}).");
 
         await started.Task.WaitAsync(ControllerTestSupport.Patience);
         Assert.False((await controller.ReadAsync(runId)).State == WorkflowState.Completed);
@@ -610,12 +672,16 @@ public sealed class ControllerSupervisionTests
         var started = Signal();
         var release = Signal();
         harness.Factory.Runtime.Turn = Gated(started, release);
-        await using var controller = await SupervisedController.StartAsync(harness, idle: TimeSpan.FromMilliseconds(400));
+        var clock = new ManualTimeProvider();
+        var idle = TimeSpan.FromMinutes(5);
+        await using var controller = await SupervisedController.StartAsync(harness, idle: idle, time: clock);
         var runId = IdOf(await controller.StartTaskAsync());
         await started.Task.WaitAsync(ControllerTestSupport.Patience);
 
         // Several idle periods pass with no client connected and the agent still working.
-        await Task.Delay(TimeSpan.FromMilliseconds(1800));
+        for (var look = 0; look < 3; look++)
+            await clock.PassAsync(idle * 2, controller.Exit);
+
         Assert.False(controller.Exit.IsCompleted);
         Assert.Equal(1, controller.Supervisor.ActiveRuns);
 
@@ -623,6 +689,7 @@ public sealed class ControllerSupervisionTests
         await UntilAsync(() => controller.Supervisor.ActiveRuns == 0);
 
         // With nothing supervised and nobody connected, the idle clock runs again from the end of the work.
+        await clock.PassAsync(idle, controller.Exit);
         Assert.Equal(ControllerExit.Idle, await controller.Exit.WaitAsync(ControllerTestSupport.Patience));
         Assert.Equal(WorkflowState.Completed, (await LoadAsync(harness, runId)).WorkflowState);
     }
@@ -771,14 +838,31 @@ public sealed class ControllerSupervisionTests
         await using var second = await SupervisedController.StartAsync(harness);
         var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "the resumed Pi work to complete");
 
-        var resumed = harness.Factory.Launches.Skip(launchesBefore).Single().Find(DirectPathRoles.RootRoleId)!;
+        var resumed = harness.Factory.Launches.Skip(launchesBefore).Single().Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(("pi", "llama/Qwen3.8-27B", "low"), (resumed.Execution.Harness, resumed.Execution.Model, resumed.Execution.Reasoning));
-        Assert.All(harness.Factory.Launches, launch => Assert.Equal("pi", launch.Find(DirectPathRoles.RootRoleId)!.Execution.Harness));   // never run as Claude
+        Assert.All(harness.Factory.Launches, launch => Assert.Equal("pi", launch.Find(DirectPathRoles.PrimaryRoleId)!.Execution.Harness));   // never run as Claude
         Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);
         Assert.All(harness.Factory.Conversations!.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
         Assert.Single(done.Gates);
         Assert.Single(done.SemanticRevisions, r => r.Kind == "human_what_approval");
         Assert.True(done.StreamVersion > versionBefore);
+        await UntilAsync(() => second.Supervisor.ActiveRuns == 0);
+    }
+
+    [Fact]
+    public async Task A_replacement_controller_resumes_under_the_recorded_settings_not_the_project_s_current_ones()
+    {
+        var (harness, runId, _) = await InterruptedAsync();
+        using var _ = harness;
+        var started = RunSettingsFile.Serialize(runId, harness.Factory.Settings[0]);
+        Assert.Equal(0, (await ProjectConfigCliTests.UpdateAsync(harness, config => config["maxTurns"] = 9)).Exit);
+
+        harness.Factory.Runtime.Turn = Writes();
+        await using var second = await SupervisedController.StartAsync(harness);
+        await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "the resumed work to complete");
+
+        Assert.True(harness.Factory.Settings.Count > 1);
+        Assert.All(harness.Factory.Settings, settings => Assert.Equal(started, RunSettingsFile.Serialize(runId, settings)));
         await UntilAsync(() => second.Supervisor.ActiveRuns == 0);
     }
 
@@ -839,13 +923,13 @@ public sealed class ControllerSupervisionTests
     public async Task The_agent_host_a_dead_controller_left_behind_is_ended_before_its_stretch_is_resumed()
     {
         var (harness, runId, _) = await InterruptedAsync(ownedSession: "agenticworkflow-aw-deadbeef");
+        using var _ = harness;   // declared before the controller, so it outlives it
 
         var record = new RunStore(harness.Home).ReadSupervision(runId).Record;
         Assert.Equal(["agenticworkflow-aw-deadbeef"], record!.Sessions);
 
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        using var _ = harness;
         await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
 
         Assert.Equal(["agenticworkflow-aw-deadbeef"], harness.Factory.OrphanStops);
@@ -903,7 +987,7 @@ public sealed class ControllerSupervisionTests
     }
 
     [Fact]
-    public async Task A_first_stretch_that_was_interrupted_is_blocked_for_a_person_and_never_restarted_from_a_guess()
+    public async Task A_first_stretch_that_was_interrupted_is_blocked_and_retried_only_when_a_person_asks()
     {
         using var harness = NewHarness();
         var started = Signal();
@@ -919,10 +1003,37 @@ public sealed class ControllerSupervisionTests
         var blocked = await second.ReadAsync(runId);
 
         Assert.Equal(WorkflowState.Blocked, blocked.State);
+        Assert.Contains("controller interruption", blocked.StateReason);
+        Assert.Contains("The task as given remains current", blocked.StateReason);
+        Assert.NotNull(blocked.Recovery?.PendingWork);
+        Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);   // nothing restarted by itself
+        Assert.Equal(0, second.Supervisor.ActiveRuns);
+
+        Assert.True((await second.SendAsync(new ContinueTaskRequest { TaskId = runId.ToString() })).Ok);
+        var done = await second.WaitForAsync(runId, t => t.State is WorkflowState.AwaitingHuman or WorkflowState.Completed, "the retried work");
+
+        Assert.Equal(blocked.SemanticRevision.Ordinal, done.SemanticRevision.Ordinal);   // a retry decides nothing
+    }
+
+    [Fact]
+    public async Task A_first_stretch_whose_starting_workspace_was_not_kept_is_blocked_for_a_person_and_never_restarted()
+    {
+        using var harness = NewHarness();
+        var started = Signal();
+        harness.Factory.Runtime.Turn = Gated(started, new TaskCompletionSource(), thenWrite: false);
+        var first = await SupervisedController.StartAsync(harness);
+        var runId = IdOf(await first.StartTaskAsync());
+        await started.Task.WaitAsync(ControllerTestSupport.Patience);
+        await first.CrashAsync();
+        File.Delete(Path.Combine(new RunStore(harness.Home).RunDirectory(runId), ContinuationBaselineStore.FileName));
+        var startsBefore = harness.Factory.Runtime.StartRequests.Count;
+
+        await using var second = await SupervisedController.StartAsync(harness);
+        var blocked = await second.ReadAsync(runId);
+
+        Assert.Equal(WorkflowState.Blocked, blocked.State);
         Assert.Contains("not resumed", blocked.StateReason);
         Assert.Null(blocked.Recovery?.PendingWork);
-        Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);
-        Assert.Equal(0, second.Supervisor.ActiveRuns);
 
         // Nothing offers a restart from a guess; abort is the way out.
         Assert.False((await second.SendAsync(new ContinueTaskRequest { TaskId = runId.ToString() })).Ok);
@@ -1077,6 +1188,22 @@ public sealed class ControllerSupervisionTests
 
         var again = await harness.RunSeparatelyAsync("approve", runId.ToString(), "--gate", gate.Id.ToString());
         Assert.Equal(18, again.Exit);
+    }
+
+    [Fact]
+    public async Task A_routed_run_keeps_the_execution_strategy_the_command_line_named()
+    {
+        using var harness = NewHarness();
+        harness.Factory.Runtime.Turn = Writes();
+        await using var controller = await SupervisedController.StartAsync(harness);
+
+        var run = await harness.RunSeparatelyAsync("run", "Expose", "--execution", "primary_only");
+
+        Assert.Equal(0, run.Exit);
+        var runId = Assert.Single(new RunStore(harness.Home).ListRunIds());
+        await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        var task = (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task;
+        Assert.Equal(ExecutionStrategy.PrimaryOnly, task.ExecutionStrategy);
     }
 
     [Fact]

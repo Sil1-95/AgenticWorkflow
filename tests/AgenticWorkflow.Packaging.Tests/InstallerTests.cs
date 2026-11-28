@@ -48,6 +48,7 @@ public sealed class InstallerTests(ReleaseFixture release)
         Assert.False(new DirectoryInfo(sandbox.ModDir).Attributes.HasFlag(FileAttributes.ReparsePoint));
         Assert.True(File.Exists(Path.Combine(sandbox.ModDir, "main.js")));
         Assert.True(File.Exists(Path.Combine(sandbox.ModDir, "lib", "version.js")));
+        Assert.True(File.Exists(Path.Combine(sandbox.ModDir, "screens", "new-task.js")));
 
         using var mod = JsonDocument.Parse(File.ReadAllText(Path.Combine(sandbox.ModDir, "mod.json")));
         Assert.True(mod.RootElement.GetProperty("palette").GetArrayLength() > 0);

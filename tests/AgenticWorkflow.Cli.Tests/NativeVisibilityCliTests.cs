@@ -375,7 +375,7 @@ public sealed class NativeVisibilityCliTests
 
         using (store.AcquireLiveLock(runId))
         {
-            // no file (a run from before the annotation existed)
+            // no file
             results.Add((await harness.RunSeparatelyAsync("status", runId.ToString())).Out);
 
             // unreadable, a different version, another run's

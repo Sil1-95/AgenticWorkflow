@@ -117,14 +117,13 @@ internal static class HarnessEvidenceExtensions
         => new(
             "Rename the public method GetMeal() to GetFood() and update all references.",
             Obs.Workspace,
-            DirectPathRoles.RootRoleId,
             new ProfileId(DirectHarness.ProfileName),
             new WorkspaceScope(["src/", "tests/"], ["Fixture.sln"]),
             [Obs.Build, Obs.Tests, Obs.ControllerOnly],
             maxTurns);
 
     public static DirectPathRunner RunnerWith(this DirectHarness harness, IExecutionEvidenceSource? evidence)
-        => new(harness.Service, harness.Runtime, harness.Workspace, harness.Verifier, null, evidence);
+        => new(harness.Service, harness.Runtime, harness.Workspace, harness.Verifier, null, evidence, guard: harness.Runtime);
 
     public static Task<DirectRunResult> RunWithAsync(this DirectHarness harness, IExecutionEvidenceSource? evidence, int maxTurns = 3)
         => harness.RunnerWith(evidence).RunAsync(Fixture.TaskOne, harness.EvidenceDefinition(maxTurns));

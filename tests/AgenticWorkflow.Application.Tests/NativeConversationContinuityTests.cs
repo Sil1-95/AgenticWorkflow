@@ -60,6 +60,9 @@ internal sealed class FakeConversationRuntime(FakeAgentRuntime sessions) : IAgen
 
     public List<(AgentSessionRequest Request, AgentConversationRef Conversation)> Resumes { get; } = [];
 
+    /// <summary>Why the resume asked for fails, or null: for a test in which only one role's conversation cannot be resumed.</summary>
+    public Func<AgentSessionRequest, Exception?>? RefuseResume { get; set; }
+
     public bool CanResume(ProfileId profile) => Supported;
 
     public AgentConversationRef? ConversationOf(AgentSessionId session)
@@ -68,7 +71,7 @@ internal sealed class FakeConversationRuntime(FakeAgentRuntime sessions) : IAgen
             return known;
 
         // a session started through the plain port: its conversation is named after it
-        var start = sessions.Starts.ElementAtOrDefault(int.Parse(session.Value["session-".Length..]) - 1);
+        var start = sessions.RequestOf(session);
         return start is null ? null : _conversations[session] = new AgentConversationRef(start.Profile, "fake", $"conversation-of-{session.Value}");
     }
 
@@ -76,7 +79,7 @@ internal sealed class FakeConversationRuntime(FakeAgentRuntime sessions) : IAgen
     {
         Resumes.Add((request, conversation));
 
-        if (FailResume is { } failure)
+        if ((FailResume ?? RefuseResume?.Invoke(request)) is { } failure)
             throw failure;
 
         var session = sessions.Attach();
@@ -102,7 +105,7 @@ public sealed class NativeConversationContinuityTests
         public required InMemoryConversationStore Store { get; init; }
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(DirectRunOptions? options = null)
             => Runner(options).RunAsync(Fixture.TaskOne, H.Definition());
@@ -252,7 +255,11 @@ public sealed class NativeConversationContinuityTests
         // first resumed turn breaks the build, the repair turn fixes it
         rig.H.Runtime.Enqueue(
             new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] = "public string GetMeal() => \"hello\";"),
-            new TurnScript(rig.H.Workspace.RenameToGetFood));
+            new TurnScript(() =>
+            {
+                rig.H.Workspace.RenameToGetFood();
+                rig.H.Rework();
+            }));
 
         var result = await rig.ContinueAsync();
 

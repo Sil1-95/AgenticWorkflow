@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Identity;
 
@@ -41,7 +42,7 @@ public sealed class StatusJsonTests
         Assert.EndsWith("}\n", harness.Out.ToString());
 
         var root = Parse(harness.Out.ToString());   // the whole output is the document: nothing decorates it
-        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(TaskReadModel.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal(runId.Value.ToString("D"), root.GetProperty("taskId").GetString());
         Assert.Equal("awaiting_human", root.GetProperty("state").GetString());
         Assert.Equal("accept", root.GetProperty("stage").GetString());
@@ -162,7 +163,7 @@ public sealed class StatusJsonTests
 
         var root = Parse(harness.Out.ToString());
         Assert.Equal(3, exit);
-        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(TaskReadModel.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("not_found", root.GetProperty("error").GetProperty("code").GetString());
         Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("error").GetProperty("message").GetString()));
         Assert.False(root.TryGetProperty("state", out _));

@@ -2,13 +2,14 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
+using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Cli.Configuration;
 
 /// <summary>
-/// Reads <c>agenticworkflow.json</c> strictly. It accepts exactly the version-1 members, rejects everything else (unknown or duplicate
+/// Reads <c>agenticworkflow.json</c> strictly. It accepts exactly the members of the current version, rejects everything else (unknown or duplicate
 /// members, comments, trailing commas, wrong types, unsupported versions) and reports every problem in one pass. A configuration that
 /// parses here has no ambiguity left for the agent to inherit. It needs no Git, Herdr or model: it is a pure function of the text.
 /// </summary>
@@ -16,6 +17,9 @@ internal static partial class ProjectConfigParser
 {
     /// <summary>Check ids the direct-path runner records for its own sensors; a configured check may not shadow them.</summary>
     private static readonly string[] ReservedCheckIds = [DirectPathRunner.ScopeCheckId.Value, DirectPathRunner.WorkspaceStableCheckId.Value];
+
+    /// <summary>The names the product's own program goes by.</summary>
+    private static readonly string[] WorkflowCliNames = ["aw", "aw.exe", "aw.cmd", "aw.bat", "aw.com", "aw.ps1"];
 
     /// <summary>Programs that run other programs from a string. Pre-approving one would approve everything it can start.</summary>
     internal static readonly string[] CommandInterpreters =["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh", "wsl", "env", "xargs", "sudo", "start"];
@@ -52,48 +56,18 @@ internal static partial class ProjectConfigParser
         if (JsonObjectReader.Open(root, string.Empty, problems) is not { } reader)
             return null;
 
-        var version = reader.RequiredInteger("version", int.MinValue, int.MaxValue);
-        if (version is { } v && v != ProjectConfig.SupportedVersion)
-            problems.Add($"Configuration version {v} is not supported; this build reads version {ProjectConfig.SupportedVersion}.");
-
-        var role = reader.RequiredString("role");
-        if (role is not null)
+        // A file of another version is refused for that alone: reporting its members against this version's shape would only mislead.
+        if (reader.RequiredInteger("version", int.MinValue, int.MaxValue) is { } version && version != ProjectConfig.CurrentVersion)
         {
-            if (!IsStableIdentifier(role, id => new RoleId(id)))
-                problems.Add($"'role' must be a lowercase identifier (letters, digits, '_', '.', ':', '-'), not '{role}'.");
-            else if (role != DirectPathRoles.RootRoleId.Value)
-                problems.Add($"Role '{role}' is not supported: the direct path runs the '{DirectPathRoles.RootRoleId}' role only.");
+            problems.Add($"Configuration version {version} is not supported; this build reads version {ProjectConfig.CurrentVersion} only.");
+
+            return null;
         }
 
         var profiles = ReadProfiles(reader, problems);
         var catalog = ProfileCatalog.From(profiles);
-
-        var profile = reader.RequiredString("profile");
-        if (profile is not null)
-        {
-            if (!IsStableIdentifier(profile, id => new ProfileId(id)))
-                problems.Add($"'profile' must be a lowercase identifier (letters, digits, '_', '.', ':', '-'), not '{profile}'.");
-            else if (catalog.Find(profile) is null)
-                problems.Add($"Profile '{profile}' is not defined (known: {catalog.KnownIds}; define it under 'profiles'). There is no fallback to another profile.");
-        }
-
-        var reviewerProfile = reader.OptionalString("reviewerProfile");
-        if (reviewerProfile is not null)
-        {
-            if (!IsStableIdentifier(reviewerProfile, id => new ProfileId(id)))
-                problems.Add($"'reviewerProfile' must be a lowercase identifier (letters, digits, '_', '.', ':', '-'), not '{reviewerProfile}'.");
-            else if (catalog.Find(reviewerProfile) is null)
-                problems.Add($"Reviewer profile '{reviewerProfile}' is not defined (known: {catalog.KnownIds}; define it under 'profiles'). There is no fallback to the implementer's profile.");
-        }
-
-        var proverProfile = reader.OptionalString("proverProfile");
-        if (proverProfile is not null)
-        {
-            if (!IsStableIdentifier(proverProfile, id => new ProfileId(id)))
-                problems.Add($"'proverProfile' must be a lowercase identifier (letters, digits, '_', '.', ':', '-'), not '{proverProfile}'.");
-            else if (catalog.Find(proverProfile) is null)
-                problems.Add($"Prover profile '{proverProfile}' is not defined (known: {catalog.KnownIds}; define it under 'profiles'). There is no fallback to the implementer's or the reviewer's profile.");
-        }
+        var roles = ReadRoles(reader, catalog, problems);
+        var strategy = ReadExecutionStrategy(reader, problems);
 
         var toolchain = reader.RequiredString("toolchain");
         if (toolchain is not null && Toolchain.Find(toolchain) is null)
@@ -120,6 +94,7 @@ internal static partial class ProjectConfigParser
         ValidateAllowCommands(allowCommands, problems);
 
         var acceptance = ReadAcceptance(reader, problems);
+        RequireAJudge(reader, toolchain, acceptance, problems);
 
         var notes = reader.OptionalString("operatingNotes");
         if (notes is { Length: > ProjectConfig.MaxOperatingNotesLength })
@@ -130,7 +105,61 @@ internal static partial class ProjectConfigParser
         if (problems.Count > 0)
             return null;
 
-        return new ProjectConfig(role!, profile!, toolchain!, maxTurns ?? ProjectConfig.DefaultMaxTurns, checks, writable, protectedPaths, allowCommands, notes, acceptance, reviewerProfile, proverProfile, profiles);
+        return new ProjectConfig(
+            roles!,
+            toolchain!,
+            maxTurns ?? ProjectConfig.DefaultMaxTurns,
+            checks,
+            writable,
+            protectedPaths,
+            allowCommands,
+            notes,
+            acceptance,
+            strategy,
+            profiles);
+    }
+
+    /// <summary><c>"roles"</c>, the profile selected for each role. Only the Primary's is required, because only the Primary always takes part.</summary>
+    private static RoleDefaults? ReadRoles(JsonObjectReader reader, ProfileCatalog catalog, List<string> problems)
+    {
+        if (reader.RequiredObject("roles") is not { } roles)
+            return null;
+
+        var primary = ReadRoleProfile(roles, DirectPathRoles.PrimaryRoleId.Value, "Primary", catalog, required: true, problems);
+        var worker = ReadRoleProfile(roles, DirectPathRoles.WorkerRoleId.Value, "Worker", catalog, required: false, problems);
+        var reviewer = ReadRoleProfile(roles, DirectPathRoles.ReviewerRoleId.Value, "Reviewer", catalog, required: false, problems);
+        var prover = ReadRoleProfile(roles, DirectPathRoles.ProverRoleId.Value, "Prover", catalog, required: false, problems);
+        roles.RejectUnknownMembers();
+
+        return primary is null ? null : new RoleDefaults(primary, worker, reviewer, prover);
+    }
+
+    private static string? ReadRoleProfile(JsonObjectReader reader, string member, string role, ProfileCatalog catalog, bool required, List<string> problems)
+    {
+        var profile = required ? reader.RequiredString(member) : reader.OptionalString(member);
+
+        if (profile is null)
+            return null;
+
+        if (!IsStableIdentifier(profile, id => new ProfileId(id)))
+            problems.Add($"{reader.Describe(member)} must be a lowercase identifier (letters, digits, '_', '.', ':', '-'), not '{profile}'.");
+        else if (catalog.Find(profile) is null)
+            problems.Add($"{role} profile '{profile}' is not defined (known: {catalog.KnownIds}; define it under 'profiles'). There is no fallback to another profile.");
+
+        return profile;
+    }
+
+    /// <summary>The project's default execution strategy: absent means adaptive; anything but one of the known words is refused, never guessed.</summary>
+    private static ExecutionStrategy ReadExecutionStrategy(JsonObjectReader reader, List<string> problems)
+    {
+        if (reader.OptionalString("executionStrategy") is not { } word)
+            return ExecutionStrategy.Adaptive;
+
+        if (ExecutionStrategyWords.Parse(word) is { } strategy)
+            return strategy;
+
+        problems.Add($"'executionStrategy' must be one of {ExecutionStrategyWords.KnownWords}, not '{word}'.");
+        return ExecutionStrategy.Adaptive;
     }
 
     /// <summary>Longest description a profile may carry.</summary>
@@ -161,11 +190,6 @@ internal static partial class ProjectConfigParser
             if (!IsStableIdentifier(id, value => new ProfileId(value)))
             {
                 problems.Add($"'profiles.{id}': a profile id must be a lowercase identifier (letters, digits, '_', '.', ':', '-').");
-                valid = false;
-            }
-            else if (string.Equals(id, AgentProfileEntry.ClaudeCodeLocal.Id.Value, StringComparison.Ordinal))
-            {
-                problems.Add($"'profiles.{id}' redefines a built-in profile; choose another id (the built-in profile is always available as it is).");
                 valid = false;
             }
 
@@ -226,9 +250,6 @@ internal static partial class ProjectConfigParser
         if (reader.Array("verification", required: true) is not { } items)
             return checks;
 
-        if (items.Count == 0)
-            problems.Add("'verification' must list at least one check: completion is decided by the controller's own checks.");
-
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < items.Count; i++)
@@ -273,6 +294,26 @@ internal static partial class ProjectConfigParser
     }
 
     /// <summary>
+    /// A project may define no check at all ("<c>verification</c>": []) only where no check is conventional (the <c>custom</c> toolchain) and only when a person accepts every
+    /// result: with nothing to run, the controller can never decide that work is complete. A toolchain with conventional checks still needs at least one.
+    /// </summary>
+    private static void RequireAJudge(JsonObjectReader reader, string? toolchain, AcceptanceRequirement acceptance, List<string> problems)
+    {
+        if (!reader.IsEmptyArray("verification") || toolchain is null)
+            return;
+
+        if (toolchain != Toolchain.Custom.Id)
+        {
+            if (Toolchain.Find(toolchain) is not null)
+                problems.Add($"'verification' must list at least one check for the '{toolchain}' toolchain: completion is decided by the controller's own checks. Only the '{Toolchain.Custom.Id}' toolchain may start with none.");
+        }
+        else if (acceptance != AcceptanceRequirement.HumanRequired)
+        {
+            problems.Add($"'verification' is empty, so 'acceptance' must be '{AcceptancePolicy.Human}': with nothing to run, only a person can judge the work.");
+        }
+    }
+
+    /// <summary>
     /// Extra command forms the agent may run without asking, each a plain command prefix ("flutter pub get") that becomes
     /// <c>Bash(flutter pub get:*)</c>. Deliberately narrow: no wildcards, no shells or other command launchers, no Git (Git access is fixed
     /// read-only), and the baseline deny list still wins.
@@ -293,6 +334,8 @@ internal static partial class ProjectConfigParser
 
             if (program.Equals("git", StringComparison.OrdinalIgnoreCase))
                 problems.Add($"'allowCommands' entry '{command}': Git access is fixed (read-only inspection) and cannot be extended.");
+            else if (WorkflowCliNames.Contains(Path.GetFileName(program), StringComparer.OrdinalIgnoreCase))
+                problems.Add($"'allowCommands' entry '{command}': agents may not run AgenticWorkflow's own command line; decisions, bindings and project configuration are a person's.");
             else if (CommandInterpreters.Contains(program, StringComparer.OrdinalIgnoreCase))
                 problems.Add($"'allowCommands' entry '{command}': '{program}' starts other programs, so approving it would approve everything it can start.");
             else if (!seen.Add(command))

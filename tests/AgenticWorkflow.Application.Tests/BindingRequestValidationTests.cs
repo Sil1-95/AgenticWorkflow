@@ -24,23 +24,46 @@ public sealed class BindingRequestValidationTests
     [Fact]
     public void A_start_with_explicit_bindings_carries_exactly_those()
     {
-        var (instruction, error) = WorkflowRequestValidator.Validate(Start(new Dictionary<string, string> { ["root"] = "claude-main", ["reviewer"] = "claude-review" }));
+        var (instruction, error) = WorkflowRequestValidator.Validate(Start(new Dictionary<string, string> { ["primary"] = "claude-main", ["reviewer"] = "claude-review" }));
 
         Assert.Null(error);
         var bindings = Assert.IsType<StartTaskInstruction>(instruction).Bindings;
         Assert.Equal(2, bindings.Count);
-        Assert.Equal(new ProfileId("claude-main"), bindings[new RoleId("root")]);
+        Assert.Equal(new ProfileId("claude-main"), bindings[new RoleId("primary")]);
         Assert.Equal(new ProfileId("claude-review"), bindings[new RoleId("reviewer")]);
     }
 
     [Theory]
-    [InlineData("implementer", "claude-main")]      // not a bindable role
-    [InlineData("root", "Claude Main")]             // not a profile id
-    [InlineData("root", "a;b")]
-    [InlineData("root", "")]
+    [InlineData("planner", "claude-main")]          // not a bindable role
+    [InlineData("primary", "Claude Main")]             // not a profile id
+    [InlineData("primary", "a;b")]
+    [InlineData("primary", "")]
     public void A_start_naming_a_role_or_profile_that_is_not_one_is_refused_before_anything_starts(string role, string profile)
     {
         var (instruction, error) = WorkflowRequestValidator.Validate(Start(new Dictionary<string, string> { [role] = profile }));
+
+        Assert.Null(instruction);
+        Assert.Equal(ControllerErrorCodes.InvalidArgument, error!.Code);
+    }
+
+    [Fact]
+    public void A_start_can_select_the_Primary_and_the_Worker_apart()
+    {
+        var (instruction, error) = WorkflowRequestValidator.Validate(Start(new Dictionary<string, string> { ["primary"] = "claude-main", ["worker"] = "pi-local" }));
+
+        Assert.Null(error);
+        var bindings = Assert.IsType<StartTaskInstruction>(instruction).Bindings;
+        Assert.Equal(new ProfileId("claude-main"), bindings[new RoleId("primary")]);
+        Assert.Equal(new ProfileId("pi-local"), bindings[new RoleId("worker")]);
+    }
+
+    [Theory]
+    [InlineData("root")]
+    [InlineData("lead")]
+    [InlineData("implementer")]
+    public void A_start_naming_a_role_that_does_not_exist_is_refused(string role)
+    {
+        var (instruction, error) = WorkflowRequestValidator.Validate(Start(new Dictionary<string, string> { [role] = "pi-local" }));
 
         Assert.Null(instruction);
         Assert.Equal(ControllerErrorCodes.InvalidArgument, error!.Code);
@@ -69,7 +92,7 @@ public sealed class BindingRequestValidationTests
 
     [Theory]
     [InlineData("not-a-guid", "reviewer", "claude-review", ControllerErrorCodes.InvalidTaskId)]
-    [InlineData("guid", "implementer", "claude-review", ControllerErrorCodes.InvalidArgument)]
+    [InlineData("guid", "planner", "claude-review", ControllerErrorCodes.InvalidArgument)]
     [InlineData("guid", "reviewer", "Claude Review", ControllerErrorCodes.InvalidArgument)]
     [InlineData("guid", "reviewer", "", ControllerErrorCodes.InvalidArgument)]
     public void A_malformed_bind_request_is_refused_with_a_structured_error(string task, string role, string profile, string code)

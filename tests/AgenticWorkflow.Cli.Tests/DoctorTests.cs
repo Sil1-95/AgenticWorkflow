@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Cli.Diagnostics;
 using AgenticWorkflow.Cli.Commands;
@@ -69,6 +71,26 @@ public sealed class DoctorTests : IDisposable
 
         Assert.True(report.Healthy);
         Assert.Contains(report.Checks, c => c.Name == "claude" && c.Status == DoctorStatus.Warning);
+    }
+
+    [Fact]
+    public async Task Pi_from_the_managed_windows_installer_is_runnable_through_its_launcher()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var node = Path.Combine(_tools, "node.exe");
+        var launcher = Path.Combine(_tools, "pi-launcher.js");
+        File.WriteAllText(Path.Combine(_tools, "pi.cmd"), "@ECHO off\r\nnode \"%~dp0pi-launcher.js\" %*\r\n");
+        File.WriteAllText(launcher, "// pi launcher");
+        Tool("node", "1.6.0");
+
+        var report = await RunAsync();
+
+        var pi = Assert.Single(report.Checks, c => c.Name == "pi");
+        Assert.Equal(DoctorStatus.Pass, pi.Status);
+        Assert.Equal($"1.6.0 ({launcher})", pi.Summary);
+        Assert.Contains(_probe.Commands, command => command.SequenceEqual([node, launcher, "--version"]));
     }
 
     [Fact]
@@ -245,7 +267,8 @@ public sealed class DoctorTests : IDisposable
     [Fact]
     public async Task An_invalid_project_configuration_fails()
     {
-        File.WriteAllText(Path.Combine(_workspace, "agenticworkflow.json"), "{ not json");
+        Directory.CreateDirectory(Path.Combine(_workspace, ProjectControlFiles.ReservedDirectory));
+        File.WriteAllText(ProjectConfigLocation.Of(_workspace), "{ not json");
 
         var report = await RunAsync();
 
@@ -375,8 +398,8 @@ public sealed class DoctorTests : IDisposable
                 StartedAt = DateTimeOffset.UtcNow,
                 Version = version,
                 Transport = "named_pipe",
-                MinimumProtocolVersion = 1,
-                MaximumProtocolVersion = 1,
+                MinimumProtocolVersion = 2,
+                MaximumProtocolVersion = 2,
                 ReadModelSchemaVersion = 1,
             },
             new SupervisionStatus { ActiveRuns = 0, Durable = durable },
@@ -421,7 +444,13 @@ public sealed class DoctorTests : IDisposable
     {
         public Dictionary<string, string> Answers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        public List<IReadOnlyList<string>> Commands { get; } = [];
+
         public string? FirstLine(IReadOnlyList<string> command, TimeSpan timeout)
-            => Answers.TryGetValue(command[0], out var line) ? line : null;
+        {
+            Commands.Add(command);
+
+            return Answers.TryGetValue(command[0], out var line) ? line : null;
+        }
     }
 }

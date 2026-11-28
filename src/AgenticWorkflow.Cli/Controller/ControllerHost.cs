@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 using AgenticWorkflow.Application.Controller;
 
@@ -32,6 +31,9 @@ internal sealed record ControllerHostOptions
 
     /// <summary>How long the controller stays up with no client at all. Zero or negative means until it is told to stop.</summary>
     public TimeSpan IdleTimeout { get; init; } = DefaultIdleTimeout;
+
+    /// <summary>The clock the idle timeout is measured on.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>How long a stopping controller lets in-flight requests finish before it cuts their connections.</summary>
     public TimeSpan ShutdownGrace { get; init; } = TimeSpan.FromSeconds(2);
@@ -93,7 +95,7 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
 
         var dispatcher = new ControllerDispatcher(info, catalog, this, log.Write, workflow, durable);
         var session = new ControllerServerSession(dispatcher, info, this, options.Sessions, log.Write);
-        var activity = new ActivityTracker();
+        var activity = new ActivityTracker(options.Time);
 
         using var connections = new CancellationTokenSource();
         var running = new List<Task>();
@@ -216,7 +218,7 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
         {
             while (true)
             {
-                await Task.Delay(interval, stopped).ConfigureAwait(false);
+                await Task.Delay(interval, options.Time, stopped).ConfigureAwait(false);
 
                 // Supervised work is not idleness: while any stretch runs, the clock does not advance, and it restarts from the moment the last one ends.
                 if (workflow is { ActiveRuns: > 0 })
@@ -238,20 +240,20 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
     }
 
     /// <summary>How many connections are open and for how long there have been none.</summary>
-    private sealed class ActivityTracker
+    private sealed class ActivityTracker(TimeProvider time)
     {
         private int _open;
-        private long _lastActive = Stopwatch.GetTimestamp();
+        private long _lastActive = time.GetTimestamp();
 
-        public TimeSpan IdleFor => Volatile.Read(ref _open) > 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(Volatile.Read(ref _lastActive));
+        public TimeSpan IdleFor => Volatile.Read(ref _open) > 0 ? TimeSpan.Zero : time.GetElapsedTime(Volatile.Read(ref _lastActive));
 
-        public void Touch() => Volatile.Write(ref _lastActive, Stopwatch.GetTimestamp());
+        public void Touch() => Volatile.Write(ref _lastActive, time.GetTimestamp());
 
         public void Begin() => Interlocked.Increment(ref _open);
 
         public void End()
         {
-            Volatile.Write(ref _lastActive, Stopwatch.GetTimestamp());
+            Touch();
             Interlocked.Decrement(ref _open);
         }
     }

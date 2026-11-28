@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading.Channels;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Cli.Controller;
 using static AgenticWorkflow.Cli.Tests.ControllerTestSupport;
@@ -31,6 +32,16 @@ public sealed class ControllerTransportTests : IDisposable
 
             return _last;
         }
+    }
+
+    /// <summary>What a listener logs, written on the listener's own thread and read here line by line as it appears.</summary>
+    private sealed class ListenerLog
+    {
+        private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
+
+        public void Write(string line) => _lines.Writer.TryWrite(line);
+
+        public Task<string> NextAsync() => _lines.Reader.ReadAsync().AsTask().WaitAsync(Patience);
     }
 
     private UnixSocketControllerTransport Unix(IUnixPeerVerifier? verifier = null, string? directory = null, string name = "t.sock")
@@ -140,18 +151,18 @@ public sealed class ControllerTransportTests : IDisposable
     [Fact]
     public async Task A_peer_that_is_not_the_current_user_is_closed_and_never_returned()
     {
-        var log = new List<string>();
+        var log = new ListenerLog();
         var server = Unix(new FakeVerifier(false, true));   // the first peer is someone else, the second is the current user
         var client = Unix(new FakeVerifier(true));
-        await using var listener = server.Listen(log.Add);
+        await using var listener = server.Listen(log.Write);
 
         var accepted = listener.AcceptAsync(CancellationToken.None);
 
         await using var stranger = await client.ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
-        await Task.Delay(300);
 
+        Assert.Contains("not the current user", await log.NextAsync(), StringComparison.Ordinal);
+        Assert.Equal(0, await stranger.ReadAsync(new byte[1]).AsTask().WaitAsync(Patience));   // closed by the listener
         Assert.False(accepted.IsCompleted);
-        Assert.Contains(log, line => line.Contains("not the current user", StringComparison.Ordinal));
 
         await using var friend = await client.ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
         await using var served = await accepted.WaitAsync(Patience);
@@ -162,16 +173,15 @@ public sealed class ControllerTransportTests : IDisposable
     [Fact]
     public async Task A_platform_that_cannot_identify_the_peer_does_not_get_to_connect()
     {
-        var log = new List<string>();
-        await using var listener = Unix(new FakeVerifier(new bool?[] { null })).Listen(log.Add);
+        var log = new ListenerLog();
+        await using var listener = Unix(new FakeVerifier(new bool?[] { null })).Listen(log.Write);
 
         var accepted = listener.AcceptAsync(CancellationToken.None);
         await using var client = await Unix(new FakeVerifier(true)).ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
 
-        await Task.Delay(300);
-
+        Assert.Contains("cannot be identified", await log.NextAsync(), StringComparison.Ordinal);
+        Assert.Equal(0, await client.ReadAsync(new byte[1]).AsTask().WaitAsync(Patience));
         Assert.False(accepted.IsCompleted);
-        Assert.Contains(log, line => line.Contains("cannot be identified", StringComparison.Ordinal));
     }
 
     [Fact]

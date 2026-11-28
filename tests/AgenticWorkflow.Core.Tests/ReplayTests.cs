@@ -206,8 +206,9 @@ public sealed class ReplayTests
     [InlineData(WorkflowState.Failed)]
     public void Terminal_state_invariant_survives_replay(WorkflowState terminal)
     {
-        var stream = AsLegacy(RichHistory());   // structure test: a plain COMPLETED is valid only in a legacy history
+        var stream = CompletableTask();
         stream.ChangeWorkflowState(terminal, "finished", At(7));
+        var next = stream.Events.Count + 1;
 
         // The legitimate history replays...
         var replayed = TaskStream.Replay(stream.Events, new SequentialIdSource());
@@ -216,11 +217,11 @@ public sealed class ReplayTests
 
         // ...but a forged tail event after the terminal one does not, whatever its kind.
         var forgedTransition = new EventEnvelope(
-            new EventId(Guid.NewGuid()), TaskOne, 9, At(8),
+            new EventId(Guid.NewGuid()), TaskOne, next, At(8),
             new WorkflowStateChanged(terminal, WorkflowState.Running, "resurrected"));
         var forgedBinding = new EventEnvelope(
-            new EventId(Guid.NewGuid()), TaskOne, 9, At(8),
-            new RoleBound(new RoleBinding(Role("late"), Profile("p"), replayed.State.CurrentSemanticRevisionId)));
+            new EventId(Guid.NewGuid()), TaskOne, next, At(8),
+            new RoleBound(new RoleBinding(Role("late"), Profile("p"), replayed.State.CurrentSemanticRevisionId, Launch)));
 
         Assert.Throws<TaskTerminatedException>(
             () => TaskStream.Replay(stream.Events.Append(forgedTransition), new SequentialIdSource()));

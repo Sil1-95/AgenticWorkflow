@@ -33,7 +33,7 @@ public sealed record ReviewRequest
     /// <summary>The 1-based agent turn (within its session) that requested it. Operational correlation.</summary>
     public int Turn { get; }
 
-    /// <summary>The implementer session that requested it (an opaque, bounded runtime identifier). Operational correlation.</summary>
+    /// <summary>The working agent session that requested it (an opaque, bounded runtime identifier). Operational correlation.</summary>
     public string? Session { get; }
 
     /// <summary>The semantic revision that was current when it was requested. Requesting creates no revision.</summary>
@@ -58,7 +58,7 @@ public sealed record ReviewRequest
 /// One independent review that was recorded: the <see cref="Report"/> the reviewer submitted and the provenance that makes it count. It is bound to the exact
 /// state it judged (the semantic revision, the implementation revision and the verification run it was given); any change makes it historical, and a historical
 /// review is never deleted and never satisfies the requirement. It records WHO reviewed (the reviewer's profile and its own native session, which must differ from the
-/// implementer's and from every earlier reviewer's: a review is always a fresh conversation) and what the review cost. It holds no transcript and no hidden reasoning.
+/// working agent's and from every earlier reviewer's: a review is always a fresh conversation) and what the review cost. It holds no transcript and no hidden reasoning.
 /// </summary>
 public sealed record Review
 {
@@ -73,7 +73,7 @@ public sealed record Review
         string reportHash,
         ProfileId reviewerProfile,
         string reviewerSession,
-        string implementerSession,
+        string workingAgentSession,
         SemanticRevisionId semanticRevisionId,
         ImplementationRevisionId implementationRevisionId,
         VerificationRunId verificationRunId,
@@ -102,7 +102,7 @@ public sealed record Review
         ReportHash = reportHash;
         ReviewerProfile = Guard.NotNull(reviewerProfile, nameof(reviewerProfile));
         ReviewerSession = ReviewText.Bounded(reviewerSession, MaxSessionLength, nameof(reviewerSession));
-        ImplementerSession = ReviewText.Bounded(implementerSession, MaxSessionLength, nameof(implementerSession));
+        WorkingAgentSession = ReviewText.Bounded(workingAgentSession, MaxSessionLength, nameof(workingAgentSession));
         SemanticRevisionId = semanticRevisionId;
         ImplementationRevisionId = implementationRevisionId;
         VerificationRunId = verificationRunId;
@@ -131,11 +131,11 @@ public sealed record Review
     /// <summary>The profile the Reviewer role was explicitly bound to.</summary>
     public ProfileId ReviewerProfile { get; }
 
-    /// <summary>The reviewer's own native conversation. Never the implementer's, never an earlier reviewer's.</summary>
+    /// <summary>The reviewer's own native conversation. Never the working agent's, never an earlier reviewer's.</summary>
     public string ReviewerSession { get; }
 
-    /// <summary>The implementer's native conversation at the time, recorded so independence is checkable from the history alone.</summary>
-    public string ImplementerSession { get; }
+    /// <summary>The working agent's native conversation at the time, recorded so independence is checkable from the history alone.</summary>
+    public string WorkingAgentSession { get; }
 
     public SemanticRevisionId SemanticRevisionId { get; }
 
@@ -166,7 +166,7 @@ public sealed record Review
            && ReportHash == other.ReportHash
            && ReviewerProfile == other.ReviewerProfile
            && ReviewerSession == other.ReviewerSession
-           && ImplementerSession == other.ImplementerSession
+           && WorkingAgentSession == other.WorkingAgentSession
            && SemanticRevisionId == other.SemanticRevisionId
            && ImplementationRevisionId == other.ImplementationRevisionId
            && VerificationRunId == other.VerificationRunId
@@ -191,7 +191,7 @@ public enum ReviewStatus
     /// <summary>The latest review passed but the task changed since (semantics, implementation or verification): historical, it satisfies nothing.</summary>
     PassedStale,
 
-    /// <summary>The latest review requires changes and still describes the task: the implementer has not yet answered it.</summary>
+    /// <summary>The latest review requires changes and still describes the task: the working agent has not yet answered it.</summary>
     ChangesRequired,
 
     /// <summary>The latest review required changes, and the task has changed since: a fresh review is due once the work is verified.</summary>

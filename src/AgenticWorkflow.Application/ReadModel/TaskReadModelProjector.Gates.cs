@@ -92,7 +92,7 @@ public static partial class TaskReadModelProjector
             if (gate.ImplementationRevisionId != task.CurrentImplementationRevisionId)
                 reasons.Add(GateStaleReason.ImplementationSuperseded);
 
-            if (task.CurrentVerification is not { Outcome: VerificationOutcome.Passed } verification || verification.Id != gate.VerificationRunId)
+            if (task.CurrentVerification is not { } verification || !verification.AllowsJudgement(task.Acceptance) || verification.Id != gate.VerificationRunId)
                 reasons.Add(GateStaleReason.VerificationNotCurrent);
 
             if (!task.IsReviewSatisfied)
@@ -150,7 +150,7 @@ public static partial class TaskReadModelProjector
         var accept = task.Acceptance == AcceptanceRequirement.NotRequired
             ? AcceptState.NotApplicable
             : task.WorkflowState == WorkflowState.Completed
-                ? task.Gates.IsEmpty ? AcceptState.NotRecorded : AcceptState.Accepted
+                ? AcceptState.Accepted
                 : task.IsTerminal
                     ? AcceptState.NotAccepted
                     : gate is null ? AcceptState.NotReady : task.IsCurrent(gate) ? AcceptState.AwaitingDecision : AcceptState.AwaitingDecisionStale;
@@ -176,11 +176,13 @@ public static partial class TaskReadModelProjector
             : UnresolvedVerificationBlock.IsBlockedBy(task) ? BlockKind.UnresolvedVerification
             : WhatStageBlock.IsBlockedBy(task) ? BlockKind.WhatStageViolated
             : HowStageBlock.IsBlockedBy(task) ? BlockKind.HowStageViolated
+            : ExecutionStrategyBlock.IsBlockedBy(task) ? BlockKind.ExecutionStrategyViolated
             : ReviewerWorkspaceBlock.IsBlockedBy(task) ? BlockKind.ReviewerModifiedWorkspace
             : ReviewUnresolvedBlock.IsBlockedBy(task) ? BlockKind.ReviewUnresolved
             : ProverWorkspaceBlock.IsBlockedBy(task) ? BlockKind.ProverModifiedWorkspace
             : ProofUnresolvedBlock.IsBlockedBy(task) ? BlockKind.ProofUnresolved
             : NativeInteractionBlock.IsBlockedBy(task) ? BlockKind.NativeInteractionUnavailable
+            : UnchangedWorkspaceBlock.IsBlockedBy(task) ? BlockKind.NoProjectChangeObserved
             : BlockKind.Other;
 
         return new BlockView { Kind = kind, Reason = task.StateReason };

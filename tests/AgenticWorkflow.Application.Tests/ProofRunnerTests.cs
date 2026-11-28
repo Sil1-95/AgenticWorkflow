@@ -12,9 +12,9 @@ using AgenticWorkflow.Core.Roles;
 namespace AgenticWorkflow.Application.Tests;
 
 /// <summary>
-/// M8 at the controller: once the work verified (and, when required, was reviewed and passed), a fresh read-only prover conversation judges the implementer's Proof Contract
-/// claim by claim and submits one structured proof. A current PASS lets the task complete (or open ACCEPT); FAIL or INCONCLUSIVE resume the ORIGINAL implementer with the
-/// delta only, then verification, REVIEW first when required, and a NEW fresh prover. The prover is read-only, never the implementer or the reviewer, never receives a
+/// M8 at the controller: once the work verified (and, when required, was reviewed and passed), a fresh read-only prover conversation judges the working agent's Proof Contract
+/// claim by claim and submits one structured proof. A current PASS lets the task complete (or open ACCEPT); FAIL or INCONCLUSIVE resume the ORIGINAL working agent with the
+/// delta only, then verification, REVIEW first when required, and a NEW fresh prover. The prover is read-only, never the working agent or the reviewer, never receives a
 /// transcript, and a stale proof never completes anything.
 /// </summary>
 public sealed class ProofRunnerTests
@@ -50,13 +50,13 @@ public sealed class ProofRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 5, Profile? prover = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, prover));
 
         public DirectTaskDefinition Definition(int maxTurns = 5, Profile? prover = null)
-            => H.Definition(maxTurns) with { ProverProfile = prover };
+            => H.Definition(maxTurns) with { Prover = Fixture.Configured(prover) };
 
         public async Task<WorkflowTask> LoadAsync() => (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
 
@@ -66,7 +66,7 @@ public sealed class ProofRunnerTests
 
         public IEnumerable<AgentSessionRequest> ReviewerStarts => H.Runtime.Starts.Where(s => s.Purpose == AgentSessionPurpose.Review);
 
-        public IEnumerable<AgentSessionRequest> ImplementerStarts => H.Runtime.Starts.Where(s => s.Purpose is not (AgentSessionPurpose.Review or AgentSessionPurpose.Prove));
+        public IEnumerable<AgentSessionRequest> WorkingAgentStarts => H.Runtime.Starts.Where(s => s.Purpose is not (AgentSessionPurpose.Review or AgentSessionPurpose.Prove));
 
         public IEnumerable<string> PromptsOf(AgentSessionId session) => H.Runtime.Sends.Where(s => s.Session == session).Select(s => s.Prompt);
 
@@ -84,7 +84,7 @@ public sealed class ProofRunnerTests
         var h = await DirectHarness.CreateAsync(
             acceptance: acceptance, howRequired: howRequired, reviewRequired: review, reviewerProfile: reviewerProfile, proveRequired: prove, proverProfile: proverProfile);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
-        rig.Baselines.GatesNow = () => rig.H.Store.History(Fixture.TaskOne).Count(e => e.Payload is GateOpened);
+        rig.Baselines.Observe(h);
         return rig;
     }
 
@@ -94,7 +94,7 @@ public sealed class ProofRunnerTests
     public async Task A_passing_proof_of_the_verified_implementation_completes_the_task_without_rerunning_the_checks()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -119,7 +119,7 @@ public sealed class ProofRunnerTests
     public async Task With_human_acceptance_a_passing_proof_opens_the_ACCEPT_gate_and_is_not_the_acceptance()
     {
         var rig = await NewRigAsync(acceptance: AcceptanceRequirement.HumanRequired);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -154,7 +154,8 @@ public sealed class ProofRunnerTests
     public async Task Required_PROVE_implies_neither_review_nor_a_human_gate_and_runs_after_verification()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());   // verification fails once, is repaired, then proved
+        // the contract turn; then verification fails once, is repaired, and the result is proved
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.LeavesUnfinished(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -174,10 +175,10 @@ public sealed class ProofRunnerTests
     // ---- prover binding ------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Without_a_prover_binding_the_run_stops_unproved_and_neither_the_implementer_nor_the_reviewer_is_ever_used()
+    public async Task Without_a_prover_binding_the_run_stops_unproved_and_neither_the_working_profile_nor_the_reviewers_is_ever_used()
     {
         var rig = await NewRigAsync(proverProfile: null, review: true, reviewerProfile: ReviewerProfileName);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseReview(1, new AgentReviewSubmission("PASS", "Fine.", [], null));
 
@@ -185,7 +186,7 @@ public sealed class ProofRunnerTests
 
         Assert.Equal(DirectRunStatus.ProverUnbound, result.Status);
         Assert.Contains("prover_unbound", result.Reason);
-        Assert.Contains("late", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("'aw bind'", result.Reason, StringComparison.Ordinal);
         Assert.Empty(rig.ProverStarts);                          // the reviewer's profile was not borrowed
         var task = await rig.LoadAsync();
         Assert.False(task.RoleBindings.ContainsKey(WellKnownRoles.Prover));
@@ -198,7 +199,7 @@ public sealed class ProofRunnerTests
     public async Task The_projects_configured_prover_profile_is_bound_when_the_proof_is_first_needed()
     {
         var rig = await NewRigAsync(proverProfile: null);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -211,10 +212,10 @@ public sealed class ProofRunnerTests
     }
 
     [Fact]
-    public async Task The_prover_is_a_new_conversation_started_for_PROVE_and_the_implementers_is_never_resumed_for_it()
+    public async Task The_prover_is_a_new_conversation_started_for_PROVE_and_the_working_agents_is_never_resumed_for_it()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -224,17 +225,16 @@ public sealed class ProofRunnerTests
         Assert.Equal(AgentSessionPurpose.Prove, rig.H.Runtime.Starts[1].Purpose);
         Assert.Empty(rig.Conversations.Resumes);
         var proof = Assert.Single((await rig.LoadAsync()).Proofs);
-        Assert.NotEqual(proof.ImplementerSession, proof.ProverSession);
+        Assert.NotEqual(proof.WorkingAgentSession, proof.ProverSession);
         Assert.Contains(new AgentSessionId("session-2"), rig.H.Runtime.Stops);
     }
 
     // ---- the contract --------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_missing_contract_gets_exactly_one_reminder_in_the_implementers_session_and_then_blocks_with_the_work_preserved()
+    public async Task A_missing_contract_gets_exactly_one_reminder_in_the_working_agents_session_and_then_blocks_with_nothing_implemented()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
 
         var result = await rig.RunAsync();
 
@@ -248,15 +248,67 @@ public sealed class ProofRunnerTests
         var prompts = rig.PromptsOf(new AgentSessionId("session-1")).ToList();
         Assert.Equal(2, prompts.Count);                                              // the task, and one reminder
         Assert.Contains("Proof Contract", prompts[1]);
-        Assert.Contains("def", rig.H.Workspace.Files["src/Greeting.cs"] + "def");    // the work is still in the workspace (nothing was reverted)
+        Assert.Equal([true, true], rig.H.Runtime.LockedSends);                       // neither turn could have changed anything
+        Assert.Empty(task.ImplementationRevisions);
+        Assert.Empty(rig.H.Verifier.Ran);
+    }
+
+    [Fact]
+    public async Task A_locked_turn_that_changed_the_project_anyway_stops_the_run_and_nothing_is_recorded_or_reverted()
+    {
+        var rig = await NewRigAsync();
+        rig.H.Runtime.Enqueue(rig.H.Renames());          // an enforcement that failed: the edit happened although the session was locked
+        rig.Signals.RaiseProveRequest(1, Contract());    // submitting the contract in the same turn does not legitimize it
+
+        var result = await rig.RunAsync();
+
+        Assert.Equal(DirectRunStatus.ProofContractMissing, result.Status);
+        Assert.StartsWith("work_before_proof_contract", result.Reason, StringComparison.Ordinal);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.Empty(task.ImplementationRevisions);
+        Assert.Empty(rig.H.Verifier.Ran);
+        Assert.Empty(rig.ProverStarts);
         Assert.Contains("GetFood", rig.H.Workspace.Files["src/Greeting.cs"]);
+    }
+
+    [Fact]
+    public async Task The_working_agent_is_locked_until_the_contract_is_bound_and_then_told_to_go_on()
+    {
+        var rig = await NewRigAsync();
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(1, Contract());
+        rig.Signals.RaiseProof(1, Pass());
+
+        var result = await rig.RunAsync(maxTurns: 1);    // the contract turn does not use up the work's only turn
+
+        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.Equal([true, false, false], rig.H.Runtime.LockedSends);
+        var prompts = rig.PromptsOf(new AgentSessionId("session-1")).ToList();
+        Assert.Equal(2, prompts.Count);
+        Assert.Contains("Proof Contract is recorded", prompts[1]);
+        var events = rig.H.Store.History(Fixture.TaskOne).Select(e => e.Payload).ToList();
+        Assert.True(events.FindIndex(e => e is ProofContractRecorded) < events.FindIndex(e => e is ImplementationRevisionRecorded));
+    }
+
+    [Fact]
+    public async Task A_runtime_that_cannot_lock_a_session_is_refused_before_anything_starts()
+    {
+        var rig = await NewRigAsync();
+        rig.H.Runtime.Guards = false;
+
+        var result = await rig.RunAsync();
+
+        Assert.Equal(DirectRunStatus.Rejected, result.Status);
+        Assert.StartsWith("proof_contract_unavailable", result.Reason, StringComparison.Ordinal);
+        Assert.Empty(rig.H.Runtime.Starts);
     }
 
     [Fact]
     public async Task A_contract_written_in_answer_to_the_reminder_is_recorded_and_the_task_goes_on_to_be_proved()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(2, Contract());     // turn 1 wrote none; the reminder turn writes it
         rig.Signals.RaiseProof(1, Pass());
 
@@ -274,7 +326,7 @@ public sealed class ProofRunnerTests
     public async Task A_malformed_contract_is_recorded_as_nothing_and_its_problem_is_what_the_reminder_reports()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "A claim.", [new AgentProofEvidenceRequirement("transcript", "everything")], "It holds.")));
 
         var result = await rig.RunAsync();
@@ -289,7 +341,7 @@ public sealed class ProofRunnerTests
     public async Task Two_contracts_in_one_turn_are_ambiguous_and_neither_is_recorded()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(), Contract("A different rationale."));
 
         var result = await rig.RunAsync();
@@ -303,7 +355,7 @@ public sealed class ProofRunnerTests
     public async Task A_second_contract_for_the_same_semantic_revision_is_never_recorded()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProveRequest(2, Contract("A rewritten contract."));
         rig.Signals.RaiseProof(1, Fail());
@@ -321,7 +373,7 @@ public sealed class ProofRunnerTests
     public async Task A_contract_that_requires_a_review_when_none_is_required_is_refused_and_the_reminder_says_why()
     {
         var rig = await NewRigAsync();   // PROVE required, REVIEW not
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "A claim.", [new AgentProofEvidenceRequirement("review", "current-pass")], "It holds.")));
         rig.Signals.RaiseProveRequest(2, Contract());   // the reminder turn writes a satisfiable one
         rig.Signals.RaiseProof(1, Pass());
@@ -338,7 +390,7 @@ public sealed class ProofRunnerTests
     public async Task A_contract_that_requires_a_verification_the_project_did_not_configure_is_refused_naming_the_configured_checks()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "A claim.", [new AgentProofEvidenceRequirement("verification", "lint")], "It holds.")));
 
         var result = await rig.RunAsync();
@@ -353,7 +405,7 @@ public sealed class ProofRunnerTests
     public async Task A_contract_may_require_the_review_when_a_review_is_required()
     {
         var rig = await NewRigAsync(review: true, reviewerProfile: ReviewerProfileName);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "A claim.", [new AgentProofEvidenceRequirement("review", "current-pass")], "It holds.")));
         rig.Signals.RaiseReview(1, new AgentReviewSubmission("PASS", "Reviewed.", [], null));
         rig.Signals.RaiseProof(1, Pass(results: Result("c1", "pass", "Established by the review.", "review:current-pass")));
@@ -365,7 +417,7 @@ public sealed class ProofRunnerTests
     }
 
     [Fact]
-    public async Task The_implementer_is_told_which_checks_exist_and_whether_a_review_can_be_cited()
+    public async Task The_working_agent_is_told_which_checks_exist_and_whether_a_review_can_be_cited()
     {
         var plain = await NewRigAsync();
         plain.H.Runtime.Enqueue(plain.H.Renames());
@@ -424,23 +476,23 @@ public sealed class ProofRunnerTests
         Assert.NotEqual(WorkflowState.Completed, task.WorkflowState);
         Assert.Single(rig.H.Runtime.Starts);
         Assert.Contains("GetFood", rig.H.Workspace.Files["src/Greeting.cs"]);
-        Assert.Contains("new run", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("'aw bind'", result.Reason, StringComparison.Ordinal);
     }
 
     // ---- what the prover is given --------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task The_prover_context_is_the_deterministic_packet_and_never_the_implementers_transcript()
+    public async Task The_prover_context_is_the_deterministic_packet_and_never_the_working_agents_transcript()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
         await rig.RunAsync();
 
         var packet = rig.ProverPrompt(1);
-        var implementerPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
+        var workingAgentPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
 
         Assert.Contains("Rename GetMeal() to GetFood()", packet);
         Assert.Contains("Semantic revision 1", packet);
@@ -452,8 +504,8 @@ public sealed class ProofRunnerTests
         Assert.Contains("src/Greeting.cs", packet);                         // the files changed
         Assert.Contains(AgentProofSubmission.ToolName, packet);
         Assert.Contains("read-only", packet);
-        Assert.DoesNotContain("Rename the public method", packet);          // the implementer's own working prompt
-        Assert.DoesNotContain(implementerPrompt, packet);
+        Assert.DoesNotContain("Rename the public method", packet);          // the working agent's own working prompt
+        Assert.DoesNotContain(workingAgentPrompt, packet);
         Assert.DoesNotContain("Done.", packet);
     }
 
@@ -463,7 +515,7 @@ public sealed class ProofRunnerTests
     public async Task A_structured_FAIL_is_recorded_with_its_claims_provenance_and_a_derived_verdict()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Fail());
         rig.Signals.RaiseProof(2, Pass());
@@ -487,7 +539,7 @@ public sealed class ProofRunnerTests
     public async Task A_malformed_proof_is_rejected_and_nothing_is_recorded(string verdict, string evidence)
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, new AgentProofSubmission("Judged.", [new AgentProofClaimResult("c1", verdict, [evidence], "x")]));
 
@@ -503,7 +555,7 @@ public sealed class ProofRunnerTests
     public async Task A_proof_that_does_not_judge_every_claim_or_judges_an_unknown_one_is_refused_after_one_correction()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract(claims: [Claim("c1"), Claim("c2")]));
         rig.Signals.RaiseProof(1, Pass(results: Result("c1")));            // c2 missing
         rig.Signals.RaiseProof(2, Pass(results: [Result("c1"), Result("c9")]));   // an unknown claim
@@ -520,7 +572,7 @@ public sealed class ProofRunnerTests
     public async Task A_PASS_that_cites_no_evidence_for_a_required_verification_is_refused()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         var uncited = new AgentProofSubmission("Judged.", [new AgentProofClaimResult("c1", "pass", [], "Looks right.")]);
         rig.Signals.RaiseProof(1, uncited);
@@ -537,7 +589,7 @@ public sealed class ProofRunnerTests
     public async Task A_refused_proof_corrected_in_the_same_prover_session_is_recorded_exactly_once()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, new AgentProofSubmission("Judged.", [new AgentProofClaimResult("c1", "pass", [], "Looks right.")]));   // refused: cites nothing
         rig.Signals.RaiseProof(2, Pass());
@@ -556,7 +608,7 @@ public sealed class ProofRunnerTests
     public async Task A_refused_proof_followed_by_no_correction_is_reported_as_a_refused_proof_not_as_no_proof()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, new AgentProofSubmission("Judged.", [new AgentProofClaimResult("c1", "pass", [], "Looks right.")]));   // refused; the correction turn submits nothing
 
@@ -574,7 +626,7 @@ public sealed class ProofRunnerTests
     public async Task Two_proofs_in_one_turn_are_a_conflict_and_neither_is_recorded()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass(), Fail());
 
@@ -589,7 +641,7 @@ public sealed class ProofRunnerTests
     public async Task A_prover_that_never_submits_gets_one_reminder_in_its_own_session_and_then_fails_with_nothing_recorded()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
 
         var result = await rig.RunAsync();
@@ -606,7 +658,7 @@ public sealed class ProofRunnerTests
     public async Task A_prover_that_changes_the_workspace_blocks_the_run_and_nothing_is_absorbed_recorded_or_reverted()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the prover fixed it"));
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the prover fixed it"));
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
@@ -628,13 +680,14 @@ public sealed class ProofRunnerTests
     [Theory]
     [InlineData("fail")]
     [InlineData("inconclusive")]
-    public async Task A_proof_that_did_not_pass_resumes_the_original_implementer_with_only_the_delta_then_a_NEW_fresh_prover_judges_the_repair(string verdict)
+    public async Task A_proof_that_did_not_pass_resumes_the_original_working_agent_with_only_the_delta_then_a_NEW_fresh_prover_judges_the_repair(string verdict)
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(
-            rig.H.Renames(),                                                                                            // implementer turn 1
+            DirectHarness.DoesNothing(),
+            rig.H.Renames(),                                                                                            // working agent turn 1
             DirectHarness.DoesNothing(),                                                                                // prover 1
-            new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the last caller is migrated"),       // implementer repairs
+            new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the last caller is migrated"),       // working agent repairs
             DirectHarness.DoesNothing());                                                                               // prover 2
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, new AgentProofSubmission("Not established.", [Result("c1", verdict, "A caller was not checked.", "verification:tests")]));
@@ -645,18 +698,18 @@ public sealed class ProofRunnerTests
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var task = await rig.LoadAsync();
 
-        var implementer = new AgentSessionId("session-1");
-        var prompts = rig.PromptsOf(implementer).ToList();
-        Assert.Equal(2, prompts.Count);
-        Assert.StartsWith("Formal PROVE did not establish every claim", prompts[1], StringComparison.Ordinal);
-        Assert.Contains("A caller was not checked.", prompts[1]);
-        Assert.DoesNotContain("Rename the public method", prompts[1]);   // only the delta: the task is not restated
+        var workingAgent = new AgentSessionId("session-1");
+        var prompts = rig.PromptsOf(workingAgent).ToList();
+        Assert.Equal(3, prompts.Count);                                  // the task, the go-ahead once the contract was bound, the repair
+        Assert.StartsWith("Formal PROVE did not establish every claim", prompts[2], StringComparison.Ordinal);
+        Assert.Contains("A caller was not checked.", prompts[2]);
+        Assert.DoesNotContain("Rename the public method", prompts[2]);   // only the delta: the task is not restated
 
         Assert.Equal(2, rig.ProverStarts.Count());
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.WorkingAgentStarts);
         Assert.Equal(2, task.Proofs.Length);
         Assert.NotEqual(task.Proofs[0].ProverSession, task.Proofs[1].ProverSession);
-        Assert.Equal(task.Proofs[0].ImplementerSession, task.Proofs[1].ImplementerSession);   // the original implementer throughout
+        Assert.Equal(task.Proofs[0].WorkingAgentSession, task.Proofs[1].WorkingAgentSession);   // the original working agent throughout
         Assert.Equal(2, task.Proofs[1].Round);
         Assert.Single(task.ProofContracts);                                                   // the contract is immutable across implementation repairs
         Assert.Equal(task.Proofs[0].ContractHash, task.Proofs[1].ContractHash);
@@ -669,6 +722,7 @@ public sealed class ProofRunnerTests
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(
+            DirectHarness.DoesNothing(),
             rig.H.Renames(),
             DirectHarness.DoesNothing(),
             new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the last caller is migrated"),
@@ -693,6 +747,7 @@ public sealed class ProofRunnerTests
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(
+            DirectHarness.DoesNothing(),
             rig.H.Renames(),
             DirectHarness.DoesNothing(),
             new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the last caller is migrated"),
@@ -709,17 +764,17 @@ public sealed class ProofRunnerTests
         Assert.Contains("proof round 2", second);
         Assert.Contains("The previous proof (round 1, FAIL)", second);
         Assert.Contains("src/Other.cs still calls GetMeal().", second);
-        Assert.DoesNotContain("Formal PROVE did not establish", second);   // the implementer's repair prompt
+        Assert.DoesNotContain("Formal PROVE did not establish", second);   // the working agent's repair prompt
         Assert.DoesNotContain("The previous proof", first);
         Assert.NotEqual(rig.H.Runtime.Sends.First(s => s.Prompt == first).Session, rig.H.Runtime.Sends.First(s => s.Prompt == second).Session);
         Assert.Equal(1, rig.H.Runtime.Sends.Count(s => s.Prompt == first));
     }
 
     [Fact]
-    public async Task A_proof_that_still_fails_when_the_implementer_has_no_turn_left_is_unresolved_and_not_complete()
+    public async Task A_proof_that_still_fails_when_the_working_agent_has_no_turn_left_is_unresolved_and_not_complete()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Fail());
 
@@ -738,7 +793,7 @@ public sealed class ProofRunnerTests
     public async Task With_both_required_the_order_is_verification_then_a_current_review_pass_then_the_proof_then_completion()
     {
         var rig = await NewRigAsync(review: true, reviewerProfile: ReviewerProfileName);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseReview(1, new AgentReviewSubmission("PASS", "Reviewed.", [], null));
         rig.Signals.RaiseProof(1, Pass());
@@ -752,7 +807,7 @@ public sealed class ProofRunnerTests
         Assert.Equal(review.Id, proof.ReviewId);                                    // the proof is bound to the review it followed
         Assert.Equal(proof.VerificationRunId, review.VerificationRunId);
         var starts = rig.H.Runtime.Starts.Select(s => s.Purpose).ToList();
-        Assert.Equal([AgentSessionPurpose.Implementation, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], starts);
+        Assert.Equal([AgentSessionPurpose.Primary, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], starts);
         Assert.Contains("Reviewed.", rig.ProverPrompt(1));                           // the prover is given the review's structured result
         Assert.Contains($"review:{review.Id}", rig.ProverPrompt(1));
     }
@@ -762,6 +817,7 @@ public sealed class ProofRunnerTests
     {
         var rig = await NewRigAsync(review: true, reviewerProfile: ReviewerProfileName);
         rig.H.Runtime.Enqueue(
+            DirectHarness.DoesNothing(),
             rig.H.Renames(),
             DirectHarness.DoesNothing(),
             new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// obsolete forwarder for old callers"),
@@ -776,7 +832,7 @@ public sealed class ProofRunnerTests
 
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var purposes = rig.H.Runtime.Starts.Select(s => s.Purpose).ToList();
-        Assert.Equal([AgentSessionPurpose.Implementation, AgentSessionPurpose.Review, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], purposes);
+        Assert.Equal([AgentSessionPurpose.Primary, AgentSessionPurpose.Review, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], purposes);
         var task = await rig.LoadAsync();
         Assert.Equal(2, task.Reviews.Length);
         Assert.Single(task.Proofs);
@@ -788,6 +844,7 @@ public sealed class ProofRunnerTests
     {
         var rig = await NewRigAsync(review: true, reviewerProfile: ReviewerProfileName);
         rig.H.Runtime.Enqueue(
+            DirectHarness.DoesNothing(),
             rig.H.Renames(),
             DirectHarness.DoesNothing(),                                                                              // reviewer 1
             DirectHarness.DoesNothing(),                                                                              // prover 1
@@ -805,7 +862,7 @@ public sealed class ProofRunnerTests
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var purposes = rig.H.Runtime.Starts.Select(s => s.Purpose).ToList();
         Assert.Equal(
-            [AgentSessionPurpose.Implementation, AgentSessionPurpose.Review, AgentSessionPurpose.Prove, AgentSessionPurpose.Review, AgentSessionPurpose.Prove],
+            [AgentSessionPurpose.Primary, AgentSessionPurpose.Review, AgentSessionPurpose.Prove, AgentSessionPurpose.Review, AgentSessionPurpose.Prove],
             purposes);
         var task = await rig.LoadAsync();
         Assert.Equal(task.Reviews[1].Id, task.Proofs[1].ReviewId);
@@ -818,7 +875,7 @@ public sealed class ProofRunnerTests
     public async Task A_prover_that_died_before_a_durable_proof_is_retried_with_a_fresh_prover_and_nothing_is_duplicated()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         var failures = 0;
         rig.H.Runtime.OnWait = _ =>
@@ -856,22 +913,22 @@ public sealed class ProofRunnerTests
         Assert.Single(task.Proofs);
         Assert.Equal(1, rig.Events<ProofRecorded>());
         Assert.Equal(2, rig.ProverStarts.Count());                                    // a fresh prover over the same packet
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.WorkingAgentStarts);
     }
 
     [Fact]
     public async Task A_failed_repair_after_the_proof_was_recorded_retries_the_continuation_in_the_original_conversation_and_not_the_proof()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(1, Contract());
         rig.Signals.RaiseProof(1, Fail());
         var waits = 0;
         rig.H.Runtime.OnWait = _ =>
         {
-            // implementer turn 1 and prover 1 pass; the implementer's repair turn (the third wait) fails
-            if (++waits == 3)
-                throw new InvalidOperationException("the implementer pane crashed");
+            // the working agent's two turns (contract, work) and prover 1 pass; the working agent's repair turn (the fourth wait) fails
+            if (++waits == 4)
+                throw new InvalidOperationException("the working agent pane crashed");
 
             return Task.CompletedTask;
         };
@@ -895,8 +952,8 @@ public sealed class ProofRunnerTests
         Assert.Equal(DirectRunStatus.Completed, recovered.Status);
         var task = await rig.LoadAsync();
         Assert.Equal(2, task.Proofs.Length);                                  // the first proof was kept once; the second is the new prover's
-        Assert.Single(rig.Conversations.Resumes);                             // the ORIGINAL implementer conversation was resumed
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.Conversations.Resumes);                             // the ORIGINAL working agent conversation was resumed
+        Assert.Single(rig.WorkingAgentStarts);
         var resumed = rig.H.Runtime.Sends.Select(s => s.Prompt).Where(p => p.Contains("Formal PROVE did not establish")).ToList();
         Assert.Equal(2, resumed.Count);                                       // once before the failure, once as the recovered delta
         Assert.Contains("interrupted by a runtime failure", resumed[1]);
@@ -916,11 +973,11 @@ public sealed class ProofRunnerTests
         await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id);
 
         // implemented and verified under HOW v1; the contract is written; the proof FAILS; the repair reports the approved HOW does not hold
-        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         rig.Signals.RaiseProveRequest(2, Contract());   // call 1 was the HOW proposal turn
         rig.Signals.RaiseProof(1, Fail("The approved strategy cannot keep old callers working."));
-        rig.Signals.RaiseReclassification(3, new AgentReclassificationSignal("Old callers need a forwarding alias; renaming in place breaks them.", ReclassificationStage.How, "The approved strategy has no alias."));
-        rig.Signals.RaiseHow(4, new AgentHowSignal("Rename and keep a forwarding alias.", "Greeting owns it.", "GetMeal() forwards to GetFood().", null, "Old callers keep working.", "Existing tests plus one for the alias.", "The proof showed the trade-off changed."));
+        rig.Signals.RaiseReclassification(4, new AgentReclassificationSignal("Old callers need a forwarding alias; renaming in place breaks them.", ReclassificationStage.How, "The approved strategy has no alias."));
+        rig.Signals.RaiseHow(5, new AgentHowSignal("Rename and keep a forwarding alias.", "Greeting owns it.", "GetMeal() forwards to GetFood().", null, "Old callers keep working.", "Existing tests plus one for the alias.", "The proof showed the trade-off changed."));
         var baseline = rig.Baselines.Saved.Last().Baseline;
 
         var rerouted = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), baseline);
@@ -936,5 +993,18 @@ public sealed class ProofRunnerTests
         Assert.True(task.IsProofContractMissing);
         Assert.Equal(ProofStatus.NotPassedStale, task.ProofStatus);
         Assert.Equal(1, rig.Events<ProofRecorded>());              // nothing was re-recorded or duplicated
+
+        // the work done under the earlier semantics is preserved; more of it waits for a contract written for the new ones
+        var preserved = task.ImplementationRevisions.Length;
+        await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        var sent = rig.H.Runtime.Sends.Count;
+
+        var resumed = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), rig.Baselines.Saved.Last().Baseline);
+
+        Assert.Equal(DirectRunStatus.ProofContractMissing, resumed.Status);
+        Assert.All(rig.H.Runtime.LockedSends.Skip(sent), Assert.True);
+        Assert.Equal(preserved, (await rig.LoadAsync()).ImplementationRevisions.Length);
+        Assert.Contains("forwarding", rig.H.Runtime.Sends[sent].Prompt, StringComparison.OrdinalIgnoreCase);
     }
 }

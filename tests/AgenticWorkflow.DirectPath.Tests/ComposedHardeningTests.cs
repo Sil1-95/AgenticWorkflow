@@ -134,7 +134,7 @@ public sealed class ComposedHardeningTests : IDisposable
     [Fact]
     public async Task A_verification_that_keeps_failing_is_a_verification_failure_not_a_runtime_error()
     {
-        var (result, service) = await RunAsync(new StubRuntime(() => { }, () => { }), maxTurns: 2);
+        var (result, service) = await RunAsync(new StubRuntime(() => _repo.Write("src/Meals/Waiter.cs", _repo.Read("src/Meals/Waiter.cs") + "// started\n"), () => { }), maxTurns: 2);
 
         Assert.Equal(RunClassification.VerificationFailure, RunClassifier.Classify(result));
         Assert.NotEqual(WorkflowState.Completed, (await service.LoadAsync(DirectPathSetup.TaskId)).Task.WorkflowState);

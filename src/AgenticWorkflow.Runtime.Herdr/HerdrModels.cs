@@ -27,7 +27,8 @@ internal sealed record HerdrTerminal(
     string? Reason,
     long Turn,
     HerdrStatus? Status,
-    IReadOnlyDictionary<string, string> Labels)
+    IReadOnlyDictionary<string, string> Labels,
+    int? ProcessId = null)
 {
     public bool IsLive => State == "live";
 
@@ -49,7 +50,8 @@ internal sealed record HerdrTerminal(
             element.GetStringOrNull("reason"),
             element.TryGetProperty("turn", out var turn) ? turn.GetInt64() : 0,
             element.TryGetProperty("status", out var status) ? HerdrStatus.FromJson(status) : null,
-            labels);
+            labels,
+            element.GetIntOrNull("pid"));
     }
 }
 

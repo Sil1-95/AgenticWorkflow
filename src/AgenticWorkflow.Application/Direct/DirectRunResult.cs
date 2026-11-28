@@ -10,8 +10,8 @@ namespace AgenticWorkflow.Application.Direct;
 /// requires the human's ACCEPT ends at best at <see cref="AwaitingAcceptance"/>, after which the human's ACCEPT completes it. The runner never marks a task Failed on its own (runtime status is not workflow meaning), and a stale basis or an unknown-outcome write leave the state as it was.
 /// A verification that keeps failing (<see cref="VerificationUnresolved"/>) leaves nothing working on the run, so it is recorded BLOCKED (<c>UnresolvedVerificationBlock</c>). When the runtime fails and nothing can work on the run any more
 /// (<see cref="Rejected"/>, <see cref="StartupBlocked"/>, <see cref="AgentError"/>, <see cref="AgentCancelled"/>, <see cref="Interrupted"/>,
-/// <see cref="ExecutionFailure"/>) the task that was RUNNING is recorded BLOCKED: <c>RuntimeFailureBlock</c> for a first attempt, <c>RecoverableContinuation</c> for a continuation of human
-/// input. <see cref="NativeInteractionUnavailable"/> is BLOCKED too, the controller's own record that the agent needed a person in its own interface and the
+/// <see cref="ExecutionFailure"/>) the task that was RUNNING is recorded BLOCKED: <c>RecoverableContinuation</c> when there is pending work to retry (a first attempt included), otherwise <c>RuntimeFailureBlock</c>.
+/// <see cref="NativeInteractionUnavailable"/> is BLOCKED too, the controller's own record that the agent needed a person in its own interface and the
 /// session ended before one could answer.
 /// </summary>
 public enum DirectRunStatus
@@ -60,6 +60,24 @@ public enum DirectRunStatus
     /// </summary>
     AwaitingHow,
 
+    /// <summary>
+    /// The task requires delegated execution, and the Primary changed the workspace itself or finished its permitted turns without delegating. Nothing was recorded
+    /// as implemented; the workflow is BLOCKED (<c>ExecutionStrategyBlock</c>), and the working tree keeps what was there.
+    /// </summary>
+    ExecutionStrategyViolation,
+
+    /// <summary>
+    /// The Primary delegated execution and no Worker profile is selected for the task, so no Worker could start and none was chosen for it. The workflow is left
+    /// BLOCKED as recoverable: bind the Worker role, then continue.
+    /// </summary>
+    WorkerUnbound,
+
+    /// <summary>
+    /// The Primary delegated execution and the selected Worker could not be started. No delegation was recorded and nothing was substituted. The workflow is left BLOCKED
+    /// as recoverable: make the Worker launchable, then continue.
+    /// </summary>
+    WorkerUnavailable,
+
     /// <summary>Refused before any agent was started (unbound role, profile mismatch, unsupported boundary, ...).</summary>
     Rejected,
 
@@ -98,8 +116,9 @@ public enum DirectRunStatus
     ExecutionFailure,
 
     /// <summary>
-    /// An independent REVIEW is required and the Reviewer role has no explicit profile binding, so no review could start. The requirement stays recorded and the work is
-    /// left BLOCKED with an actionable reason. A started run's configuration cannot change, so late binding is unsupported (start a new run with a reviewer profile). The implementer is never used as the reviewer.
+    /// An independent REVIEW is required and the Reviewer role has no explicit profile binding, so no review could start. The requirement stays recorded and the task is
+    /// left BLOCKED as recoverable: a person binds the Reviewer (<c>aw bind</c>, or the controller's <c>bind_role</c>), then <c>aw continue</c> resumes. No profile is
+    /// substituted, and the working agent is never used as the reviewer.
     /// </summary>
     ReviewerUnbound,
 
@@ -109,12 +128,13 @@ public enum DirectRunStatus
     /// </summary>
     ReviewerModifiedWorkspace,
 
-    /// <summary>The independent review required changes after the last permitted agent turn, so the implementer had no turn left to repair them. The task stays non-terminal.</summary>
+    /// <summary>The independent review required changes after the last permitted agent turn, so the working agent had no turn left to repair them. The task stays non-terminal.</summary>
     ReviewUnresolved,
 
     /// <summary>
-    /// Formal PROVE is required and the Prover role has no explicit profile binding, so no proof could start. The requirement stays recorded and the work is left BLOCKED
-    /// with an actionable reason. Late binding is unsupported (start a new run with a prover profile). Neither the implementer nor the reviewer is ever used as the prover.
+    /// Formal PROVE is required and the Prover role has no explicit profile binding, so no proof could start. The requirement stays recorded and the task is left
+    /// BLOCKED as recoverable: a person binds the Prover (<c>aw bind</c>, or the controller's <c>bind_role</c>), then <c>aw continue</c> resumes. No profile is
+    /// substituted, and neither the working agent nor the reviewer is ever used as the prover.
     /// </summary>
     ProverUnbound,
 
@@ -124,11 +144,20 @@ public enum DirectRunStatus
     /// </summary>
     ProverModifiedWorkspace,
 
-    /// <summary>The formal proof did not pass after the last permitted agent turn, so the implementer had no turn left to address it. The task stays non-terminal.</summary>
+    /// <summary>The formal proof did not pass after the last permitted agent turn, so the working agent had no turn left to address it. The task stays non-terminal.</summary>
     ProofUnresolved,
 
-    /// <summary>PROVE is required, the implementer was reminded once and still submitted no Proof Contract, so the work cannot be proved. The task is BLOCKED and the work preserved.</summary>
+    /// <summary>
+    /// PROVE is required and the working agent did not bind a Proof Contract before implementation: it was reminded once and still submitted none, or the project
+    /// was changed before one existed. The task is BLOCKED and the workspace preserved.
+    /// </summary>
     ProofContractMissing,
+
+    /// <summary>
+    /// The agent left the project unchanged and did not conclude that no change is required, after its one reminder. Nothing was verified and nothing can
+    /// complete: the task is BLOCKED (<c>UnchangedWorkspaceBlock</c>).
+    /// </summary>
+    UnchangedWithoutConclusion,
 }
 
 /// <summary>

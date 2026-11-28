@@ -16,7 +16,7 @@ public sealed class AgentLaunchProfile
         string agentApp,
         ClaudeEvidenceOptions? evidence = null,
         IAgentConversationLaunch? conversation = null,
-        AgentSessionPurpose purpose = AgentSessionPurpose.Implementation)
+        AgentSessionPurpose purpose = AgentSessionPurpose.Primary)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(argv);
@@ -35,11 +35,25 @@ public sealed class AgentLaunchProfile
         Purpose = purpose;
     }
 
+    /// <summary>
+    /// Optional: why a session of this configuration cannot be started now, or null. Asked only when one is wanted, so a configured profile that is never used is never
+    /// held against the runtime.
+    /// </summary>
+    public Func<string?>? LaunchProblem { get; private init; }
+
+    /// <summary>This configuration, refused with <paramref name="problem"/>'s answer when a session of it is wanted and it has one.</summary>
+    public AgentLaunchProfile CheckedAtLaunch(Func<string?> problem)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+
+        return new AgentLaunchProfile(Profile, Argv, AgentApp, Evidence, Conversation, Purpose) { LaunchProblem = problem };
+    }
+
     public ProfileId Profile { get; }
 
     /// <summary>
     /// What sessions launched with this configuration are for. The same workflow profile may have one configuration per purpose: an explicit reviewer binding to the
-    /// implementer's own profile still launches the reviewer with its own, read-only configuration and review-only capability.
+    /// working agent's own profile still launches the reviewer with its own, read-only configuration and review-only capability.
     /// </summary>
     public AgentSessionPurpose Purpose { get; }
 
@@ -68,43 +82,46 @@ public sealed record ClaudeCodeToolPolicy
     /// <summary>The .NET build and test commands (the default toolchain).</summary>
     public static IReadOnlyList<string> DotnetTools { get; } = ["Bash(dotnet test:*)", "Bash(dotnet build:*)"];
 
-    /// <summary>Read-only Git inspection. History, index and remote changes are never in this list.</summary>
+    /// <summary>
+    /// Read-only Git inspection, for both of Claude Code's shell tools. History, index and remote changes are never in this list. Each rule matches a command from its
+    /// first words and so covers whatever follows them; which forms actually run is decided before it by the guard (<see cref="ClaudeEvidence.ToolGuardHook"/>),
+    /// which refuses every other Git command.
+    /// </summary>
     public static IReadOnlyList<string> ReadOnlyGitTools { get; } =
     [
-        "Bash(git grep:*)",
-        "Bash(git diff:*)",
-        "Bash(git status:*)",
-        "Bash(git ls-files:*)",
-        "Bash(git log:*)",
-        "Bash(git show:*)",
+        .. new[] { "Bash", "PowerShell" }.SelectMany(tool => ReadOnlyGit.Subcommands.Select(subcommand => $"{tool}(git {subcommand}:*)")),
     ];
 
-    /// <summary>What every session refuses whatever else is allowed: history, branches, remotes, network.</summary>
+    /// <summary>
+    /// The product's own command line (<c>aw</c>), refused outright: accepting, approving, answering, binding, aborting and configuring a project are a person's, and an
+    /// agent has the workflow's typed tools for everything it may say. It is a whole-program rule, so a command added later is refused too. Claude Code matches a Bash
+    /// rule's program name case-sensitively while Windows runs it in any case, a PowerShell rule matches any case, and a program named by a path needs a rule of its
+    /// own in PowerShell. These rules are the first layer. A command line handed to another interpreter as text is not seen by them; AgenticWorkflow's own guard,
+    /// asked before every shell command (<see cref="ClaudeEvidence.ToolGuardHook"/>), is the second and does see the ordinary forms of that.
+    /// </summary>
+    public static IReadOnlyList<string> WorkflowCliDeniedTools { get; } =
+    [
+        .. new[] { "aw", "Aw", "aW", "AW" }.SelectMany(name => new[] { $"Bash({name}:*)", $"Bash({name}.exe:*)" }),
+        "PowerShell(aw:*)",
+        "PowerShell(aw.exe:*)",
+        .. new[] { "Bash", "PowerShell" }.SelectMany(tool => new[]
+        {
+            $"{tool}(*/aw.exe*)",
+            $@"{tool}(*\aw.exe*)",
+            $"{tool}(*/bin/aw *)",
+            $@"{tool}(*\bin\aw *)",
+        }),
+    ];
+
+    /// <summary>
+    /// What every session refuses whatever else is allowed: the <see cref="ProhibitedCommands"/>, the workflow's own command line and the web tools. As with the
+    /// command line, these rules are the first layer, and the guard is the second.
+    /// </summary>
     public static IReadOnlyList<string> BaselineDeniedTools { get; } =
     [
-        "Bash(git add:*)",
-        "Bash(git commit:*)",
-        "Bash(git push:*)",
-        "Bash(git pull:*)",
-        "Bash(git fetch:*)",
-        "Bash(git clone:*)",
-        "Bash(git checkout:*)",
-        "Bash(git switch:*)",
-        "Bash(git branch:*)",
-        "Bash(git merge:*)",
-        "Bash(git rebase:*)",
-        "Bash(git reset:*)",
-        "Bash(git restore:*)",
-        "Bash(git clean:*)",
-        "Bash(git stash:*)",
-        "Bash(git tag:*)",
-        "Bash(git remote:*)",
-        "Bash(git config:*)",
-        "Bash(dotnet nuget:*)",
-        "Bash(dotnet publish:*)",
-        "Bash(dotnet pack:*)",
-        "Bash(curl:*)",
-        "Bash(wget:*)",
+        .. ProhibitedCommands.Programs.Select(command => $"Bash({command}:*)"),
+        .. ProhibitedCommands.Baseline.Select(command => $"PowerShell({command}:*)"),
+        .. WorkflowCliDeniedTools,
         "WebFetch",
         "WebSearch",
     ];
@@ -116,7 +133,7 @@ public sealed record ClaudeCodeToolPolicy
     /// </summary>
     public IReadOnlyList<string> AllowedTools { get; init; } = [.. DotnetTools, .. ReadOnlyGitTools];
 
-    /// <summary>Explicitly refused whatever else is allowed anywhere (a deny rule always wins): history, branches, remotes, network.</summary>
+    /// <summary>Explicitly refused whatever else is allowed anywhere (a deny rule always wins): <see cref="BaselineDeniedTools"/> and what is added to it.</summary>
     public IReadOnlyList<string> DeniedTools { get; init; } = BaselineDeniedTools;
 
     /// <summary>
@@ -131,7 +148,7 @@ public sealed record ClaudeCodeToolPolicy
     public static IReadOnlyList<string> ReviewerDeniedTools { get; } = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
     /// <summary>
-    /// The policy of an independent reviewer derived from the implementer's: the same read-only inspection and toolchain commands (so a narrow targeted check is
+    /// The policy of an independent reviewer derived from the working agent's: the same read-only inspection and toolchain commands (so a narrow targeted check is
     /// possible), every file-editing tool denied on top of the baseline denials, and never the edit-accepting mode (it would also approve file-changing shell commands without
     /// asking). This is one layer of three: the instructions and the controller's before/after workspace fingerprint are the others.
     /// </summary>
@@ -143,10 +160,16 @@ public sealed record ClaudeCodeToolPolicy
 
     /// <summary>
     /// The policy of an independent prover: exactly the reviewer's read-only policy. A prover reads and may make a narrow targeted observation with the same toolchain
-    /// commands the implementer has, but every file-editing tool is denied and the edit-accepting mode is never used. As for the reviewer this is one layer of three: the
+    /// commands the working agent has, but every file-editing tool is denied and the edit-accepting mode is never used. As for the reviewer this is one layer of three: the
     /// instructions and the controller's before/after workspace fingerprint are the others.
     /// </summary>
     public ClaudeCodeToolPolicy ForProver() => ForReviewer();
+
+    /// <summary>
+    /// The policy of a Primary whose task requires delegated execution: the read-only policy, because it understands and plans the work and a Worker performs it. The
+    /// instructions and the controller's workspace fingerprint are the other two layers. A Primary of any other task has the full policy.
+    /// </summary>
+    public ClaudeCodeToolPolicy ForDelegatingPrimary() => ForReviewer();
 }
 
 public static class ClaudeCodeLaunch
@@ -168,7 +191,7 @@ public static class ClaudeCodeLaunch
         ClaudeCodeToolPolicy? policy = null,
         string executable = "claude",
         ClaudeEvidenceOptions? evidence = null,
-        AgentSessionPurpose purpose = AgentSessionPurpose.Implementation,
+        AgentSessionPurpose purpose = AgentSessionPurpose.Primary,
         string? model = null,
         string? reasoning = null)
     {

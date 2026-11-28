@@ -10,7 +10,7 @@ using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Application.Direct;
 
-// The conditional formal PROVE. The implementer writes a Proof Contract (a typed signal); once the work verified (and, when required, was reviewed and passed), a
+// The conditional formal PROVE. The working agent writes a Proof Contract (a typed signal); once the work verified (and, when required, was reviewed and passed), a
 // fresh, read-only prover conversation judges the contract claim by claim and submits one structured proof through a typed capability. The controller records it bound to
 // exactly the contract, semantic revision, implementation revision, verification run and review it judged; Core refuses anything stale. The proof is judgment about claims
 // the ordinary checks do not establish alone; it never replaces the controller's verification and never completes the task by itself.
@@ -20,7 +20,7 @@ public sealed partial class DirectPathRunner
 
     /// <summary>
     /// What the required stages that follow a passing controller verification (contract, REVIEW, PROVE) leave the run with: nothing outstanding (<see cref="Passed"/>), a stop,
-    /// or work the implementer must do (<see cref="RepairPrompt"/>, sent to its own conversation) with the status the run ends in if it has no turn left for it.
+    /// or work the working agent must do (<see cref="RepairPrompt"/>, sent to its own conversation) with the status the run ends in if it has no turn left for it.
     /// </summary>
     private sealed record StageResult(DirectRunResult? Stop, string? RepairPrompt, DirectRunStatus UnresolvedStatus, string UnresolvedWhat)
     {
@@ -32,34 +32,22 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// The required stages after a passing verification, in order: the implementer's Proof Contract (when PROVE is required), the independent REVIEW (when required), the
-    /// independent PROVE (when required). Each leaves the work either satisfied, stopped or for the implementer to repair; a repair is verified again and every later stage is
-    /// judged afresh by a NEW independent conversation. <paramref name="session"/> is the implementer's live session, or null when a recovered stage runs without one.
+    /// The required stages after a passing verification, in order: the working agent's Proof Contract (when PROVE is required), the independent REVIEW (when required), the
+    /// independent PROVE (when required). Each leaves the work either satisfied, stopped or for the working agent to repair; a repair is verified again and every later stage is
+    /// judged afresh by a NEW independent conversation. <paramref name="session"/> is the working agent's live session, or null when a recovered stage runs without one.
     /// </summary>
     private async Task<StageResult> RunRequiredStagesAsync(RunState run, DirectTaskDefinition definition, AgentSessionId? session, ImplementationState baseline, CancellationToken ct)
     {
         var task = run.Snapshot!.Task;
 
-        // The contract comes first so that a review is never spent on work that cannot then be proved.
+        // No implementation is recorded without the contract, so one is never missing here; a review is never spent on work that could not then be proved.
         if (task.IsProofContractMissing)
-        {
-            if (session is null || run.ContractReminded)
-            {
-                return StageResult.Stopped(Build(
-                    run,
-                    DirectRunStatus.ProofContractMissing,
-                    $"proof_contract_missing: formal PROVE is required and the implementer submitted no valid Proof Contract{(run.ContractProblem is null ? string.Empty : $" ({run.ContractProblem})")} after the one reminder; nothing was proved. The work is preserved",
-                    run.Snapshot));
-            }
-
-            run.ContractReminded = true;
-            return StageResult.Repair(ProofPrompts.ContractMissing(task, definition, run.ContractProblem), DirectRunStatus.ProofContractMissing, "no Proof Contract was submitted");
-        }
+            return StageResult.Stopped(Build(run, DirectRunStatus.ProofContractMissing, ContractMissingReason(run), run.Snapshot));
 
         if (task.IsReviewDue)
         {
-            var implementerIdentity = await ImplementerIdentityAsync(run, session, ct).ConfigureAwait(false);
-            var reviewed = await RunIndependentReviewAsync(run, definition, implementerIdentity, baseline, ct).ConfigureAwait(false);
+            var workingAgentIdentity = await WorkingAgentIdentityAsync(run, session, ct).ConfigureAwait(false);
+            var reviewed = await RunIndependentReviewAsync(run, definition, workingAgentIdentity, baseline, ct).ConfigureAwait(false);
 
             if (reviewed.Stop is { } reviewStop)
                 return StageResult.Stopped(reviewStop);
@@ -70,8 +58,8 @@ public sealed partial class DirectPathRunner
 
         if (run.Snapshot!.Task.IsProveDue)
         {
-            var implementerIdentity = await ImplementerIdentityAsync(run, session, ct).ConfigureAwait(false);
-            var proved = await RunIndependentProofAsync(run, definition, implementerIdentity, baseline, ct).ConfigureAwait(false);
+            var workingAgentIdentity = await WorkingAgentIdentityAsync(run, session, ct).ConfigureAwait(false);
+            var proved = await RunIndependentProofAsync(run, definition, workingAgentIdentity, baseline, ct).ConfigureAwait(false);
 
             if (proved.Stop is { } proofStop)
                 return StageResult.Stopped(proofStop);
@@ -83,14 +71,17 @@ public sealed partial class DirectPathRunner
         return StageResult.Passed;
     }
 
+    private static string ContractMissingReason(RunState run)
+        => $"proof_contract_missing: formal PROVE is required and the working agent submitted no valid Proof Contract{(run.ContractProblem is null ? string.Empty : $" ({run.ContractProblem})")} after the one reminder; nothing was implemented under the current semantics or proved. The workspace is preserved";
+
     /// <summary>
     /// Records the Proof Contract the agent submitted in <paramref name="turnNumber"/>, when it raised one. Additive and never terminal: it is recorded and the turn
     /// continues exactly as before. A contract that Core would refuse (malformed, out of bounds, a second one for a semantic revision that has one) records nothing, is noted and
     /// is the reason the one reminder gives; it never fails the turn. More than one contract in a turn is ambiguous and none is recorded.
     /// </summary>
-    private async Task TryRecordProveRequestAsync(RunState run, DirectTaskDefinition definition, ProfileId profile, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
+    private async Task TryRecordProveRequestAsync(RunState run, DirectTaskDefinition definition, Actor actor, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
     {
-        if (_clarifications is not { } support || !support.Signals.CanSignal(profile))
+        if (_clarifications is not { } support || !CanSignal(actor))
             return;
 
         var requests = await ReadSignalsAsync(run, "agent Proof Contracts", () => support.Signals.CollectProveRequestsAsync(session, turnNumber, ct)).ConfigureAwait(false);
@@ -149,8 +140,8 @@ public sealed partial class DirectPathRunner
 
         run.ContractProblem = null;
         run.Notes.Add(task.ProveRequired
-            ? $"the agent submitted its Proof Contract ({contract.Claims.Length} claim(s)); the verified work will be proved before the task completes"
-            : $"the agent asked for formal PROVE with a Proof Contract of {contract.Claims.Length} claim(s); it was recorded and the verified work will be proved before the task completes");
+            ? $"the agent submitted its Proof Contract ({contract.Claims.Length} claim(s)); the work will be proved after verification, before the task completes"
+            : $"the agent asked for formal PROVE with a Proof Contract of {contract.Claims.Length} claim(s); it was recorded and the work will be proved after verification, before the task completes");
     }
 
     /// <summary>
@@ -168,20 +159,19 @@ public sealed partial class DirectPathRunner
                     return $"claim {claim.Id} requires review:current-pass, but no independent review is required for this task, so none will ever exist; use verification:<check> or observation:<description>";
 
                 if (requirement.Kind == ProofEvidenceKind.Verification && definition.Checks.All(c => c.Id.Value != requirement.Subject))
-                    return $"claim {claim.Id} requires verification:{requirement.Subject}, which is not a configured check (configured: {string.Join(", ", definition.Checks.Select(c => c.Id.Value))})";
+                    return $"claim {claim.Id} requires verification:{requirement.Subject}, which is not a configured check (configured: {(definition.Checks.Count == 0 ? "none" : string.Join(", ", definition.Checks.Select(c => c.Id.Value)))})";
             }
         }
 
         return null;
     }
     /// <summary>
-    /// Runs one independent proof of the current verified (and reviewed, when required) implementation, in a brand-new prover conversation that is never the implementer's,
+    /// Runs one independent proof of the current verified (and reviewed, when required) implementation, in a brand-new prover conversation that is never the working agent's,
     /// a reviewer's or an earlier prover's. Ends either with the proof recorded (see <see cref="WorkflowTask.CurrentProof"/>) or with a stop. A prover that cannot be started or
     /// never reports leaves the proof due: the run is stranded as recoverable and a retry starts a fresh prover over the same deterministic packet.
     /// </summary>
-    private async Task<ReviewStep> RunIndependentProofAsync(RunState run, DirectTaskDefinition definition, string implementerIdentity, ImplementationState runBaseline, CancellationToken ct)
+    private async Task<ReviewStep> RunIndependentProofAsync(RunState run, DirectTaskDefinition definition, string workingAgentIdentity, ImplementationState runBaseline, CancellationToken ct)
     {
-        run.ProvePhase = true;
         run.Phase = Phases.Proving;
 
         var resolved = await ResolveProverAsync(run, definition).ConfigureAwait(false);
@@ -190,7 +180,7 @@ public sealed partial class DirectPathRunner
 
         var proverProfile = resolved.Profile!;
 
-        if (_clarifications is not { } support || !support.Signals.CanSignal(proverProfile))
+        if (_clarifications is not { } support || !support.Signals.CanSignal(proverProfile, AgentSessionPurpose.Prove))
         {
             return new ReviewStep(Build(
                 run,
@@ -219,6 +209,7 @@ public sealed partial class DirectPathRunner
 
             // Never recorded as the run's conversation: a prover is a fresh conversation every time, and nothing ever resumes it.
             var proverIdentity = _conversations?.Runtime.ConversationOf(prover)?.Reference ?? prover.Value;
+            await RecordMaterializationAsync(run, WellKnownRoles.Prover, proverProfile, proverIdentity, ct).ConfigureAwait(false);
 
             await BeginEvidenceWindowAsync(prover, run, ct).ConfigureAwait(false);
 
@@ -313,13 +304,13 @@ public sealed partial class DirectPathRunner
             run.Phase = Phases.RecordingProof;
             run.Snapshot = await CommitAsync(
                 run,
-                () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, implementerIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, ct)).ConfigureAwait(false);
+                () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, ct)).ConfigureAwait(false);
 
             var proof = run.Snapshot.Task.Proofs[^1];
 
             if (proof.Verdict != ProofVerdict.Pass)
             {
-                // The state the repair stretch is judged against, kept before the implementer is told: the repair can then be recovered with the scope judged correctly.
+                // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
                 try
                 {
                     await support.Baselines.SaveAsync(run.TaskId, new GateId(proof.Id.Value), after, ct).ConfigureAwait(false);
@@ -387,14 +378,14 @@ public sealed partial class DirectPathRunner
                 c.Evidence.Select(ProofEvidenceRef.Parse),
                 c.Summary)));
 
-    /// <summary>The prover role's profile: its explicit binding, or the profile the project explicitly configured (bound now). Never the implementer's or the reviewer's, never a guess.</summary>
+    /// <summary>The prover role's profile: its explicit binding, or the profile the project explicitly configured (bound now). Never the working agent's or the reviewer's, never a guess.</summary>
     private async Task<(ProfileId? Profile, DirectRunResult? Stop)> ResolveProverAsync(RunState run, DirectTaskDefinition definition)
     {
         var task = run.Snapshot!.Task;
 
         if (task.RoleBindings.TryGetValue(WellKnownRoles.Prover, out var binding))
         {
-            if (definition.ProverProfile is { } configured && configured.Id != binding.Profile.Id)
+            if (definition.Prover?.Profile is { } configured && configured.Id != binding.Profile.Id)
             {
                 return (null, Build(
                     run,
@@ -406,17 +397,17 @@ public sealed partial class DirectPathRunner
             return (binding.Profile.Id, null);
         }
 
-        if (definition.ProverProfile is not { } profile)
+        if (definition.Prover is not { } prover)
         {
             return (null, Build(
                 run,
                 DirectRunStatus.ProverUnbound,
-                "prover_unbound: formal PROVE is required but no prover profile is configured for this project; neither the implementer nor the reviewer is ever used as the prover. A started run's configuration cannot change, so binding a prover late is unsupported: start a new run with 'proverProfile' configured (and --require prove), or 'aw abort' this one",
+                "prover_unbound: formal PROVE is required but no prover profile is configured for this project; neither the working agent nor the reviewer is ever used as the prover. Bind the prover role explicitly (bind_role / 'aw bind'), then continue; or abort this run",
                 run.Snapshot));
         }
 
-        run.Snapshot = await CommitAsync(run, () => _tasks.BindRoleAsync(run.Snapshot!, DirectPathRoles.Prover, profile)).ConfigureAwait(false);
-        return (profile.Id, null);
+        run.Snapshot = await CommitAsync(run, () => _tasks.BindRoleAsync(run.Snapshot!, DirectPathRoles.Prover, prover.Profile, prover.Execution)).ConfigureAwait(false);
+        return (prover.Profile.Id, null);
     }
 
     /// <summary>Records RUNNING to BLOCKED for a prover that changed the workspace, with the same guards as the other blocks. Not recoverable: the workspace is preserved for a person.</summary>

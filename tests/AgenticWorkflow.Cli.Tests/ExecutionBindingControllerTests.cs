@@ -2,6 +2,7 @@ using System.Diagnostics;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.ReadModel;
+using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
@@ -18,16 +19,16 @@ namespace AgenticWorkflow.Cli.Tests;
 public sealed class ExecutionBindingControllerTests
 {
     private const string Profiles = """
-        "profiles": {
+        {
           "claude-main": { "harness": "claude-code", "model": "opus", "reasoning": "high" },
           "claude-review": { "harness": "claude-code", "model": "sonnet", "reasoning": "low" },
           "pi-main": { "harness": "pi" }
-        },
+        }
         """;
 
     private static CliHarness NewHarness(string profile = "claude-main")
     {
-        var harness = new CliHarness(CliHarness.ValidConfig(profile: profile, acceptance: "none", extra: Profiles));
+        var harness = new CliHarness(CliHarness.ValidConfig(profile: profile, acceptance: "none", profiles: Profiles));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
         harness.Factory.Runtime.Turn = (_, workspace, _) =>
@@ -49,6 +50,24 @@ public sealed class ExecutionBindingControllerTests
     private static async Task<WorkflowTask> LoadAsync(CliHarness harness, TaskId runId)
         => (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task;
 
+    // ---- the execution strategy of a start request -------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(null, ExecutionStrategy.Adaptive)]
+    [InlineData(ExecutionStrategy.PrimaryOnly, ExecutionStrategy.PrimaryOnly)]
+    public async Task A_start_request_fixes_the_tasks_execution_strategy_and_the_read_model_reports_it(ExecutionStrategy? requested, ExecutionStrategy expected)
+    {
+        using var harness = NewHarness();
+        await using var controller = await SupervisedController.StartAsync(harness);
+
+        var reply = await controller.SendAsync(Start(harness) with { ExecutionStrategy = requested });
+
+        Assert.True(reply.Ok, reply.Error?.Message);
+        var done = await controller.WaitForAsync(IdOf(reply), t => t.State == WorkflowState.Completed, "completion");
+        Assert.Equal(expected, done.ExecutionStrategy);
+        Assert.Equal(expected, (await LoadAsync(harness, IdOf(reply))).ExecutionStrategy);
+    }
+
     // ---- start_task with explicit bindings -----------------------------------------------------------------------------------------
 
     [Fact]
@@ -58,24 +77,24 @@ public sealed class ExecutionBindingControllerTests
         harness.Factory.Signals!.ReviewByCall[1] = new AgentReviewSubmission("PASS", "Nothing blocks.", [], null);
         await using var controller = await SupervisedController.StartAsync(harness);
 
-        var reply = await controller.SendAsync(Start(harness, new() { ["root"] = "claude-review", ["reviewer"] = "claude-main" }, review: true));
+        var reply = await controller.SendAsync(Start(harness, new() { ["primary"] = "claude-review", ["reviewer"] = "claude-main" }, review: true));
 
         Assert.True(reply.Ok, reply.Error?.Message);
         var accepted = Assert.IsType<WorkflowAcceptedResult>(reply.Result);
         var immediate = accepted.Task;
-        Assert.Equal(("claude-review", "sonnet", "low"), (Binding(immediate, "root").Profile.Id, Binding(immediate, "root").Configuration!.Model, Binding(immediate, "root").Configuration!.Reasoning));
+        Assert.Equal(("claude-review", "sonnet", "low"), (Binding(immediate, "primary").Profile.Id, Binding(immediate, "primary").Configuration!.Model, Binding(immediate, "primary").Configuration!.Reasoning));
         Assert.Equal(("claude-main", "opus", "high"), (Binding(immediate, "reviewer").Profile.Id, Binding(immediate, "reviewer").Configuration!.Model, Binding(immediate, "reviewer").Configuration!.Reasoning));
-        Assert.Equal("claude-code", Binding(immediate, "root").Configuration!.Harness);
-        Assert.False(string.IsNullOrEmpty(Binding(immediate, "root").Configuration!.Fingerprint));
+        Assert.Equal("claude-code", Binding(immediate, "primary").Configuration!.Harness);
+        Assert.False(string.IsNullOrEmpty(Binding(immediate, "primary").Configuration!.Fingerprint));
         Assert.Empty(immediate.MissingBindings);
 
         var runId = IdOf(reply);
         var done = await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
-        Assert.Equal("sonnet", Binding(done, "root").Configuration!.Model);
+        Assert.Equal("sonnet", Binding(done, "primary").Configuration!.Model);
 
         // the agents that were launched were launched with exactly those values
         var launched = Assert.Single(harness.Factory.Launches);
-        Assert.Equal("sonnet", launched.Find(new RoleId("root"))!.Execution.Model);
+        Assert.Equal("sonnet", launched.Find(new RoleId("primary"))!.Execution.Model);
         Assert.Equal("opus", launched.Find(new RoleId("reviewer"))!.Execution.Model);
     }
 
@@ -88,10 +107,10 @@ public sealed class ExecutionBindingControllerTests
         var reply = await controller.SendAsync(Start(harness));
 
         var task = Assert.IsType<WorkflowAcceptedResult>(reply.Result).Task;
-        var root = Binding(task, "root");
-        Assert.Equal("claude-main", root.Profile.Id);
-        Assert.Equal(("claude-code", "opus", "high"), (root.Configuration!.Harness, root.Configuration.Model, root.Configuration.Reasoning));
-        Assert.Single(task.Bindings);                   // nothing else was bound on anyone's behalf
+        var primary = Binding(task, "primary");
+        Assert.Equal("claude-main", primary.Profile.Id);
+        Assert.Equal(("claude-code", "opus", "high"), (primary.Configuration!.Harness, primary.Configuration.Model, primary.Configuration.Reasoning));
+        Assert.Single(task.Bindings);                    // nothing else was bound on anyone's behalf
     }
 
     [Theory]
@@ -106,7 +125,7 @@ public sealed class ExecutionBindingControllerTests
 
         await using var controller = await SupervisedController.StartAsync(harness);
 
-        var reply = await controller.SendAsync(Start(harness, new() { ["root"] = profile }));
+        var reply = await controller.SendAsync(Start(harness, new() { ["primary"] = profile }));
 
         Assert.False(reply.Ok);
         Assert.Equal(code, reply.Error!.Code);
@@ -156,7 +175,12 @@ public sealed class ExecutionBindingControllerTests
         using var harness = NewHarness();
         await using var controller = await SupervisedController.StartAsync(harness);
 
-        foreach (var bindings in new[] { new Dictionary<string, string> { ["implementer"] = "claude-main" }, new() { ["root"] = "Claude Main" }, new() { ["root"] = "a;b" } })
+        // unknown roles ('root' among them) and malformed profiles
+        foreach (var bindings in new[]
+                 {
+                     new Dictionary<string, string> { ["planner"] = "claude-main" }, new() { ["root"] = "claude-main" }, new() { ["primary"] = "Claude Main" },
+                     new() { ["primary"] = "a;b" },
+                 })
         {
             var reply = await controller.SendAsync(Start(harness, bindings));
 
@@ -193,7 +217,7 @@ public sealed class ExecutionBindingControllerTests
         Assert.Equal(("reviewer", "review_required"), (missing.Role, missing.Reason));
         Assert.Equal(["repository_tools"], missing.RequiredCapabilities);
         Assert.DoesNotContain(task.Bindings, b => b.Role == "reviewer");
-        Assert.Single(harness.Factory.Runtime.StartRequests);        // no reviewer was launched, with the implementer's profile or any other
+        Assert.Single(harness.Factory.Runtime.StartRequests);        // no reviewer was launched, with the working agent's profile or any other
     }
 
     [Fact]
@@ -219,11 +243,11 @@ public sealed class ExecutionBindingControllerTests
 
         Assert.Equal("sonnet", Binding(done, "reviewer").Configuration!.Model);
         Assert.Equal("sonnet", harness.Factory.Launches.Last().Find(new RoleId("reviewer"))!.Execution.Model);
-        Assert.Equal("opus", harness.Factory.Launches.Last().Find(new RoleId("root"))!.Execution.Model);
+        Assert.Equal("opus", harness.Factory.Launches.Last().Find(new RoleId("primary"))!.Execution.Model);
     }
 
     [Fact]
-    public async Task Binding_again_is_idempotent_for_the_same_profile_and_refused_as_already_bound_for_another()
+    public async Task Binding_again_is_idempotent_an_unstarted_role_may_be_rebound_and_the_Primary_is_refused_as_already_bound()
     {
         var (harness, controller, runId, _) = await WaitingForReviewerAsync();
         using var _ = harness;
@@ -233,15 +257,21 @@ public sealed class ExecutionBindingControllerTests
         var version = (await controller.ReadAsync(runId)).StreamVersion;
 
         var again = await controller.SendAsync(request);
-        var other = await controller.SendAsync(request with { Profile = "claude-main" });
-        var root = await controller.SendAsync(request with { Role = "root", Profile = "claude-review" });
-
         Assert.True(again.Ok);
         Assert.Equal(version, (await controller.ReadAsync(runId)).StreamVersion);
-        Assert.Equal(ControllerErrorCodes.AlreadyBound, other.Error!.Code);
-        Assert.Equal(ControllerErrorCodes.AlreadyBound, root.Error!.Code);
-        Assert.Equal("claude-review", Binding(await controller.ReadAsync(runId), "reviewer").Profile.Id);
-        Assert.Equal("claude-main", Binding(await controller.ReadAsync(runId), "root").Profile.Id);
+
+        var other = await controller.SendAsync(request with { Profile = "claude-main" });
+        var primary = await controller.SendAsync(request with { Role = "primary", Profile = "claude-review" });
+        var unknown = await controller.SendAsync(request with { Role = "root", Profile = "claude-review" });
+
+        Assert.True(other.Ok, other.Error?.Message);
+        Assert.False(Assert.IsType<WorkflowAcceptedResult>(other.Result).WorkScheduled);
+        Assert.Equal(ControllerErrorCodes.AlreadyBound, primary.Error!.Code);
+        Assert.Equal("Role 'primary' has already materialized for this task and its binding is immutable.", primary.Error.Message.Split(" It stays", 2)[0]);
+        Assert.Equal(ControllerErrorCodes.InvalidArgument, unknown.Error!.Code);
+        Assert.Equal(version + 1, (await controller.ReadAsync(runId)).StreamVersion);
+        Assert.Equal("claude-main", Binding(await controller.ReadAsync(runId), "reviewer").Profile.Id);
+        Assert.Equal("claude-main", Binding(await controller.ReadAsync(runId), "primary").Profile.Id);
     }
 
     [Theory]
@@ -302,6 +332,47 @@ public sealed class ExecutionBindingControllerTests
         Assert.NotNull(reply.Error);
     }
 
+    // ---- a harness configured while the controller is alive -------------------------------------------------------------------------
+
+    /// <summary>The product's own validation, which asks the installed Pi, in front of a scripted agent runtime.</summary>
+    private sealed class ProbingFactory(IAgentRuntimeFactory probing, ScriptedRuntimeFactory scripted) : IAgentRuntimeFactory
+    {
+        public IAgentRuntimeFactory ForOperation() => new ProbingFactory(probing.ForOperation(), scripted);
+
+        public IReadOnlyList<Prerequisite> CheckPrerequisites(IReadOnlyCollection<string> harnesses) => scripted.CheckPrerequisites(harnesses);
+
+        public IReadOnlyList<string> ValidateExecution(ProfileId profile, ExecutionConfiguration execution) => probing.ValidateExecution(profile, execution);
+
+        public AgentRuntimeHost Create(RunSettings settings, TaskId runId, RunBindings bindings, RunDisplayRecord? display) => scripted.Create(settings, runId, bindings, display);
+    }
+
+    [Fact]
+    public async Task A_model_pi_only_lists_after_the_controller_started_is_accepted_by_the_next_start_request()
+    {
+        const string help = "Options:\n  --model <pattern>\n  --thinking <level>  Set thinking level: off, low\n  --session <path|id>\n  --session-id <id>\n  --extension, -e <path>\n  --tools <allowlist>\n";
+        var listing = "No models available. Use /login to log into a provider via OAuth or API key.\n";
+        using var harness = new CliHarness(CliHarness.ValidConfig(profile: "pi-main", acceptance: "none", profiles: """{ "pi-main": { "harness": "pi", "model": "llama/Qwen3.8-27B" } }"""));
+        harness.Factory.Runtime.Turn = (_, workspace, _) =>
+        {
+            File.WriteAllText(Path.Combine(workspace, "src", "Feature.txt"), CliHarness.Symbol + "\n");
+            return Task.FromResult(AgentTurnOutcome.Done);
+        };
+        var product = new HerdrAgentRuntimeFactory(AppContext.BaseDirectory, new ExecutableLocator(_ => null), () => null, () => PiCliCapabilities.Parse(help, listing), () => ["node", "cli.js"]);
+        harness.RuntimeFactory = new ProbingFactory(product, harness.Factory);
+        await using var controller = await SupervisedController.StartAsync(harness);
+
+        var refused = await controller.SendAsync(Start(harness));
+
+        Assert.False(refused.Ok);
+        Assert.Contains("Pi lists no model", refused.Error!.Message);
+
+        listing ="provider  model        context  max-out  thinking  images\nllama     Qwen3.8-27B  262144   32768    yes       no\n";
+        var accepted = await controller.SendAsync(Start(harness));
+
+        Assert.True(accepted.Ok, accepted.Error?.Message);
+        await controller.WaitForAsync(IdOf(accepted), t => t.State == WorkflowState.Completed, "completion");
+    }
+
     // ---- the controller and the command line agree ------------------------------------------------------------------------------------
 
     [Fact]
@@ -309,14 +380,14 @@ public sealed class ExecutionBindingControllerTests
     {
         using var viaController = NewHarness();
         await using var controller = await SupervisedController.StartAsync(viaController);
-        var controllerRun = IdOf(await controller.SendAsync(Start(viaController, new() { ["root"] = "claude-review" })));
+        var controllerRun = IdOf(await controller.SendAsync(Start(viaController, new() { ["primary"] = "claude-review" })));
         await controller.WaitForAsync(controllerRun, t => t.State == WorkflowState.Completed, "completion");
 
         using var viaCli = NewHarness();
-        Assert.Equal(0, await viaCli.RunAsync("run", "task", "--profile", "claude-review"));
+        Assert.Equal(0, await viaCli.RunAsync("run", "task", "--primary-profile", "claude-review"));
 
-        var fromController = (await LoadAsync(viaController, controllerRun)).RoleBindings[new RoleId("root")];
-        var fromCli = (await LoadAsync(viaCli, viaCli.PrintedRunId())).RoleBindings[new RoleId("root")];
+        var fromController = (await LoadAsync(viaController, controllerRun)).RoleBindings[new RoleId("primary")];
+        var fromCli = (await LoadAsync(viaCli, viaCli.PrintedRunId())).RoleBindings[new RoleId("primary")];
         Assert.Equal(fromCli.Profile.Id, fromController.Profile.Id);
         Assert.Equal(fromCli.Execution, fromController.Execution);
     }
@@ -329,18 +400,18 @@ public sealed class ExecutionBindingControllerTests
         harness.Factory.Signals.ReviewByCall[1] = new AgentReviewSubmission("PASS", "Nothing blocks.", [], null);
         await using var controller = await SupervisedController.StartAsync(harness);
 
-        var run = await harness.RunSeparatelyAsync("run", "Expose", "--profile", "claude-review");
+        var run = await harness.RunSeparatelyAsync("run", "Expose", "--primary-profile", "claude-review");
         Assert.Equal(0, run.Exit);
         var runId = Assert.Single(new RunStore(harness.Home).ListRunIds());
         var waiting = await controller.WaitForAsync(runId, t => t.State == WorkflowState.Blocked && t.MissingBindings.Count > 0, "the missing reviewer binding");
         await UntilAsync(() => controller.Supervisor.ActiveRuns == 0);
-        Assert.Equal("sonnet", Binding(waiting, "root").Configuration!.Model);          // the flag reached the controller as a typed binding
+        Assert.Equal("sonnet", Binding(waiting, "primary").Configuration!.Model);          // the flag reached the controller as a typed binding
 
         var bind = await harness.RunSeparatelyAsync("bind", runId.ToString(), "--role", "reviewer", "--profile", "claude-main");
         Assert.Equal(0, bind.Exit);
         Assert.Equal("opus", Binding(await controller.ReadAsync(runId), "reviewer").Configuration!.Model);
 
-        var conflicting = await harness.RunSeparatelyAsync("bind", runId.ToString(), "--role", "reviewer", "--profile", "claude-review");
+        var conflicting = await harness.RunSeparatelyAsync("bind", runId.ToString(), "--role", "primary", "--profile", "claude-main");
         Assert.Equal(18, conflicting.Exit);                                              // the same exit code the direct path uses
         Assert.Contains("already_bound", conflicting.Error + conflicting.Out);
 

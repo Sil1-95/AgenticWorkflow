@@ -47,12 +47,19 @@ internal sealed class HcClient
     public async Task<JsonElement> StopServerAsync(CancellationToken cancellationToken = default) =>
         await RunJsonAsync(["server", "stop", "--json"], _options.CommandTimeout, cancellationToken).ConfigureAwait(false);
 
-    public async Task<IReadOnlyList<HerdrTerminal>> ListAsync(bool includeFinished = false, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<HerdrTerminal>> ListAsync(bool includeFinished = false, CancellationToken cancellationToken = default)
+        => ListAsync(includeFinished, new Dictionary<string, string>(), cancellationToken);
+
+    /// <summary>The terminals that carry all of <paramref name="labels"/>.</summary>
+    public async Task<IReadOnlyList<HerdrTerminal>> ListAsync(bool includeFinished, IReadOnlyDictionary<string, string> labels, CancellationToken cancellationToken = default)
     {
         var args = new List<string> { "ls", "--json" };
 
         if (includeFinished)
             args.Add("--all");
+
+        foreach (var (key, value) in labels)
+            args.AddRange(["--label", $"{key}={value}"]);
 
         var root = await RunJsonAsync(args, _options.CommandTimeout, cancellationToken).ConfigureAwait(false);
 

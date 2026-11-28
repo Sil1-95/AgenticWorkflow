@@ -1,6 +1,7 @@
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.ReadModel;
@@ -24,7 +25,7 @@ namespace AgenticWorkflow.Application.ReadModel;
 public sealed record TaskReadModel
 {
     /// <summary>The schema this build produces. See the compatibility rule on <see cref="TaskReadModel"/>.</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     public required int SchemaVersion { get; init; }
 
@@ -89,6 +90,21 @@ public sealed record TaskReadModel
     /// <summary>What can be done about a BLOCKED task; null in every other state.</summary>
     public required RecoveryView? Recovery { get; init; }
 
+    /// <summary>How the task's execution may be composed, chosen when the task was created. It alone says whether a Worker may exist.</summary>
+    public ExecutionStrategy ExecutionStrategy { get; init; }
+
+    /// <summary>Whose turn the writable work is: <c>worker</c> while a delegation is active, otherwise <c>primary</c>. Null once the task is terminal.</summary>
+    public string? Executor { get; init; }
+
+    /// <summary>
+    /// The four roles of a task, in order, each with the profile selected for it and whether it ever materialized. A selected profile says only which one would be
+    /// used: it starts nothing.
+    /// </summary>
+    public IReadOnlyList<RoleView> Roles { get; init; } = [];
+
+    /// <summary>Every delegation of execution from the Primary to a Worker, oldest first. At most one is active.</summary>
+    public IReadOnlyList<DelegationView> Delegations { get; init; } = [];
+
     /// <summary>The explicit ROLE to PROFILE bindings, ordered by role. A role that is absent is unbound: there is no fallback.</summary>
     public required IReadOnlyList<RoleBindingView> Bindings { get; init; }
 
@@ -117,7 +133,7 @@ public enum WorkflowStage
     /// <summary>The HOW is being proposed, revised or decided.</summary>
     How,
 
-    /// <summary>The implementer owes an implementation (a first one, or a repair).</summary>
+    /// <summary>The working agent owes an implementation (a first one, or a repair).</summary>
     Implement,
 
     /// <summary>The current implementation awaits the controller's verification.</summary>
@@ -163,6 +179,9 @@ public enum StageReason
     /// <summary>The agent is acting on a human decision (an answer, an approval or requested changes) under the semantic revision it created.</summary>
     HumanInputBeingActedOn,
 
+    /// <summary>The task requires delegated execution and the Primary has not delegated the current semantics yet.</summary>
+    ExecutionNotYetDelegated,
+
     /// <summary>No implementation exists yet and nothing prevents one.</summary>
     InitialImplementation,
 
@@ -172,22 +191,22 @@ public enum StageReason
     /// <summary>The current implementation has no verification yet.</summary>
     AwaitingVerification,
 
-    /// <summary>The current implementation's verification failed; the implementer owes a repair.</summary>
+    /// <summary>The current implementation's verification failed; the working agent owes a repair.</summary>
     VerificationFailed,
 
     /// <summary>The independent review of the verified implementation is due.</summary>
     ReviewDue,
 
-    /// <summary>The independent review required changes; the implementer owes a repair.</summary>
+    /// <summary>The independent review required changes; the working agent owes a repair.</summary>
     ReviewFindingsOwed,
 
-    /// <summary>PROVE is required and the implementer owes the Proof Contract.</summary>
+    /// <summary>PROVE is required and the working agent owes the Proof Contract; nothing is implemented until it exists.</summary>
     ProofContractOwed,
 
     /// <summary>The independent proof of the verified (and reviewed) implementation is due.</summary>
     ProveDue,
 
-    /// <summary>The independent proof did not pass; the implementer owes a repair.</summary>
+    /// <summary>The independent proof did not pass; the working agent owes a repair.</summary>
     ProofFindingsOwed,
 
     /// <summary>The work is ready for the human's ACCEPT and the gate has not been opened yet.</summary>
@@ -214,9 +233,6 @@ public enum RequirementOrigin
 public sealed record RequirementsView
 {
     public required AcceptanceRequirement Acceptance { get; init; }
-
-    /// <summary>True for a task recorded before the acceptance requirement existed; it keeps the completion rules it was created under.</summary>
-    public required bool PredatesAcceptanceRequirement { get; init; }
 
     public required StageRequirementView What { get; init; }
 
@@ -302,6 +318,27 @@ public sealed record ImplementationRevisionView
 
     /// <summary>True when it was produced against the semantic revision the task stands under now.</summary>
     public required bool TargetsCurrentSemantics { get; init; }
+
+    /// <summary>
+    /// The Primary's conclusion that no project change is required, when this revision is the unchanged state that conclusion is about; null for a changed
+    /// implementation. Such a revision is not implemented work. It is current exactly while it is <see cref="IsLatest"/> and the implementation is current.
+    /// </summary>
+    public NoChangeView? NoChange { get; init; }
+}
+
+/// <summary>An explicit conclusion that the task needs no project change. The words are the agent's claim: checks and gates apply to the state it names.</summary>
+public sealed record NoChangeView
+{
+    /// <summary><c>already_satisfied</c> or <c>no_project_change_required</c>.</summary>
+    public required NoChangeCategory Category { get; init; }
+
+    public required string Rationale { get; init; }
+
+    public required string Evidence { get; init; }
+
+    public required string PrimaryProfile { get; init; }
+
+    public required int Turn { get; init; }
 }
 
 public sealed record VerificationView
@@ -309,7 +346,10 @@ public sealed record VerificationView
     /// <summary>Whether the latest implementation has a verification, and whether that verification still describes the task.</summary>
     public required EvidenceCurrency Currency { get; init; }
 
-    /// <summary>The outcome of the latest implementation's latest verification; null when it has none.</summary>
+    /// <summary>
+    /// The outcome of the latest implementation's latest verification; null when it has none. <c>unavailable</c> means nothing was run because the project defines no check:
+    /// it is not a pass.
+    /// </summary>
     public required VerificationOutcome? Outcome { get; init; }
 
     /// <summary>The run that counts now, or null. It is one of <see cref="Runs"/>.</summary>
@@ -477,9 +517,6 @@ public enum AcceptState
 
     /// <summary>The task ended (cancelled or failed) without an acceptance.</summary>
     NotAccepted,
-
-    /// <summary>The task completed before the ACCEPT gate existed; no acceptance was recorded.</summary>
-    NotRecorded,
 }
 
 public sealed record CompletionView
@@ -499,10 +536,10 @@ public sealed record CompletionView
 /// <summary>Why a task is BLOCKED, classified from the recorded reason.</summary>
 public enum BlockKind
 {
-    /// <summary>The agent's runtime failed during a human-requested continuation; the work can be continued.</summary>
+    /// <summary>The agent's runtime failed while work that can be retried was pending; the work can be continued.</summary>
     RecoverableContinuation,
 
-    /// <summary>The agent's runtime failed during its first attempt; nothing is recoverable in place.</summary>
+    /// <summary>The agent's runtime failed and nothing can be retried in place.</summary>
     RuntimeFailure,
 
     /// <summary>The controller's verification was still failing after the permitted turns.</summary>
@@ -529,7 +566,13 @@ public enum BlockKind
     /// <summary>The agent needed a person in its own interface and its session ended before anyone answered.</summary>
     NativeInteractionUnavailable,
 
-    /// <summary>Recorded for a reason this model does not classify (an older or newer history).</summary>
+    /// <summary>The task requires delegated execution, and the Primary changed the workspace or did not delegate.</summary>
+    ExecutionStrategyViolated,
+
+    /// <summary>The agent left the project unchanged and did not conclude that no change is required.</summary>
+    NoProjectChangeObserved,
+
+    /// <summary>Recorded for a reason this model does not classify.</summary>
     Other,
 }
 
@@ -576,6 +619,54 @@ public sealed record PendingWorkView
     public required Guid? ProofId { get; init; }
 }
 
+/// <summary>
+/// One delegation of execution: who handed it to whom under which semantic revision, by whose authority, why, and the brief. Display data; it approves and
+/// verifies nothing. Conversation and session identifiers are not part of it.
+/// </summary>
+public sealed record DelegationView
+{
+    public required int SemanticOrdinal { get; init; }
+
+    public required string PrimaryProfile { get; init; }
+
+    public required string WorkerProfile { get; init; }
+
+    public required DelegationOrigin Origin { get; init; }
+
+    public required DelegationReasonCategory ReasonCategory { get; init; }
+
+    public required string Reason { get; init; }
+
+    public required string Brief { get; init; }
+
+    public required int Turn { get; init; }
+
+    /// <summary>True when execution is under this delegation now: it is the latest, of the current semantic revision, and was not handed back.</summary>
+    public required bool IsActive { get; init; }
+
+    /// <summary>Why the Worker handed the delegation back; null when it did not.</summary>
+    public required string? HandbackReason { get; init; }
+}
+
+/// <summary>One of the task's roles: the profile selected for it and whether it ever materialized.</summary>
+public sealed record RoleView
+{
+    /// <summary><c>primary</c>, <c>worker</c>, <c>reviewer</c> or <c>prover</c>.</summary>
+    public required string Role { get; init; }
+
+    /// <summary>The selected profile's id; null while none is selected. The binding's full configuration is in <see cref="TaskReadModel.Bindings"/>.</summary>
+    public required string? Profile { get; init; }
+
+    /// <summary>
+    /// True once the role ever materialized, which fixes its binding: the Primary always (the task is its own), any other role once an agent conversation started
+    /// as its instance (or the history shows it took part). While false, a person may bind the role to another profile.
+    /// </summary>
+    public required bool Materialized { get; init; }
+
+    /// <summary>The latest agent conversation recorded as the role's instance (its native reference, or the runtime's session id); null when none is recorded.</summary>
+    public required string? Session { get; init; }
+}
+
 public sealed record RoleBindingView
 {
     public required string Role { get; init; }
@@ -585,11 +676,8 @@ public sealed record RoleBindingView
     /// <summary>The ordinal of the semantic revision the binding was made under.</summary>
     public required int BoundAtSemanticOrdinal { get; init; }
 
-    /// <summary>
-    /// The harness, model and reasoning the profile runs with, as recorded when the role was bound. Null for a binding recorded before execution configuration existed
-    /// (the run keeps launching exactly as it always did); a consumer must not infer one from the profile's name.
-    /// </summary>
-    public required ExecutionConfigurationView? Configuration { get; init; }
+    /// <summary>The harness, model and reasoning the profile runs with, as recorded when the role was bound; a consumer must not infer them from the profile's name.</summary>
+    public required ExecutionConfigurationView Configuration { get; init; }
 }
 
 /// <summary>A role the task needs and has no binding for.</summary>
@@ -597,7 +685,10 @@ public sealed record MissingBindingView
 {
     public required string Role { get; init; }
 
-    /// <summary>Why the role is needed now: <c>work_requires_root</c>, <c>review_required</c> or <c>prove_required</c>. An open set of stable codes.</summary>
+    /// <summary>
+    /// Why the role is needed now: <c>work_requires_primary</c>, <c>delegation_required</c>, <c>delegation_requested</c>, <c>review_required</c> or
+    /// <c>prove_required</c>. An open set of stable codes.
+    /// </summary>
     public required string Reason { get; init; }
 
     /// <summary>The capabilities any profile bound to this role must provide.</summary>
@@ -616,7 +707,7 @@ public sealed record ProfileView
 /// <summary>The exact execution configuration of a binding. Every field is an open string: none of them is a closed list of known values.</summary>
 public sealed record ExecutionConfigurationView
 {
-    public required string? Harness { get; init; }
+    public required string Harness { get; init; }
 
     public required string? Model { get; init; }
 

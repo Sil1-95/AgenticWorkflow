@@ -12,7 +12,7 @@ namespace AgenticWorkflow.Runtime.Herdr.Tests.Live;
 [Trait("Category", "LiveClaudeSession")]
 public sealed class ClaudeSameSessionLiveTests
 {
-    private static readonly ProfileId Profile = new("claude-code-local");
+    private static readonly ProfileId Profile = new("claude-default");
 
     [LiveFact(LiveFactAttribute.ClaudeSessionVariable)]
     public async Task Two_turns_in_one_persistent_native_session_share_context_and_the_turn_counter_advances()

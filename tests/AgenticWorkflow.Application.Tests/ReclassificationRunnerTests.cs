@@ -43,7 +43,7 @@ public sealed class ReclassificationRunnerTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -75,7 +75,7 @@ public sealed class ReclassificationRunnerTests
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
-        rig.Baselines.GatesNow = () => rig.H.Store.History(Fixture.TaskOne).Count(e => e.Payload is GateOpened);
+        rig.Baselines.Observe(h);
         return rig;
     }
 
@@ -329,7 +329,7 @@ public sealed class ReclassificationRunnerTests
         var implementation = Assert.Single(task.ImplementationRevisions);
         Assert.False(task.IsImplementationCurrent);
         Assert.True(task.IsVerificationStale);
-        Assert.False(task.HasCurrentPassingVerification);
+        Assert.False(task.HasCurrentJudgeableVerification);
         Assert.Equal(AgenticWorkflow.Core.Verification.VerificationOutcome.Failed, VerificationOutcomeOf(task, implementation.Id));   // kept exactly as recorded
         Assert.Equal(1, rig.Events<ReclassificationRecorded>());
     }
@@ -352,7 +352,7 @@ public sealed class ReclassificationRunnerTests
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
         var implementation = Assert.Single(task.ImplementationRevisions);
         Assert.Equal(task.CurrentSemanticRevisionId, implementation.SemanticRevisionId);   // fresh, bound to the revision that includes the approval
-        Assert.True(task.HasCurrentPassingVerification);
+        Assert.True(task.HasCurrentJudgeableVerification);
         Assert.Null(task.ActiveReclassification);
         Assert.False(task.HasProvisionalWork);
 

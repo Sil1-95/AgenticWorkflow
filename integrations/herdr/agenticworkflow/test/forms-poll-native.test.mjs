@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initChoices, initDraft, newTaskContext, newTaskRequest, newTaskWarnings, splitArguments } from "../lib/forms.js";
+import { newTaskContext, newTaskRequest, validateNewTask } from "../lib/forms.js";
+import { initDraft, projectChoices, rowRef, splitArguments } from "../lib/project-form.js";
 import { PendingCommand, Poller, listFingerprint } from "../lib/poll.js";
 import { attachArgv, nativeCard, startupHint } from "../lib/native.js";
 import { controllerNotice, newNotifications, signalOf } from "../lib/notify.js";
@@ -9,16 +10,16 @@ import { TASK_ID, summary, task, whatTask } from "./fixtures.js";
 const inspection = (o = {}) => ({
   workspace: "C:/proj",
   workspaceExists: true,
-  configPath: "C:/proj/agenticworkflow.json",
+  configPath: "C:/proj/.aw/agenticworkflow.json",
   configState: "ready",
   problems: [],
-  project: { toolchain: "dotnet", acceptance: "human", maxTurns: 6, rootProfile: "claude-code-local", reviewerProfile: null, proverProfile: null, checks: [], writable: ["src"], protected: [], allowCommands: [], hasOperatingNotes: false },
+  project: { toolchain: "dotnet", acceptance: "human", maxTurns: 6, configVersion: 2, roles: { primary: "claude-default" }, executionStrategy: "adaptive", checks: [], writable: ["src"], protected: [], allowCommands: [], hasOperatingNotes: false },
   profiles: [
-    { id: "claude-code-local", harness: "claude-code", model: null, reasoning: null, builtIn: true, usable: true, problems: [] },
-    { id: "pi-local", harness: "pi", model: "qwen", reasoning: "low", builtIn: false, usable: true, problems: [] },
-    { id: "pi-bad", harness: "pi", model: null, reasoning: null, builtIn: false, usable: false, problems: ["pi is not installed"] },
+    { id: "claude-default", harness: "claude-code", model: null, reasoning: null, usable: true, problems: [] },
+    { id: "pi-local", harness: "pi", model: "qwen", reasoning: "low", usable: true, problems: [] },
+    { id: "pi-bad", harness: "pi", model: null, reasoning: null, usable: false, problems: ["pi is not installed"] },
   ],
-  suggestions: { toolchain: "dotnet", evidence: ["App.sln"], checks: [{ id: "build", executable: "dotnet", arguments: ["build", "App.sln"], timeoutSeconds: 900 }], protected: ["agenticworkflow.json"] },
+  suggestions: { toolchain: "dotnet", evidence: ["App.sln"], checks: [{ id: "build", executable: "dotnet", arguments: ["build", "App.sln"], timeoutSeconds: 900 }] },
   prerequisites: [],
   harnesses: ["claude-code", "pi"],
   toolchains: ["dotnet", "flutter", "custom"],
@@ -26,13 +27,17 @@ const inspection = (o = {}) => ({
   ...o,
 });
 
+/** A setup form's profiles: one of Claude Code's own settings, selected for the Primary. */
+const claudeOnly = { profiles: [{ key: "p1", name: "claude-default", harness: "claude-code", model: "", reasoning: "" }], primary: rowRef("p1") };
+
 // ---- New Task ---------------------------------------------------------------------------------------------------------------------
 
 test("New Task context: profiles are shown profile → harness → model → reasoning with native defaults", () => {
   const ctx = newTaskContext(inspection());
   assert.equal(ctx.ready, true);
-  assert.equal(ctx.profiles[0].label, "claude-code-local → Claude Code → native default → native default");
+  assert.equal(ctx.profiles[0].label, "claude-default → Claude Code → native default → native default");
   assert.equal(ctx.profiles[1].label, "pi-local → Pi → qwen → low");
+  assert.deepEqual(ctx.profiles.map((p) => p.id), ["claude-default", "pi-local", "pi-bad"], "exactly the project's profiles are offered");
 });
 
 test("a project with no config or an invalid one sends the person to initialize, not to a form", () => {
@@ -45,97 +50,101 @@ test("a project with no config or an invalid one sends the person to initialize,
 
 test("New Task refuses a profile that cannot run and never substitutes another", () => {
   const ctx = newTaskContext(inspection());
-  const r = newTaskRequest(ctx, { objective: "do", root: "pi-bad", acceptance: "human" });
+  const r = newTaskRequest(ctx, { objective: "do", primary: "pi-bad", worker: "pi-local", acceptance: "human" });
   assert.equal(r.ok, false);
   assert.match(r.reason, /pi is not installed/);
-  assert.equal(newTaskRequest(ctx, { objective: "do", root: "", acceptance: "human" }).ok, false, "no implementer profile, no task: the root profile is not defaulted");
-  assert.equal(newTaskRequest(ctx, { objective: "do", root: "ghost" }).ok, false);
+  assert.equal(newTaskRequest(ctx, { objective: "do", primary: "", worker: "pi-local", acceptance: "human" }).ok, false, "no Primary profile, no task: it is not defaulted");
+  assert.equal(newTaskRequest(ctx, { objective: "do", primary: "pi-local", worker: "", acceptance: "human" }).ok, true, "a Worker is optional");
+  assert.equal(newTaskRequest(ctx, { objective: "do", primary: "ghost" }).ok, false);
 });
 
 test("New Task binds exactly the chosen profiles for each role", () => {
   const ctx = newTaskContext(inspection());
-  const r = newTaskRequest(ctx, { objective: "do", root: "pi-local", reviewer: "claude-code-local", acceptance: "human", requireReview: true });
-  assert.deepEqual(r.request.bindings, { root: "pi-local", reviewer: "claude-code-local" });
+  const r = newTaskRequest(ctx, { objective: "do", primary: "claude-default", worker: "pi-local", reviewer: "claude-default", acceptance: "human", requireReview: true });
+  assert.deepEqual(r.request.bindings, { primary: "claude-default", worker: "pi-local", reviewer: "claude-default" });
   assert.equal(r.request.workspace, "C:/proj");
   assert.equal(r.request.requireReview, true);
   assert.equal(r.request.acceptance, "human_required");
 });
 
-test("a required stage with no profile is warned about before sending", () => {
-  assert.equal(newTaskWarnings({ requireReview: true }).length, 1);
-  assert.equal(newTaskWarnings({ requireReview: true, reviewer: "x", requireProve: true }).length, 1);
-  assert.equal(newTaskWarnings({}).length, 0);
+test("a required stage with no profile holds the task back beside its role", () => {
+  const ctx = newTaskContext(inspection());
+  const wrong = (form) => validateNewTask(ctx, { objective: "do", primary: "pi-local", acceptance: "human", ...form }).map((e) => e.field);
+  assert.deepEqual(wrong({ requireReview: true }), ["reviewer"]);
+  assert.deepEqual(wrong({ requireReview: true, reviewer: "pi-local", requireProve: true }), ["prover"]);
+  assert.deepEqual(wrong({}), []);
 });
 
 // ---- Initialize -------------------------------------------------------------------------------------------------------------------
 
-test("init draft offers detected values as suggestions and chooses nothing", () => {
+test("init draft offers detected values and the starter profile as suggestions and decides nothing else", () => {
   const d = initDraft(inspection({ configState: "missing", project: null }));
   assert.equal(d.toolchain, "dotnet");
   assert.equal(d.checks[0].executable, "dotnet");
-  assert.equal(d.root, "");
+  assert.equal(d.primary, rowRef(d.profiles[0].key));
+  assert.equal(d.worker, "");
   assert.equal(d.acceptance, "");
+  assert.equal(d.executionStrategy, "adaptive");
   assert.deepEqual(d.writable, []);
-  assert.deepEqual(d.profiles, []);
+  assert.deepEqual(d.profiles.map((p) => p.name), ["claude-default"]);
 });
 
 test("init refuses until the person has decided everything that matters", () => {
-  const r = initChoices(inspection(), { toolchain: "", checks: [], writable: [], acceptance: "", profiles: [], root: "" });
+  const r = projectChoices(inspection(), { toolchain: "", checks: [], writable: [], acceptance: "", profiles: [], primary: "" });
   assert.equal(r.ok, false);
   const text = r.problems.join("\n");
   assert.match(text, /toolchain/);
   assert.match(text, /verification check/);
   assert.match(text, /writable/);
   assert.match(text, /ACCEPT/);
-  assert.match(text, /implementer runs under/);
+  assert.match(text, /Primary runs under/);
 });
 
 test("init builds typed choices from the confirmed form and does not invent anything", () => {
-  const r = initChoices(inspection(), {
+  const r = projectChoices(inspection(), {
     toolchain: "dotnet",
-    checks: [{ id: "build", executable: "dotnet", arguments: splitArguments("build App.sln"), timeoutSeconds: 600 }],
+    checks: [{ key: "c1", name: "build", executable: "dotnet", arguments: splitArguments("build App.sln"), timeout: "600" }],
     writable: ["src", "tests"],
-    protectedPaths: ["agenticworkflow.json"],
+    protectedPaths: ["docs/decisions"],
     acceptance: "human",
-    profiles: [{ id: "pi-local", harness: "pi", model: "", reasoning: "", description: "" }],
-    root: "pi-local",
-    reviewer: "claude-code-local",
+    profiles: [{ key: "p1", name: "pi-local", harness: "pi", model: "", reasoning: "" }, { key: "p2", name: "claude-default", harness: "claude-code", model: "", reasoning: "" }],
+    primary: rowRef("p1"),
+    reviewer: rowRef("p2"),
     prover: "",
   });
   assert.equal(r.ok, true, r.problems?.join());
-  assert.deepEqual(r.choices.profiles, [{ id: "pi-local", harness: "pi", model: undefined, reasoning: undefined, description: undefined }]);
-  assert.equal(r.choices.profile, "pi-local");
-  assert.equal(r.choices.reviewerProfile, "claude-code-local");
-  assert.equal(r.choices.proverProfile, undefined);
+  assert.deepEqual(r.choices.profiles, ["pi-local", "claude-default"].map((id) => ({ id, harness: id === "pi-local" ? "pi" : "claude-code", model: undefined, reasoning: undefined, description: undefined })));
+  assert.deepEqual(r.choices.roles, { primary: "pi-local", worker: undefined, reviewer: "claude-default", prover: undefined });
   assert.deepEqual(r.choices.verification[0].arguments, ["build", "App.sln"]);
   const wire = JSON.parse(JSON.stringify(r.choices));
   assert.equal("model" in wire.profiles[0], false, "no model is sent unless the person chose one");
 });
 
 test("a custom toolchain is chosen like any other and brings only the checks the person typed", () => {
-  const r = initChoices(inspection(), {
+  const r = projectChoices(inspection(), {
     toolchain: "custom",
-    checks: [{ id: "tests", executable: "make", arguments: splitArguments("verify"), timeoutSeconds: 600 }],
+    checks: [{ key: "c1", name: "tests", executable: "make", arguments: splitArguments("verify"), timeout: "600" }],
     writable: ["Assets"],
     protectedPaths: [],
     acceptance: "human",
-    profiles: [],
-    root: "claude-code-local",
+    ...claudeOnly,
   });
   assert.equal(r.ok, true, r.problems?.join());
   assert.equal(r.choices.toolchain, "custom");
   assert.deepEqual(r.choices.verification.map((c) => c.id), ["tests"]);
-  const unknown = initChoices(inspection(), { toolchain: "unity", checks: [{ id: "a", executable: "x" }], writable: ["src"], acceptance: "none", profiles: [], root: "claude-code-local" });
+  const unknown = projectChoices(inspection(), { toolchain: "unity", checks: [{ key: "c1", name: "a", executable: "x" }], writable: ["src"], acceptance: "none", ...claudeOnly });
   assert.match(unknown.problems.join(), /not a supported toolchain/);
 });
 
 test("init refuses duplicate check ids, unknown profiles and unsupported harnesses", () => {
-  const base = { toolchain: "dotnet", writable: ["src"], acceptance: "none", root: "claude-code-local", profiles: [] };
-  const dup = initChoices(inspection(), { ...base, checks: [{ id: "a", executable: "x" }, { id: "A", executable: "y" }] });
+  const base = { toolchain: "dotnet", writable: ["src"], acceptance: "none", ...claudeOnly };
+  const one = [{ key: "c1", name: "a", executable: "x" }];
+  const dup = projectChoices(inspection(), { ...base, checks: [...one, { key: "c2", name: "A", executable: "y" }] });
   assert.match(dup.problems.join(), /Two checks/);
-  const unknown = initChoices(inspection(), { ...base, root: "ghost", checks: [{ id: "a", executable: "x" }] });
-  assert.match(unknown.problems.join(), /not defined/);
-  const harness = initChoices(inspection(), { ...base, checks: [{ id: "a", executable: "x" }], profiles: [{ id: "p", harness: "codex" }] });
+  const unknown = projectChoices(inspection(), { ...base, primary: rowRef("ghost"), checks: one });
+  assert.match(unknown.problems.join(), /removed or has no name/);
+  const harness = projectChoices(inspection(), { ...base, checks: one, profiles: [{ key: "p1", name: "p", harness: "codex" }] });
+  assert.equal(harness.ok, false);
   assert.match(harness.problems.join(), /supported harness/);
 });
 
@@ -194,10 +203,67 @@ test("a slow poll is not stacked", async () => {
   let calls = 0;
   const p = new Poller({ fetchList: async () => (calls++, await gate, listOk()), fetchTask: async () => ({ ok: true, value: {} }), onChange: () => {} });
   const first = p.tick();
-  await p.tick();
+  const second = p.tick();
   assert.equal(calls, 1);
   release();
+  await Promise.all([first, second]);
+  assert.equal(calls, 1);
+});
+
+// The open task after ACCEPT: a poll that was already reading when the decision was sent must neither be shown nor make the refresh that follows the decision a no-op.
+test("a decision sent while a poll is reading is reflected by the refresh that follows it", async () => {
+  const waiting = { ...task(), state: "awaiting_human", streamVersion: 10 };
+  const accepted = { ...task(), state: "completed", pendingRequest: null, streamVersion: 11 };
+  let current = waiting;
+  let release;
+  let held = null;
+  const changes = [];
+  const p = new Poller({
+    fetchList: async () => listOk(summary({ streamVersion: current.streamVersion })),
+    // reads what is true when it is asked, but may answer late
+    fetchTask: async () => {
+      const read = { ok: true, value: { task: current } };
+      if (held) await held;
+      return read;
+    },
+    onChange: (c) => changes.push(c),
+  });
+  p.openTask(TASK_ID);
+  held = new Promise((r) => (release = r));
+  const slow = p.tick();
+  await new Promise((r) => setImmediate(r));
+
+  current = accepted;
+  held = null;
+  p.invalidate();
+  const refresh = p.tick();
+  release();
+  await refresh;
+
+  assert.equal(changes.at(-1).task.state, "completed");
+  assert.ok(changes.every((c) => c.task?.state !== "awaiting_human"), "what was read before the decision is never shown after it");
+  await slow;
+});
+
+test("a task that is read late is never shown in place of the one opened since", async () => {
+  let release;
+  const held = new Promise((r) => (release = r));
+  const changes = [];
+  const p = new Poller({
+    fetchList: async () => listOk(summary({ taskId: "a" }), summary({ taskId: "b" })),
+    fetchTask: async (id) => {
+      if (id === "a") await held;
+      return { ok: true, value: { task: { ...task(), taskId: id } } };
+    },
+    onChange: (c) => changes.push(c),
+  });
+  p.openTask("a");
+  const first = p.tick();
+  await new Promise((r) => setImmediate(r));
+  p.openTask("b");
+  release();
   await first;
+  assert.deepEqual(changes.filter((c) => c.task).map((c) => c.task.taskId), ["b"]);
 });
 
 test("invalidate makes the next poll report everything again", async () => {
@@ -240,7 +306,7 @@ test("native card: Claude Code working, session available to open", () => {
 });
 
 test("native card: Pi blocked in its own session is native interaction required", () => {
-  const t = task({ bindings: [{ role: "root", profile: { id: "pi-local" }, configuration: { harness: "pi", model: null, reasoning: null } }] });
+  const t = task({ bindings: [{ role: "primary", profile: { id: "pi-local" }, configuration: { harness: "pi", model: null, reasoning: null } }] });
   const card = nativeCard(t, { available: true, agentState: "blocked", agentMessage: "Permission needed" });
   assert.equal(card.harness, "Pi");
   assert.equal(card.status, "waiting for you");
@@ -261,13 +327,26 @@ test("native card: no live agent gives a plain reason and no open action", () =>
   assert.match(card.unavailableReason, /No process/);
 });
 
-test("Pi startup hint appears only for a quiet Pi session, never for Claude Code", () => {
-  const pi = task({ bindings: [{ role: "root", profile: { id: "p" }, configuration: { harness: "pi" } }] });
-  const idle = { available: true, agentState: "idle" };
-  assert.match(startupHint(pi, idle, 40), /trust this project/);
-  assert.equal(startupHint(pi, idle, 5), null);
-  assert.equal(startupHint(pi, { available: true, agentState: "working" }, 90), null);
-  assert.equal(startupHint(task(), idle, 90), null);
+test("Pi startup hint appears only for a Pi session that has reported nothing for a while, never for Claude Code", () => {
+  const pi = task({ bindings: [{ role: "primary", profile: { id: "p" }, configuration: { harness: "pi" } }] });
+  const silent = { available: true, agentState: null };
+  assert.match(startupHint(pi, silent, 40), /trust this project/);
+  assert.match(startupHint(pi, silent, 40, [{ role: "primary", state: null }]), /trust this project/);
+  assert.equal(startupHint(pi, silent, 5), null);
+  assert.equal(startupHint(pi, { available: false }, 90), null);
+  assert.equal(startupHint(task(), silent, 90), null);
+});
+
+test("Pi startup hint is gone once the conversation has reported any state, in the description or in Herdr's own listing", () => {
+  const pi = task({ bindings: [{ role: "primary", profile: { id: "p" }, configuration: { harness: "pi" } }] });
+  const silent = { available: true, agentState: null };
+  for (const state of ["working", "blocked", "idle", "done"]) {
+    assert.equal(startupHint(pi, { available: true, agentState: state }, 90), null, `described ${state}`);
+    // A resumed agent can be visibly working while the last description is still the one taken as it started.
+    assert.equal(startupHint(pi, silent, 90, [{ role: "primary", state }]), null, `listed ${state}`);
+  }
+  // Another role's agent says nothing about this conversation.
+  assert.match(startupHint(pi, silent, 90, [{ role: "reviewer", state: "idle" }]), /trust this project/);
 });
 
 test("attach argv validates the task id before it becomes an argument", () => {

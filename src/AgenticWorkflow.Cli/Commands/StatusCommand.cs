@@ -11,6 +11,7 @@ using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 using AgenticWorkflow.Persistence.Sqlite;
 
@@ -101,6 +102,7 @@ internal sealed class StatusCommand(CliServices services)
 
         ReviewText.AppendRequirement(text, task);
         ProofText.AppendRequirement(text, task);
+        AppendComposition(text, task);
 
         if (task.LatestWhatGate is { } latestWhat)
             text.AppendLine($"WHAT: {RunReportRenderer.StageState(task, latestWhat)}");
@@ -111,11 +113,13 @@ internal sealed class StatusCommand(CliServices services)
         var semantic = task.CurrentSemanticRevision;
         text.AppendLine($"Semantic revision: {semantic.Ordinal} ({semantic.Kind})");
 
-        text.AppendLine(task.Reclassifications.IsEmpty
+        text.AppendLine(task.Reclassifications.IsEmpty && task.CurrentNoChange is null
             ? task.CurrentImplementationRevision is { } implementation
                 ? $"Implementation: {Format.ShortFingerprint(implementation.Fingerprint.Value)}{(implementation.SemanticRevisionId == task.CurrentSemanticRevisionId ? string.Empty : " (targets an earlier semantic revision)")}"
                 : "Implementation: none recorded"
             : $"Implementation: {RunReportRenderer.ImplementationState(task)}");
+
+        NoChangeSection.Append(text, task);
 
         text.AppendLine($"Verification rounds: {task.Verifications.Length}");
 
@@ -123,7 +127,7 @@ internal sealed class StatusCommand(CliServices services)
         {
             text.AppendLine(task.IsVerificationStale
                 ? $"Verification: STALE {verification.Outcome.ToString().ToUpperInvariant()} (for an implementation that is no longer current; it cannot complete the run)"
-                : $"Verification: {verification.Outcome.ToString().ToUpperInvariant()}");
+                : $"Verification: {verification.Outcome.ToString().ToUpperInvariant()}{UnverifiedNote(verification.Outcome)}");
             RunReportRenderer.AppendChecks(text, verification);
         }
         else
@@ -153,7 +157,7 @@ internal sealed class StatusCommand(CliServices services)
         var recoverable = RecoverableContinuation.Find(task);
 
         if (recoverable is not null)
-            AppendRecoverableContinuation(text, store, runId, recoverable, recorded);
+            AppendRecoverableContinuation(text, store, runId, task, recoverable, recorded);
         else
             AppendExecutionState(text, store, runId, task);
 
@@ -161,6 +165,34 @@ internal sealed class StatusCommand(CliServices services)
 
         return text.ToString();
     }
+
+    /// <summary>Who may do the work and who does it now: the strategy, the Worker's selection (which starts nothing by itself) and where execution stands.</summary>
+    private static void AppendComposition(StringBuilder text, WorkflowTask task)
+    {
+        text.AppendLine($"Execution strategy: {ExecutionStrategyWords.Describe(task.ExecutionStrategy)}");
+
+        if (task.PrimaryBinding is { } primary)
+            text.AppendLine($"Primary: profile '{primary.Profile.Id}'");
+
+        if (task.WorkerBinding is { } worker && WorkerUnavailableBlock.IsBlockedBy(task))
+            text.AppendLine(task.HasMaterialized(WellKnownRoles.Worker)
+                ? $"Worker: profile '{worker.Profile.Id}' selected; it could not be started when the Primary delegated, so nothing was delegated. It started earlier in this task, so its profile is fixed: make it launchable before 'aw continue'."
+                : $"Worker: profile '{worker.Profile.Id}' selected; it could not be started when the Primary delegated, so nothing was delegated. Make it launchable, or bind another with 'aw bind {task.Id} --role worker --profile <profile>', before 'aw continue'.");
+        else if (task.WorkerBinding is { } selected)
+            text.AppendLine($"Worker: profile '{selected.Profile.Id}' selected, {(task.Delegations.IsEmpty ? "never started" : "execution was delegated to it")}");
+        else if (WorkerUnboundBlock.IsBlockedBy(task))
+            text.AppendLine($"Worker: no profile selected and the Primary asked to delegate. Bind one with 'aw bind {task.Id} --role worker --profile <profile>' before 'aw continue', or continue without one.");
+
+        if (task.ActiveDelegation is { } active)
+            text.AppendLine($"Execution: delegated to the Worker ({Format.Bounded(active.Rationale, 200)}): {Format.Bounded(active.Brief, 300)}");
+        else if (task.Delegations is [.., { Handback: { } handback }])
+            text.AppendLine($"Execution: the Primary's; the Worker handed its delegation back: {Format.Bounded(handback.Reason, 300)}");
+        else
+            text.AppendLine("Execution: the Primary's; nothing is delegated");
+    }
+
+    private static string UnverifiedNote(VerificationOutcome outcome)
+        => outcome == VerificationOutcome.Unavailable ? " - no check is defined, so nothing was run and the work is not verified" : string.Empty;
 
     private static string EligibleMeaning(AcceptanceRequirement acceptance) => acceptance == AcceptanceRequirement.HumanRequired
         ? "awaiting the human's ACCEPT"
@@ -190,10 +222,19 @@ internal sealed class StatusCommand(CliServices services)
             text.AppendLine($"Pending gate: {pending.Type.ToString().ToUpperInvariant()} (owned by AgenticWorkflow; durable, needs no agent session)");
             text.AppendLine($"  gate: {pending.Id}");
             text.AppendLine($"  semantic revision: {semantic.Ordinal} ({semantic.Kind})");
-            text.AppendLine($"  implementation revision: {Format.ShortFingerprint(implementation.Fingerprint.Value)}");
-            text.AppendLine($"  verification: {verification.Outcome.ToString().ToUpperInvariant()} ({verification.Id})");
+            if (task.NoChangeFor(implementation.Id) is { } noChange)
+            {
+                text.AppendLine($"  implementation revision: {RunReportRenderer.NoImplementation(implementation)}");
+                NoChangeSection.Append(text, task, noChange, current, indent: "  ");
+            }
+            else
+            {
+                text.AppendLine($"  implementation revision: {Format.ShortFingerprint(implementation.Fingerprint.Value)}");
+            }
+
+            text.AppendLine($"  verification: {verification.Outcome.ToString().ToUpperInvariant()} ({verification.Id}){UnverifiedNote(verification.Outcome)}");
             text.AppendLine($"  binding: {(current ? "current" : "STALE; it no longer describes the run and cannot be accepted")}");
-            text.AppendLine($"  working tree: {await DescribeWorkspaceAsync(metadata, implementation, cancellationToken).ConfigureAwait(false)}");
+            text.AppendLine($"  working tree: {await DescribeWorkspaceAsync(metadata, implementation, verification.Outcome, cancellationToken).ConfigureAwait(false)}");
             text.AppendLine();
             text.AppendLine("Actions:");
 
@@ -255,11 +296,6 @@ internal sealed class StatusCommand(CliServices services)
                 if (decision.Feedback is { } feedback)
                     text.AppendLine($"    feedback: {Format.Printable(feedback)}");
             }
-        }
-        else if (task.WorkflowState == WorkflowState.Completed && task.Gates.IsEmpty && task.Acceptance == AcceptanceRequirement.HumanRequired)
-        {
-            text.AppendLine();
-            text.AppendLine("Acceptance: none recorded (this run completed before the ACCEPT gate existed).");
         }
     }
 
@@ -342,7 +378,7 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine($"  aw abort {runId}");
     }
 
-    private async Task<string> DescribeWorkspaceAsync(RunMetadata? metadata, ImplementationRevision reviewed, CancellationToken cancellationToken)
+    private async Task<string> DescribeWorkspaceAsync(RunMetadata? metadata, ImplementationRevision reviewed, VerificationOutcome outcome, CancellationToken cancellationToken)
     {
         if (metadata is null)
             return "not checked (the run's workspace is unknown)";
@@ -351,9 +387,13 @@ internal sealed class StatusCommand(CliServices services)
         {
             var now = await services.Workspace.CaptureAsync(metadata.Workspace, cancellationToken).ConfigureAwait(false);
 
+            // A result no check could verify is compared with the state that was recorded, which is not said to be a verification of it.
+            var unverified = outcome == VerificationOutcome.Unavailable;
+            var since = unverified ? "the result was recorded" : "verification";
+
             return now.Fingerprint == reviewed.Fingerprint
-                ? "unchanged since verification"
-                : "CHANGED since verification (accepting would be refused; request changes to have it verified again)";
+                ? $"unchanged since {since}"
+                : $"CHANGED since {since} (accepting would be refused; request changes to {(unverified ? "continue from the current state" : "have it verified again")})";
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -365,12 +405,16 @@ internal sealed class StatusCommand(CliServices services)
     /// A run BLOCKED because the continuation of a human's requested changes failed (<see cref="RecoverableContinuation"/>): what work is pending (from the
     /// replayed stream), what is known about how it can be continued (the run's own files; the conversation id is never printed) and the two actions.
     /// </summary>
-    private void AppendRecoverableContinuation(StringBuilder text, RunStore store, TaskId runId, PendingContinuation pending, RunOutcomeRecord? recorded)
+    private void AppendRecoverableContinuation(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, RunOutcomeRecord? recorded)
     {
         text.AppendLine();
         text.AppendLine("Pending work:");
 
-        if (pending.Reclassification is { } reclassified)
+        if (pending.Kind == HumanInputKind.OriginalTask)
+        {
+            text.AppendLine($"  The task as given (semantic revision {pending.Revision.Ordinal}); the earlier attempt could not be carried out and nothing was decided or verified for it");
+        }
+        else if (pending.Reclassification is { } reclassified)
         {
             text.AppendLine($"  The agent's reclassification of the {reclassified.StageName} (semantic revision {pending.Revision.Ordinal}); the report stands and is not repeated; the agent still owes the revised proposal");
             text.AppendLine($"  Evidence: {Format.Bounded(reclassified.Evidence, 300)}");
@@ -382,20 +426,20 @@ internal sealed class StatusCommand(CliServices services)
         }
         else if (pending.Kind == HumanInputKind.ReviewPending)
         {
-            text.AppendLine($"  The independent review of the verified implementation (semantic revision {pending.Revision.Ordinal}); a FRESH reviewer reviews it. The implementer is not involved");
+            text.AppendLine($"  The independent review of the current implementation (semantic revision {pending.Revision.Ordinal}); a FRESH reviewer reviews it. The working agent is not involved");
         }
         else if (pending.Kind == HumanInputKind.ReviewFindings && pending.Review is { } findings)
         {
-            text.AppendLine($"  The repair of the independent review's findings (review round {findings.Round}, semantic revision {pending.Revision.Ordinal}); the ORIGINAL implementer conversation is resumed with the findings only; the report stands and is not repeated");
+            text.AppendLine($"  The repair of the independent review's findings (review round {findings.Round}, semantic revision {pending.Revision.Ordinal}); the ORIGINAL working conversation is resumed with the findings only; the report stands and is not repeated");
             text.AppendLine($"  Summary: {Format.Bounded(findings.Report.Summary, 300)}");
         }
         else if (pending.Kind == HumanInputKind.ProvePending)
         {
-            text.AppendLine($"  The formal proof of the verified work (semantic revision {pending.Revision.Ordinal}); a FRESH prover proves the Proof Contract. The implementer is not involved");
+            text.AppendLine($"  The formal proof of the current work (semantic revision {pending.Revision.Ordinal}); a FRESH prover proves the Proof Contract. The working agent is not involved");
         }
         else if (pending.Kind == HumanInputKind.ProofFindings && pending.Proof is { } proven)
         {
-            text.AppendLine($"  The repair of what the independent proof found (proof round {proven.Round}, semantic revision {pending.Revision.Ordinal}); the ORIGINAL implementer conversation is resumed with a bounded delta only; the proof stands and is not repeated");
+            text.AppendLine($"  The repair of what the independent proof found (proof round {proven.Round}, semantic revision {pending.Revision.Ordinal}); the ORIGINAL working conversation is resumed with a bounded delta only; the proof stands and is not repeated");
             text.AppendLine($"  Summary: {Format.Bounded(proven.Report.Summary, 300)}");
         }
         else if (pending.Kind == HumanInputKind.HowApproved)
@@ -427,7 +471,7 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine();
         text.AppendLine("Continuation:");
         text.AppendLine("  blocked by a runtime failure; nothing is working on it. The agent may already have changed the workspace.");
-        text.AppendLine($"  {DescribeConversation(store, runId)}");
+        text.AppendLine($"  {DescribeConversation(store, runId, task)}");
         text.AppendLine($"  {DescribeBaseline(store, runId, pending)}");
 
         if (recorded?.Continuation is { } last)
@@ -435,15 +479,31 @@ internal sealed class StatusCommand(CliServices services)
 
         text.AppendLine();
         text.AppendLine("Action:");
+
+        // A judge that never started may still be given another profile: that is the way out when the selected one cannot be launched.
+        if (JudgeOf(pending.Kind) is { } judge && task.RoleBindings.TryGetValue(judge, out var selected) && !task.HasMaterialized(judge))
+            text.AppendLine($"  aw bind {runId} --role {judge} --profile <profile>   (optional: the {judge} never started, so profile '{selected.Profile.Id}' can still be replaced)");
+
         text.AppendLine($"  aw continue {runId}");
         text.AppendLine($"  aw abort {runId}");
     }
 
-    private string DescribeConversation(RunStore store, TaskId runId)
+    /// <summary>The role whose independent judgement the pending work is, or null when it is the working agent's.</summary>
+    private static RoleId? JudgeOf(HumanInputKind kind) => kind switch
     {
+        HumanInputKind.ReviewPending => WellKnownRoles.Reviewer,
+        HumanInputKind.ProvePending => WellKnownRoles.Prover,
+        _ => null,
+    };
+
+    private string DescribeConversation(RunStore store, TaskId runId, WorkflowTask task)
+    {
+        // Whose conversation the retry returns to: the Worker's while a delegation is active, otherwise the Primary's.
+        var fileName = task.ActiveDelegation is null ? RunConversationStore.FileName : RunConversationStore.WorkerFileName;
+
         try
         {
-            return new RunConversationStore(store, services.Clock).Find(runId) is null
+            return new RunConversationStore(store, services.Clock, fileName).Find(runId) is null
                 ? "native conversation: none recorded (a fresh session would be started, with the task and everything people added to it so far)"
                 : "native conversation recorded";
         }
@@ -458,7 +518,7 @@ internal sealed class StatusCommand(CliServices services)
         var (baseline, problem) = new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey);
 
         return baseline is not null
-            ? "scope baseline recorded (the retry is judged against the workspace as it was before the work you decided on began)"
+            ? "scope baseline recorded (the retry is judged against the workspace as it was before this work began)"
             : $"scope baseline unavailable ({problem}); 'aw continue' would be refused";
     }
 
@@ -479,6 +539,10 @@ internal sealed class StatusCommand(CliServices services)
             {
                 RunReportRenderer.AppendHowStageBlock(text, runId);
             }
+            else if (ExecutionStrategyBlock.IsBlockedBy(task))
+            {
+                RunReportRenderer.AppendExecutionStrategyBlock(text, runId);
+            }
             else if (RuntimeFailureBlock.IsBlockedBy(task))
             {
                 RunReportRenderer.AppendRuntimeFailureBlock(text, runId);
@@ -486,6 +550,10 @@ internal sealed class StatusCommand(CliServices services)
             else if (UnresolvedVerificationBlock.IsBlockedBy(task))
             {
                 RunReportRenderer.AppendUnresolvedVerificationBlock(text, runId);
+            }
+            else if (UnchangedWorkspaceBlock.IsBlockedBy(task))
+            {
+                RunReportRenderer.AppendUnchangedWorkspaceBlock(text, runId);
             }
             else if (NativeInteractionBlock.IsBlockedBy(task))
             {
@@ -503,14 +571,14 @@ internal sealed class StatusCommand(CliServices services)
             return;
         }
 
-        // RUNNING is the event stream's word. That no process holds the run is an operational observation, shown as one: a run recorded before runtime
-        // failures were (a process that ended without recording anything) still reads RUNNING, and nothing here rewrites or infers a state from it.
+        // RUNNING is the event stream's word. That no process holds the run is an operational observation, shown as one: a run whose process ended without
+        // recording anything still reads RUNNING, and nothing here rewrites or infers a state from it.
         if (task.WorkflowState == WorkflowState.Running)
         {
             if (!store.IsLive(runId))
             {
                 text.AppendLine();
-                text.AppendLine("Agent session: no aw process currently holds this run, so nothing is working on it; its process ended without recording what happened (a run from before runtime failures were recorded can read RUNNING this way).");
+                text.AppendLine("Agent session: no aw process currently holds this run, so nothing is working on it; its process ended without recording what happened.");
                 text.AppendLine("No in-place recovery command is available for a RUNNING run: inspect the working tree with git, or start a new run.");
             }
 
@@ -526,7 +594,7 @@ internal sealed class StatusCommand(CliServices services)
 
         if (store.IsLive(runId))
         {
-            // The attach pointer is a display annotation of the live process; a run without a usable one keeps the older wording.
+            // The attach pointer is a display annotation of the live process; a run without a usable one gets the general wording.
             if (!NativeWaitStatus.TryAppend(text, store, runId))
                 text.AppendLine("Agent session: live in another process, waiting for a person in its own interface (see that run's output for where to answer).");
 

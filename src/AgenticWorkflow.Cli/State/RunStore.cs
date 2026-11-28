@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgenticWorkflow.Application;
@@ -9,17 +10,26 @@ using AgenticWorkflow.Persistence.Sqlite;
 
 namespace AgenticWorkflow.Cli.State;
 
-/// <summary>Descriptive facts about a run, written once before the agent starts. It holds no workflow state: the event stream is the only authority for that.</summary>
+/// <summary>
+/// Facts about a run, written before the agent starts: where it works, which configuration file it was created from, and the digest of the execution settings recorded
+/// beside it (<see cref="RunSettingsFile"/>). It holds no workflow state: the event stream is the only authority for that.
+/// </summary>
+/// <param name="ConfigSha256">The configuration file as it was when the run was created. Provenance.</param>
 internal sealed record RunMetadata(
     [property: JsonPropertyName("metadataVersion")] int MetadataVersion,
     [property: JsonPropertyName("runId")] string RunId,
     [property: JsonPropertyName("workspace")] string Workspace,
     [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("configPath")] string ConfigPath,
-    [property: JsonPropertyName("configSha256")] string ConfigSha256,
-    [property: JsonPropertyName("semanticsSha256")] string? SemanticsSha256 = null)
+    [property: JsonPropertyName("configSha256")] string ConfigSha256)
 {
-    public const int CurrentVersion = 1;
+    /// <summary>The only version there is a reader for.</summary>
+    public const int CurrentVersion = 2;
+
+    /// <summary>The digest of the run's <see cref="RunStore.SettingsFileName"/>, set when the run is created (<see cref="RunStore.Create"/>).</summary>
+    [JsonPropertyName("settingsSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SettingsSha256 { get; init; }
 }
 
 /// <summary>
@@ -39,7 +49,7 @@ internal sealed record RunOutcomeRecord(
 
     /// <summary>
     /// How the agent's conversation was obtained in that process, when it was a continuation ("resumed native conversation", "fresh session ...", "resume failed");
-    /// absent for a first stretch and for records written before it existed. Provenance of a process, like the rest of this record.
+    /// absent for a first stretch. Provenance of a process, like the rest of this record.
     /// </summary>
     [JsonPropertyName("continuation")]
     public string? Continuation { get; init; }
@@ -62,16 +72,18 @@ internal enum RunStateProblem
 
 /// <summary>
 /// The durable per-run layout under the state root: <c>runs/&lt;run-id&gt;/workflow.db</c> (the authoritative SQLite event stream),
-/// <c>metadata.json</c> and <c>outcome.json</c>. The run id is the workflow's <see cref="TaskId"/>. Nothing is ever placed in the target repository.
+/// <c>metadata.json</c>, <c>execution-settings.json</c> and <c>outcome.json</c>. The run id is the workflow's <see cref="TaskId"/>. No run state is ever placed in the target repository.
 /// </summary>
 internal sealed class RunStore(string root)
 {
     public const string DatabaseFileName = "workflow.db";
     public const string MetadataFileName = "metadata.json";
+    public const string SettingsFileName = "execution-settings.json";
     public const string OutcomeFileName = "outcome.json";
     public const string LiveLockFileName = "live.lock";
     public const string NativeInteractionFileName = "native-interaction.json";
     public const string SupervisionFileName = "supervision.json";
+    public const string DisplayFileName = "display.json";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -111,16 +123,73 @@ internal sealed class RunStore(string root)
         }
     }
 
-    /// <summary>Creates the run's directory and metadata. The directory must not exist: a run id is never reused.</summary>
-    public void Create(TaskId runId, RunMetadata metadata)
+    /// <summary>
+    /// Creates the run's directory with the execution settings it works from until it ends: the settings first, then the metadata that vouches for them. The directory
+    /// must not exist: a run id is never reused, and recorded settings are never replaced.
+    /// </summary>
+    public void Create(TaskId runId, RunMetadata metadata, RunSettings settings)
     {
         var directory = RunDirectory(runId);
 
         if (Directory.Exists(directory))
             throw new IOException($"The run directory '{directory}' already exists.");
 
+        var content = RunSettingsFile.Serialize(runId, settings);
+
         Directory.CreateDirectory(directory);
-        WriteAtomically(Path.Combine(directory, MetadataFileName), JsonSerializer.Serialize(metadata, Json));
+        WriteAtomically(Path.Combine(directory, SettingsFileName), content);
+        WriteAtomically(Path.Combine(directory, MetadataFileName), JsonSerializer.Serialize(metadata with { SettingsSha256 = RunSettingsFile.Digest(content) }, Json));
+    }
+
+    /// <summary>The one refusal of a run whose recorded execution settings cannot be used, whatever the reason.</summary>
+    public static RunStateException UnusableSettings(TaskId runId, string why, Exception? inner = null)
+        => new(
+            RunStateProblem.Unreadable,
+            $"The run '{runId}' cannot be continued, because the execution settings it was started with cannot be used: {why}. The project's configuration is not used in their place; the run's files were left as they are.",
+            inner);
+
+    /// <summary>
+    /// The run's recorded execution settings, exactly as they were written. Anything else, whether missing, altered, of another run or not understood, is
+    /// <see cref="RunStateProblem.Unreadable"/>: nothing takes its place.
+    /// </summary>
+    public RunSettings ReadSettings(TaskId runId, RunMetadata metadata)
+    {
+        var path = Path.Combine(RunDirectory(runId), SettingsFileName);
+
+        RunStateException Untrusted(string why, Exception? inner = null) => UnusableSettings(runId, why, inner);
+
+        if (metadata.SettingsSha256 is not { } recorded)
+            throw Untrusted($"'{MetadataFileName}' records no digest of them");
+
+        byte[] content;
+
+        try
+        {
+            content = File.ReadAllBytes(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw Untrusted($"'{path}' could not be read ({e.GetType().Name})", e);
+        }
+
+        if (!string.Equals(RunSettingsFile.Digest(content), recorded, StringComparison.Ordinal))
+            throw Untrusted($"'{path}' is not the file that was recorded (its digest differs)");
+
+        RunSettings settings;
+
+        try
+        {
+            settings = RunSettingsFile.Parse(content, runId);
+        }
+        catch (InvalidDataException e)
+        {
+            throw Untrusted($"'{path}': {e.Message}", e);
+        }
+
+        if (WorkspaceIdentity.Of(settings.Workspace) != WorkspaceIdentity.Of(metadata.Workspace))
+            throw Untrusted($"'{path}' names another workspace than '{MetadataFileName}'");
+
+        return settings;
     }
 
     public void WriteOutcome(TaskId runId, RunOutcomeRecord outcome)
@@ -163,6 +232,16 @@ internal sealed class RunStore(string root)
         File.Delete(path + ".tmp");
         File.Delete(path);
     }
+
+    /// <summary>Records where the run's agents are shown from the next stretch of work on (<see cref="RunDisplayRecord"/>).</summary>
+    public void WriteDisplay(TaskId runId, RunDisplayRecord record)
+        => WriteAtomically(Path.Combine(RunDirectory(runId), DisplayFileName), JsonSerializer.Serialize(record, Json));
+
+    /// <summary>Where the run's agents are shown, or null plus the reason it is unavailable (a missing file is a reason, not a fault: the run is shown nowhere).</summary>
+    public (RunDisplayRecord? Record, string? Problem) ReadDisplay(TaskId runId)
+        => ReadJson<RunDisplayRecord>(
+            Path.Combine(RunDirectory(runId), DisplayFileName),
+            r => r.Version == RunDisplayRecord.CurrentVersion && string.Equals(r.RunId, runId.ToString(), StringComparison.OrdinalIgnoreCase) && r.IsUsable);
 
     /// <summary>The metadata, or null plus the reason it is unavailable. Missing metadata never prevents replaying the stream.</summary>
     public (RunMetadata? Metadata, string? Problem) ReadMetadata(TaskId runId)
@@ -284,11 +363,13 @@ internal sealed class RunStore(string root)
         }
     }
 
-    private static void WriteAtomically(string path, string content)
+    private static void WriteAtomically(string path, string content) => WriteAtomically(path, Encoding.UTF8.GetBytes(content));
+
+    private static void WriteAtomically(string path, byte[] content)
     {
         var temporary = path + ".tmp";
 
-        File.WriteAllText(temporary, content);
+        File.WriteAllBytes(temporary, content);
         File.Move(temporary, path, overwrite: true);
     }
 }

@@ -1,4 +1,5 @@
 using AgenticWorkflow.Core.Gates;
+using AgenticWorkflow.Core.Lifecycle;
 
 namespace AgenticWorkflow.Cli.Configuration;
 
@@ -11,13 +12,19 @@ internal sealed record CheckConfig(
     string? Description);
 
 /// <summary>
-/// The syntactically valid content of <c>agenticworkflow.json</c> (version 1). <see cref="Acceptance"/> is the project's default for new runs; a run can override it.
-/// <see cref="Profile"/>, <see cref="ReviewerProfile"/> and <see cref="ProverProfile"/> are the project's explicit bindings of the root, reviewer and prover roles, each naming a profile of the catalog (<see cref="Catalog"/>): a start request may bind a role to another profile, and a role the project does not bind is unbound unless the request binds it. The reviewer and prover bindings: absent means the role is unbound (an independent review or proof cannot run), never "the implementer's profile" or each other's. Nothing here is resolved or defaulted beyond what the
-/// file format itself defines; <see cref="ProjectResolver"/> turns it into the objects the direct path runs.
+/// The profile selected by default for each role, each naming a profile of the catalog. A selection says which profile a role runs under <em>if</em> it takes part:
+/// it never starts a session, and it never decides how a task is composed (the execution strategy and the task's requirements do). A role with no selection is unbound
+/// unless a start request names a profile for it; no role ever borrows another's.
+/// </summary>
+internal sealed record RoleDefaults(string Primary, string? Worker = null, string? Reviewer = null, string? Prover = null);
+
+/// <summary>
+/// The syntactically valid content of <c>agenticworkflow.json</c>. <see cref="Acceptance"/> and <see cref="ExecutionStrategy"/> are the project's defaults
+/// for new tasks; a start request can override them. Nothing here is resolved or defaulted beyond what the file format itself defines;
+/// <see cref="ProjectResolver"/> turns it into the objects the direct path runs.
 /// </summary>
 internal sealed record ProjectConfig(
-    string Role,
-    string Profile,
+    RoleDefaults Roles,
     string Toolchain,
     int MaxTurns,
     IReadOnlyList<CheckConfig> Verification,
@@ -26,17 +33,17 @@ internal sealed record ProjectConfig(
     IReadOnlyList<string> AllowCommands,
     string? OperatingNotes,
     AcceptanceRequirement Acceptance = AcceptancePolicy.Default,
-    string? ReviewerProfile = null,
-    string? ProverProfile = null,
+    ExecutionStrategy ExecutionStrategy = ExecutionStrategy.Adaptive,
     IReadOnlyList<ProfileConfig>? Profiles = null)
 {
-    /// <summary>The profiles this configuration defines, in the order written (the built-in <c>claude-code-local</c> is not among them).</summary>
+    /// <summary>The profiles this configuration defines, in the order written.</summary>
     public IReadOnlyList<ProfileConfig> DefinedProfiles { get; } = Profiles ?? [];
 
-    /// <summary>The profiles available to the project: the built-in one and the ones it defines.</summary>
+    /// <summary>The profiles available to the project: the ones it defines, ready to be bound.</summary>
     public ProfileCatalog Catalog => ProfileCatalog.From(DefinedProfiles);
 
-    public const int SupportedVersion = 1;
+    /// <summary>The configuration version this build reads and writes; there is no other.</summary>
+    public const int CurrentVersion = 2;
 
     public const int DefaultMaxTurns = 3;
 

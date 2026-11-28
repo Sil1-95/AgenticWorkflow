@@ -5,8 +5,8 @@ using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
 
 /// <summary>
-/// Formal PROVE is stored as additive versioned payloads (<c>proof_contract_recorded</c> v1, <c>proof_recorded</c> v1, and <c>task_created</c> v6 only when the requirement was
-/// forced), so every earlier history replays byte for byte. A contract and a proof replay in a fresh store to exactly the live state; no transcript is ever stored; and a damaged or
+/// Formal PROVE is stored as versioned payloads (<c>proof_contract_recorded</c> and <c>proof_recorded</c>; a forced requirement is part of <c>task_created</c>).
+/// A contract and a proof replay in a fresh store to exactly the live state; no transcript is ever stored; and a damaged or
 /// forged record (a contract or report that does not hash, a proof of another implementation, a duplicate) fails loudly instead of satisfying a requirement.
 /// </summary>
 public sealed class ProofPersistenceTests : IDisposable
@@ -24,19 +24,19 @@ public sealed class ProofPersistenceTests : IDisposable
     private static void Verify(TaskStream stream, int at)
         => stream.RecordVerification(stream.State.CurrentImplementationRevisionId!.Value, [new VerificationCheckResult(new VerificationCheckId("t"), VerificationOutcome.Passed, "ok", 0)], At(at));
 
-    /// <summary>PROVE forced (or requested by the agent); implemented and verified; FAIL, a repair, then PASS; completed.</summary>
+    /// <summary>PROVE forced (or requested by the agent); contract bound; implemented and verified; FAIL, a repair, then PASS; completed.</summary>
     private static TaskStream Proven(bool forced = true)
     {
-        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, false, false, forced);
-        stream.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", null, "repository_tools"), At(1));
-        stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(2));
-        Verify(stream, 3);
-        stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "The edge matters.", [Claim()], 1, "implementer-1", At(4));
-        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(ProofVerdict.Fail), new ProfileId("p-prover"), "prover-1", "implementer-1", 1500, 1, ["dotnet run -- empty.csv"], false, 0, At(5));
+        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, false, false, forced, strategy: ExecutionStrategy.PrimaryOnly);
+        stream.BindRole(Role("primary", "code_edit"), Profile("p-impl", null, "code_edit"), At(1), Launch);
+        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", null, "repository_tools"), At(1), Launch);
+        stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "The edge matters.", [Claim()], 1, "working-agent-1", At(2));
+        stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(3));
+        Verify(stream, 4);
+        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(ProofVerdict.Fail), new ProfileId("p-prover"), "prover-1", "working-agent-1", 1500, 1, ["dotnet run -- empty.csv"], false, 0, At(5));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:2"), At(6));
         Verify(stream, 7);
-        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(), new ProfileId("p-prover"), "prover-2", "implementer-1", 900, 1, ["dotnet run -- empty.csv"], true, 400, At(8));
+        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(), new ProfileId("p-prover"), "prover-2", "working-agent-1", 900, 1, ["dotnet run -- empty.csv"], true, 400, At(8));
         stream.CompleteVerified(At(9));
         return stream;
     }
@@ -57,7 +57,7 @@ public sealed class ProofPersistenceTests : IDisposable
 
     private long ContractSequence() => _db.Scalar<long>("SELECT sequence FROM task_events WHERE event_kind = 'proof_contract_recorded' ORDER BY sequence DESC LIMIT 1");
 
-    // ---- stable, additive storage --------------------------------------------------------------------------------------------------------
+    // ---- stable storage --------------------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task The_events_are_stored_with_stable_kinds_and_versions()
@@ -68,28 +68,16 @@ public sealed class ProofPersistenceTests : IDisposable
         Assert.Equal(2L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'proof_recorded' AND payload_schema_version = 1"));
 
         var json = LastProofPayload();
-        foreach (var name in new[] { "report_hash", "prover_profile", "prover_session", "implementer_session", "semantic_revision_id", "implementation_revision_id", "verification_run_id", "configured_check_rerun", "duplicated_verification" })
+        foreach (var name in new[] { "report_hash", "prover_profile", "prover_session", "working_agent_session", "semantic_revision_id", "implementation_revision_id", "verification_run_id", "configured_check_rerun", "duplicated_verification" })
             Assert.Contains(name, json, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task A_forced_requirement_is_in_the_first_event_at_version_6_and_a_task_without_it_is_written_exactly_as_before()
+    public async Task A_forced_requirement_is_in_the_first_event()
     {
         await SeedAsync(Proven(forced: true));
-        Assert.Equal(6L, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
-        Assert.Contains("prove_required", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
 
-        using var other = new TempDatabase();
-        var plain = NewTask();
-        plain.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        plain.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(2));
-        Verify(plain, 3);
-        await PersistAsync(await other.OpenStoreAsync(), plain);
-
-        // no prove member, no new version: an older history's bytes are untouched by M8
-        Assert.True(other.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1") < 6);
-        Assert.DoesNotContain("prove", other.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"), StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0L, other.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind LIKE 'proof%'"));
+        Assert.Contains("\"prove_required\":true", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
     }
 
     // ---- replay ------------------------------------------------------------------------------------------------------------------------
@@ -129,7 +117,7 @@ public sealed class ProofPersistenceTests : IDisposable
         var last = replayed.Proofs[^1];
         Assert.Equal(new ProfileId("p-prover"), last.ProverProfile);
         Assert.Equal("prover-2", last.ProverSession);
-        Assert.Equal("implementer-1", last.ImplementerSession);
+        Assert.Equal("working-agent-1", last.WorkingAgentSession);
         Assert.Equal(2, last.Round);
         Assert.Equal(900, last.ProverMilliseconds);
         Assert.Equal(1, last.ProverCommandCount);
@@ -195,10 +183,10 @@ public sealed class ProofPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_forged_proof_that_names_the_implementers_conversation_as_the_prover_fails_replay()
+    public async Task A_forged_proof_that_names_the_working_agents_conversation_as_the_prover_fails_replay()
     {
         var store = await SeedAsync(Proven());
-        Damage($"UPDATE task_events SET payload_json = json_set(payload_json, '$.proof.prover_session', 'implementer-1') WHERE sequence = {LastProofSequence()}");
+        Damage($"UPDATE task_events SET payload_json = json_set(payload_json, '$.proof.prover_session', 'working-agent-1') WHERE sequence = {LastProofSequence()}");
 
         await Assert.ThrowsAnyAsync<DomainException>(() => LoadAndReplayAsync(store, TaskOne));
     }
@@ -221,7 +209,7 @@ public sealed class ProofPersistenceTests : IDisposable
         var stream = Proven();
         var store = await SeedAsync(stream);
         var original = ((ProofContractRecorded)stream.Events.Single(e => e.Payload is ProofContractRecorded).Payload).Contract;
-        var again = new ProofContract(new ProofContractId(Guid.NewGuid()), original.SemanticRevisionId, 1, "implementer-1", "again", [Claim("c2")]);
+        var again = new ProofContract(new ProofContractId(Guid.NewGuid()), original.SemanticRevisionId, 1, "working-agent-1", "again", [Claim("c2")]);
 
         await store.AppendAsync(TaskOne, stream.Events.Count, [new EventEnvelope(new EventId(Guid.NewGuid()), TaskOne, stream.Events.Count + 1, At(20), new ProofContractRecorded(again))]);
 
@@ -244,8 +232,8 @@ public sealed class ProofPersistenceTests : IDisposable
     public async Task A_proof_recorded_in_a_history_that_never_required_one_fails_replay()
     {
         var plain = NewTask();
-        plain.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        plain.BindRole(Role("prover", "repository_tools"), Profile("p-prover", null, "repository_tools"), At(1));
+        plain.BindRole(Role("primary", "code_edit"), Profile("p-impl", null, "code_edit"), At(1), Launch);
+        plain.BindRole(Role("prover", "repository_tools"), Profile("p-prover", null, "repository_tools"), At(1), Launch);
         plain.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(2));
         Verify(plain, 3);
 

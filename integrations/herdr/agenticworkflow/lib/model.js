@@ -3,7 +3,7 @@
 // Nothing here reads a file or reproduces workflow logic. Every fact is taken from the read model as it is (state, stage, currentness, allowed actions); this module only chooses
 // words and groups them. A value a newer controller adds that this code does not know is shown humanized, never hidden and never guessed.
 
-import { ago, blockKindText, describeProfile, folderName, harnessLabel, missingReasonText, oneLine, roleLabel, shortId, stageLabel, stageReasonText, stateLabel } from "./text.js";
+import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, shortFingerprint, shortId, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
 
 const PENDING_LABEL = {
   clarify_answer: "Answer a question",
@@ -14,12 +14,6 @@ const PENDING_LABEL = {
 };
 
 export const pendingLabel = (kind) => PENDING_LABEL[kind] ?? String(kind ?? "").replace(/_/g, " ");
-
-/** A role's binding as the person reads it. */
-export function bindingText(binding) {
-  const c = binding.configuration;
-  return describeProfile({ profile: binding.profile?.id ?? binding.profile, harness: c?.harness, model: c?.model, reasoning: c?.reasoning });
-}
 
 /** The tone a row or header takes: what the person should notice first. */
 export function toneOf(state, pendingRequest) {
@@ -35,7 +29,8 @@ export function rowOf(summary, now = Date.now()) {
   if (!summary.readable) {
     return { id: summary.taskId, readable: false, tone: "blocked", intent: "(unreadable task)", project: "", workspace: summary.workspace ?? "", status: "Unreadable", stage: "", pending: null, blocked: summary.problem ?? "its state cannot be read", agents: "", lastActivity: "", streamVersion: null };
   }
-  const roles = (summary.bindings ?? []).map((b) => `${roleLabel(b.role)}: ${b.profile} · ${harnessLabel(b.harness)}`);
+  // The list names the Primary only: a selection for another role says nothing about whether an agent of it ever ran, which the task's own view tells.
+  const primary = (summary.bindings ?? []).find((b) => b.role === "primary");
   return {
     id: summary.taskId,
     readable: true,
@@ -47,7 +42,7 @@ export function rowOf(summary, now = Date.now()) {
     stage: stageLabel(summary.stage),
     pending: summary.pendingRequest ? pendingLabel(summary.pendingRequest) : null,
     blocked: summary.state === "blocked" ? blockKindText(summary.block ?? "other") : null,
-    agents: roles.join("   "),
+    agents: primary ? `${roleLabel(primary.role)}: ${primary.profile} · ${harnessLabel(primary.harness)}` : "",
     lastActivity: ago(summary.lastEventAt, now),
     streamVersion: summary.streamVersion ?? null,
   };
@@ -62,12 +57,52 @@ export function sortRows(rows) {
 
 // ---- detail -----------------------------------------------------------------------------------------------------------------------
 
-const bullet = (lines) => lines.filter(Boolean).map((l) => `- ${l}`).join("\n");
+/** A markdown list of the lines. One written as an item of the line above it stays that, and is not bulleted a second time. */
+const bullet = (lines) => lines.filter(Boolean).map((l) => (l.startsWith("  - ") ? l : `- ${l}`)).join("\n");
 const quote = (text) => String(text ?? "").split("\n").map((l) => `> ${l}`).join("\n");
+
+export const UNVERIFIED_TEXT = "The project defines no verification check, so nothing was run. Judge the work yourself before you ACCEPT it.";
+
+/** Whether the current implementation could not be verified because there is nothing to run. */
+export const isUnverified = (task) => task?.verification?.outcome === "unavailable" && task.verification.currency === "current";
+
+export const NO_CHANGE_RESULT = "No project change required";
+
+export const NO_CHANGE_EARLIER_TEXT = "Changes made earlier in this task remain in the working tree; the conclusion is that nothing further is required.";
+
+/**
+ * The agent's explicit conclusion that no project change is required, when the implementation revision `id` (the latest one by default) is the unchanged state it
+ * is about; null for changed work. Such a task is never shown as implemented code.
+ */
+export function noChangeOf(task, id = task?.implementation?.latest?.id) {
+  const impl = task?.implementation;
+  const all = [impl?.latest, ...(impl?.revisions ?? [])].filter(Boolean);
+  const revision = all.find((r) => r.id === id);
+  if (!revision?.noChange) return null;
+  return {
+    ...revision.noChange,
+    categoryText: String(revision.noChange.category).replace(/_/g, " "),
+    currency: revision.isLatest ? impl.currency : "stale",
+    semanticOrdinal: revision.semanticOrdinal,
+    followsChanges: all.some((r) => !r.noChange),
+  };
+}
+
+const FINISHED = new Set(["completed", "cancelled", "failed"]);
+
+/** What stays worth saying about a finished task: nothing is being revised and nothing is asked of anyone any more. */
+function resultNotices(task) {
+  if (task.state !== "completed" || !isUnverified(task)) return [];
+  const accepted = task.requirements?.acceptance === "human_required";
+  return [{ id: "completed_unverified", tone: "muted", title: "Completed without verification", text: `The project defines no verification check, so nothing was run.${accepted ? " You accepted the work on your own judgment." : ""}` }];
+}
 
 /** Why the workflow moved backward or stopped, in plain words, newest concern first. */
 export function movedBackNotices(task) {
+  if (FINISHED.has(task.state)) return resultNotices(task);
   const notices = [];
+  // What the agent does next is said only while someone can be doing it.
+  const revising = (text) => (task.state === "blocked" ? "" : text);
   for (const r of task.reclassifications ?? []) {
     if (!r.isActive) continue;
     const invalidated = (r.invalidatedGateIds ?? []).length;
@@ -84,11 +119,12 @@ export function movedBackNotices(task) {
     notices.push({ id: `invalidated:${g.id}`, title: `The ${stageLabel(g.type)} approval no longer applies`, text: g.invalidation.reason });
   }
   if (task.stageReason === "implementation_stale") notices.push({ id: "implementation_stale", title: "The implementation was superseded", text: stageReasonText("implementation_stale") });
-  if (task.verification?.outcome === "failed" && task.verification?.currency === "current") notices.push({ id: "verification_failed", title: "Verification failed", text: stageReasonText("verification_failed") });
+  if (task.verification?.outcome === "failed" && task.verification?.currency === "current") notices.push({ id: "verification_failed", title: "Verification failed", text: task.state === "blocked" ? "The latest verification run failed." : stageReasonText("verification_failed") });
+  if (isUnverified(task)) notices.push({ id: "verification_unavailable", title: "Not verified", text: UNVERIFIED_TEXT });
   const review = task.review;
-  if (review?.status === "changes_required") notices.push({ id: "review_changes", title: "REVIEW found problems", text: "The independent reviewer asked for changes; the agent is revising before the work is verified again." });
+  if (review?.status === "changes_required") notices.push({ id: "review_changes", title: "REVIEW found problems", text: `The independent reviewer asked for changes${revising("; the agent is revising before verification runs again")}.` });
   const proof = task.proof;
-  if (proof?.status === "failed" || proof?.status === "inconclusive") notices.push({ id: "proof_not_passed", title: `PROVE ${proof.status === "failed" ? "failed" : "was inconclusive"}`, text: "The independent prover could not establish every claim; the agent is revising." });
+  if (proof?.status === "failed" || proof?.status === "inconclusive") notices.push({ id: "proof_not_passed", title: `PROVE ${proof.status === "failed" ? "failed" : "was inconclusive"}`, text: `The independent prover could not establish every claim${revising("; the agent is revising")}.` });
   return notices;
 }
 
@@ -103,14 +139,36 @@ function revisionLines(task) {
   return lines;
 }
 
+/** Who does the work, once that is more than "the Primary": a delegation, a handback, or a delegation the task still requires. */
+function executionLine(task) {
+  const delegations = task.delegations ?? [];
+  const active = delegations.find((d) => d.isActive);
+  if (active) return `Execution: delegated to the Worker (\`${active.workerProfile}\`) — ${oneLine(active.brief, 200)}`;
+  const returned = delegations.at(-1)?.handbackReason;
+  if (returned) return `Execution: with the Primary; the Worker handed it back — ${oneLine(returned, 200)}`;
+  return task.executionStrategy === "delegate_execution" ? "Execution: not delegated yet; a Worker does this task's work" : null;
+}
+
 function implementationLines(task) {
   const impl = task.implementation;
   const v = task.verification;
   const lines = [];
   const latest = impl.latest;
-  lines.push(latest ? `Implementation: **${impl.currency}** — revision for semantic ${latest.semanticOrdinal}${latest.targetsCurrentSemantics ? "" : " (older semantics)"}, fingerprint \`${shortId(latest.fingerprint)}\`` : "Implementation: none yet");
+  const execution = executionLine(task);
+  if (execution) lines.push(execution);
+  const noChange = noChangeOf(task);
+  if (noChange) {
+    lines.push(`Result: **${NO_CHANGE_RESULT}** (${noChange.currency}) — ${noChange.categoryText}, semantic ${noChange.semanticOrdinal}; nothing was implemented`);
+    lines.push(`Reason: ${oneLine(noChange.rationale, 400)}`);
+    lines.push(`Evidence: ${oneLine(noChange.evidence, 600)}`);
+    if (noChange.followsChanges && noChange.currency === "current") lines.push(NO_CHANGE_EARLIER_TEXT);
+  } else {
+    lines.push(latest ? `Implementation: **${impl.currency}** — revision for semantic ${latest.semanticOrdinal}${latest.targetsCurrentSemantics ? "" : " (older semantics)"}, fingerprint \`${shortFingerprint(latest.fingerprint)}\`` : "Implementation: none yet");
+  }
   if (impl.hasProvisionalWork) lines.push("There is provisional work in the working tree that is not yet approved.");
-  lines.push(v.outcome ? `Verification: **${v.outcome}** (${v.currency})` : `Verification: not run (${v.currency})`);
+  if (v.outcome === "unavailable") lines.push(`Verification: **not verified** (${v.currency}) — no check is defined, so nothing was run`);
+  else if (v.outcome) lines.push(`Verification: **${v.outcome}** (${v.currency})`);
+  else lines.push(FINISHED.has(task.state) ? "Verification: not run" : "Verification: not run yet");
   const run = (v.runs ?? []).find((r) => r.id === v.currentRunId) ?? (v.runs ?? []).at(-1);
   for (const c of run?.checks ?? []) lines.push(`  - ${c.checkId}: ${c.outcome}${c.source ? ` (${String(c.source).replace(/_/g, " ")})` : ""}${c.summary ? ` — ${oneLine(c.summary, 120)}` : ""}`);
   return lines;
@@ -143,15 +201,22 @@ function proofLines(task) {
   return lines;
 }
 
+/** The one sentence under a task's title: what is going on now. */
+function stageSentence(task) {
+  if (task.state === "blocked") return BLOCKED_STAGE_TEXT;
+  if (task.stageReason === "awaiting_human_acceptance") {
+    if (isUnverified(task)) return "The work is waiting for your ACCEPT. It has not been verified: no check is defined.";
+    if (task.verification?.outcome === "passed" && task.verification.currency === "current") return "The work is verified and waiting for your ACCEPT.";
+  }
+  return stageReasonText(task.stageReason);
+}
+
 /** The read-only part of the detail: header facts, then named sections as markdown. */
 export function detailOf(task, now = Date.now()) {
   const tone = toneOf(task.state, task.pendingRequest);
-  const roles = (task.bindings ?? []).map((b) => `**${roleLabel(b.role)}** — ${bindingText(b)}`);
-  const missing = (task.missingBindings ?? []).map((m) => `**${roleLabel(m.role)}** has no profile. ${missingReasonText(m.reason)}`);
   const sections = [
     { id: "revision", title: "Semantic revision", markdown: bullet(revisionLines(task)) },
     { id: "work", title: "Implementation & verification", markdown: bullet(implementationLines(task)) },
-    { id: "roles", title: "Roles and profiles", markdown: bullet([...roles, ...missing]) || "No role is bound yet." },
   ];
   const review = reviewLines(task);
   if (review) sections.push({ id: "review", title: "REVIEW", markdown: bullet(review) });
@@ -164,7 +229,7 @@ export function detailOf(task, now = Date.now()) {
     tone,
     status: stateLabel(task.state),
     stage: stageLabel(task.stage),
-    stageReason: stageReasonText(task.stageReason),
+    stageReason: stageSentence(task),
     stateReason: task.stateReason,
     streamVersion: task.streamVersion,
     project: folderName(task.operational?.project?.workspace),
@@ -172,7 +237,8 @@ export function detailOf(task, now = Date.now()) {
     lastActivity: ago(task.lastEventAt, now),
     notices: movedBackNotices(task),
     sections,
-    block: task.block ? { kind: task.block.kind, text: blockKindText(task.block.kind), reason: task.block.reason } : null,
+    strategy: task.executionStrategy ? strategyText(task.executionStrategy) : null,
+    block: task.block ? { kind: task.block.kind, text: blockText(task.block), reason: task.block.reason } : null,
     unavailable: task.operational?.unavailable ?? [],
   };
 }

@@ -2,7 +2,7 @@ using AgenticWorkflow.Core.Identity;
 
 namespace AgenticWorkflow.Core.Roles;
 
-/// <summary>A responsibility within the workflow (e.g. <c>implementer</c>, <c>reviewer</c>).</summary>
+/// <summary>A responsibility within the workflow (e.g. <c>primary</c>, <c>reviewer</c>).</summary>
 public sealed record RoleId : StableIdentifier
 {
     public RoleId(string value)
@@ -92,15 +92,15 @@ public sealed record ExecutionConfiguration
 /// The user/project decision "this role is performed by this profile", recorded against the semantic revision
 /// it was made under. The role and profile definitions are snapshotted so history replays without any
 /// registry. Construction fails if the profile lacks a required capability: a binding is never silently
-/// weakened or substituted. <see cref="Execution"/> is how the profile is launched, resolved once at binding time and never reread; it is null for a binding recorded before
-/// execution configuration existed.
+/// weakened or substituted. <see cref="Execution"/> is how the profile is launched, resolved once at binding time and never reread.
 /// </summary>
 public sealed record RoleBinding
 {
-    public RoleBinding(Role role, Profile profile, SemanticRevisionId boundAt, ExecutionConfiguration? execution = null)
+    public RoleBinding(Role role, Profile profile, SemanticRevisionId boundAt, ExecutionConfiguration execution)
     {
         Guard.NotNull(role, nameof(role));
         Guard.NotNull(profile, nameof(profile));
+        Guard.NotNull(execution, nameof(execution));
 
         if (!profile.Capabilities.IsSupersetOf(role.RequiredCapabilities))
         {
@@ -121,5 +121,5 @@ public sealed record RoleBinding
 
     public SemanticRevisionId BoundAt { get; }
 
-    public ExecutionConfiguration? Execution { get; }
+    public ExecutionConfiguration Execution { get; }
 }

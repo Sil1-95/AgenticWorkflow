@@ -12,10 +12,9 @@ public sealed class ExecutionProfileConfigurationTests
 {
     private const string Base = """
         {
-          "version": 1,
+          "version": 2,
           "acceptance": "none",
-          "role": "root",
-          "profile": "claude-main",
+          "roles": { "primary": "claude-main" },
           __PROFILES__
           "toolchain": "dotnet",
           "verification": [ { "id": "t", "executable": "git", "arguments": ["status"] } ],
@@ -31,7 +30,7 @@ public sealed class ExecutionProfileConfigurationTests
         """;
 
     private static string Config(string profiles, string? profileRef = null)
-        => Base.Replace("__PROFILES__", profiles).Replace("\"profile\": \"claude-main\"", $"\"profile\": \"{profileRef ?? "claude-main"}\"");
+        => Base.Replace("__PROFILES__", profiles).Replace("\"primary\": \"claude-main\"", $"\"primary\": \"{profileRef ?? "claude-main"}\"");
 
     private static IReadOnlyList<string> Problems(string json) => Assert.Throws<ConfigurationException>(() => ProjectConfigParser.Parse(json)).Problems;
 
@@ -44,7 +43,6 @@ public sealed class ExecutionProfileConfigurationTests
 
         var main = config.Catalog.Find("claude-main")!;
         Assert.Equal(("claude-code", "opus", "high", "main"), (main.Harness, main.Model, main.Reasoning, main.Description));
-        Assert.False(main.IsBuiltIn);
     }
 
     [Fact]
@@ -70,13 +68,29 @@ public sealed class ExecutionProfileConfigurationTests
     }
 
     [Fact]
-    public void A_configuration_with_no_profiles_member_still_has_the_built_in_profile_and_only_that()
+    public void The_catalog_holds_exactly_the_profiles_the_configuration_defines()
     {
-        var config = ProjectConfigParser.Parse(Config(string.Empty, profileRef: "claude-code-local"));
+        var config = ProjectConfigParser.Parse(Config(Defined));
+
+        Assert.Equal(["claude-main", "pi-later"], config.Catalog.All.Select(p => p.Id.Value));
+    }
+
+    [Theory]
+    [InlineData("", "claude-default")]
+    [InlineData("", "claude-code-local")]
+    [InlineData("\"profiles\": {},", "claude-code-local")]
+    public void A_configuration_that_defines_no_profile_is_refused_and_none_is_supplied(string profiles, string primary)
+        => Assert.Contains(Problems(Config(profiles, primary)), p => p.Contains($"Primary profile '{primary}' is not defined (known: none;"));
+
+    [Fact]
+    public void A_claude_profile_may_leave_model_and_reasoning_out_and_nothing_is_filled_in()
+    {
+        var config = ProjectConfigParser.Parse(Config("\"profiles\": { \"claude-default\": { \"harness\": \"claude-code\" } },", "claude-default"));
 
         var only = Assert.Single(config.Catalog.All);
-        Assert.Equal(("claude-code-local", "claude-code", null, null), (only.Id.Value, only.Harness, only.Model, only.Reasoning));
-        Assert.True(only.IsBuiltIn);
+        Assert.Equal(("claude-default", "claude-code", null, null, null), (only.Id.Value, only.Harness, only.Model, only.Reasoning, only.Description));
+        Assert.Null(only.ToExecution().Model);
+        Assert.Null(only.ToExecution().Reasoning);
     }
 
     [Fact]
@@ -141,13 +155,12 @@ public sealed class ExecutionProfileConfigurationTests
     }
 
     [Fact]
-    public void The_built_in_profile_cannot_be_redefined_so_the_old_name_always_means_the_same_launch()
+    public void The_id_claude_code_local_is_an_ordinary_one_that_means_what_the_project_says()
     {
-        var problems = Problems(Config("""
-            "profiles": { "claude-code-local": { "harness": "claude-code", "model": "opus" } },
-            """, profileRef: "claude-code-local"));
+        var config = ProjectConfigParser.Parse(Config("\"profiles\": { \"claude-code-local\": { \"harness\": \"pi\", \"model\": \"llama/small\" } },", "claude-code-local"));
 
-        Assert.Contains(problems, p => p.Contains("redefines a built-in profile"));
+        var only = Assert.Single(config.Catalog.All);
+        Assert.Equal(("claude-code-local", "pi", "llama/small"), (only.Id.Value, only.Harness, only.Model));
     }
 
     [Fact]

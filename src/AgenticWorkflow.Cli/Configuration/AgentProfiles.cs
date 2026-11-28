@@ -47,14 +47,8 @@ internal sealed record ProfileConfig(string Id, string Harness, string? Model, s
 /// A reusable agent profile: a name and how to run it (harness, model, reasoning). It says nothing about roles; which role uses it is a binding, decided separately and recorded with the
 /// run. <see cref="Model"/> and <see cref="Reasoning"/> are opaque text; null means the profile chooses none, which is passed on as "none" (the harness's own setting applies), never filled in.
 /// </summary>
-internal sealed record AgentProfileEntry(ProfileId Id, string Harness, string? Model, string? Reasoning, string? Description, bool IsBuiltIn = false)
+internal sealed record AgentProfileEntry(ProfileId Id, string Harness, string? Model, string? Reasoning, string? Description)
 {
-    /// <summary>
-    /// The one profile every earlier configuration used: native Claude Code with no model or reasoning of its own. It is always available, so a configuration that names it keeps working
-    /// unchanged and launches exactly as it always did. A project cannot redefine it.
-    /// </summary>
-    public static AgentProfileEntry ClaudeCodeLocal { get; } = new(new ProfileId("claude-code-local"), Harnesses.ClaudeCode, null, null, "native Claude Code, hosted by Herdr", IsBuiltIn: true);
-
     /// <summary>Identifies the definition: a hash of the harness, model and reasoning. The description is not part of it.</summary>
     public string Fingerprint
     {
@@ -73,7 +67,7 @@ internal sealed record AgentProfileEntry(ProfileId Id, string Harness, string? M
     public Profile ToCoreProfile(Role role) => new(Id, role.RequiredCapabilities, Description);
 }
 
-/// <summary>The profiles available to a project: the built-in one plus the ones its configuration defines. An unknown name is an error: there is no default and no fallback.</summary>
+/// <summary>The profiles available to a project: exactly the ones its configuration defines. An unknown name is an error: there is no default and no fallback.</summary>
 internal sealed class ProfileCatalog
 {
     private readonly IReadOnlyList<AgentProfileEntry> _entries;
@@ -83,9 +77,9 @@ internal sealed class ProfileCatalog
     public IReadOnlyList<AgentProfileEntry> All => _entries;
 
     public static ProfileCatalog From(IEnumerable<ProfileConfig> defined)
-        => new([AgentProfileEntry.ClaudeCodeLocal, .. defined.Select(p => new AgentProfileEntry(new ProfileId(p.Id), p.Harness, p.Model, p.Reasoning, p.Description))]);
+        => new([.. defined.Select(p => new AgentProfileEntry(new ProfileId(p.Id), p.Harness, p.Model, p.Reasoning, p.Description))]);
 
     public AgentProfileEntry? Find(string id) => _entries.FirstOrDefault(p => string.Equals(p.Id.Value, id, StringComparison.Ordinal));
 
-    public string KnownIds => string.Join(", ", _entries.Select(p => $"'{p.Id}'"));
+    public string KnownIds => _entries.Count == 0 ? "none" : string.Join(", ", _entries.Select(p => $"'{p.Id}'"));
 }

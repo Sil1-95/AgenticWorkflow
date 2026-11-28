@@ -17,26 +17,41 @@ public sealed record Outcome(int ExitCode, string Output)
 /// </summary>
 public sealed class ReleaseFixture : IDisposable
 {
+    /// <summary>How long a program may run. Generous on purpose: the longest one is a cold release build.</summary>
+    private static readonly TimeSpan RunLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a program's output may stay open after it exited. It normally closes at once; it stays open only while a process the program left behind holds it.</summary>
+    private static readonly TimeSpan OutputLimit = TimeSpan.FromMinutes(1);
+
     private readonly string _work = Directory.CreateTempSubdirectory("aw-release-").FullName;
 
     public ReleaseFixture()
     {
-        RepositoryRoot = FindRepositoryRoot();
-        Version = ReadVersion(RepositoryRoot);
+        // xunit does not dispose a fixture whose constructor threw, so a failed build cleans up here.
+        try
+        {
+            RepositoryRoot = FindRepositoryRoot();
+            Version = ReadVersion(RepositoryRoot);
 
-        OutputDirectory = Path.Combine(_work, "out");
-        var build = Run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(RepositoryRoot, "scripts", "package.ps1"), "-OutputDirectory", OutputDirectory]);
+            OutputDirectory = Path.Combine(_work, "out");
+            var build = BuildRelease(OutputDirectory);
 
-        if (build.ExitCode != 0)
-            throw new InvalidOperationException($"scripts/package.ps1 failed:\n{build.Output}");
+            if (build.ExitCode != 0)
+                throw new InvalidOperationException($"scripts/package.ps1 failed:\n{build.Output}");
 
-        ZipPath = Path.Combine(OutputDirectory, $"AgenticWorkflow-{Version}-win-x64.zip");
-        ExtractedRoot = Path.Combine(_work, "extracted");
-        ZipFile.ExtractToDirectory(ZipPath, ExtractedRoot);
-        PackageRoot = Directory.GetDirectories(ExtractedRoot).Single();
+            ZipPath = Path.Combine(OutputDirectory, $"AgenticWorkflow-{Version}-win-x64.zip");
+            ExtractedRoot = Path.Combine(_work, "extracted");
+            ZipFile.ExtractToDirectory(ZipPath, ExtractedRoot);
+            PackageRoot = Directory.GetDirectories(ExtractedRoot).Single();
 
-        FakeAw = Path.Combine(_work, "fake-aw", "aw.exe");
-        BuildFakeAw(FakeAw);
+            FakeAw = Path.Combine(_work, "fake-aw", "aw.exe");
+            BuildFakeAw(FakeAw);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public string RepositoryRoot { get; }
@@ -54,6 +69,18 @@ public sealed class ReleaseFixture : IDisposable
 
     /// <summary>A stand-in for <c>aw.exe</c> that reports version 0.0.1 and answers <c>ctl stop</c> as a controller that supervises two running tasks.</summary>
     public string FakeAw { get; }
+
+    /// <summary>
+    /// Runs the real <c>scripts/package.ps1</c>, under the conditions in which a build process it leaves running is sure to be noticed however the tests were started: this
+    /// run's output is handed on to build processes (<c>dotnet test</c> asks MSBuild for that; other test runners may not), and the build cannot borrow a node that is
+    /// already idle on this machine. Both settings reach only the processes of this build.
+    /// </summary>
+    public Outcome BuildRelease(string outputDirectory)
+        => Run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(RepositoryRoot, "scripts", "package.ps1"), "-OutputDirectory", outputDirectory], new Dictionary<string, string?>
+        {
+            ["MSBUILDENSURESTDOUTFORTASKPROCESSES"] = "1",
+            ["MSBUILDNODEHANDSHAKESALT"] = Guid.NewGuid().ToString("N"),
+        });
 
     public string CopyPackage(string destinationParent)
     {
@@ -95,8 +122,13 @@ public sealed class ReleaseFixture : IDisposable
         }
     }
 
-    /// <summary>Runs a program without a shell; the environment is the test process's, minus the variables that would point at the real machine's state, plus what the caller sets.</summary>
-    public static Outcome Run(string program, IEnumerable<string> arguments, IReadOnlyDictionary<string, string?>? environment = null, string? workingDirectory = null)
+    /// <summary>
+    /// Runs a program without a shell; the environment is the test process's, minus the variables that would point at the real machine's state, plus what the caller sets.
+    /// Never waits without a bound: a program that does not exit, or that leaves a process holding its output, ends in a <see cref="TimeoutException"/> saying which and what
+    /// it had printed.
+    /// </summary>
+    public static Outcome Run(string program, IEnumerable<string> arguments, IReadOnlyDictionary<string, string?>? environment = null, string? workingDirectory = null,
+        TimeSpan? runLimit = null, TimeSpan? outputLimit = null)
     {
         var start = new ProcessStartInfo(program)
         {
@@ -129,18 +161,44 @@ public sealed class ReleaseFixture : IDisposable
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
 
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        var output = new StringBuilder();
+        var error = new StringBuilder();
+        var drained = Task.WhenAll(CopyAsync(process.StandardOutput, output), CopyAsync(process.StandardError, error));
+        var exitWait = runLimit ?? RunLimit;
+        var outputWait = outputLimit ?? OutputLimit;
 
-        if (!process.WaitForExit(TimeSpan.FromMinutes(5)))
+        if (!process.WaitForExit(exitWait))
         {
             process.Kill(entireProcessTree: true);
-            throw new TimeoutException($"{program} did not finish: {string.Join(' ', arguments)}");
+            throw Stalled($"did not exit within {exitWait}");
         }
 
-        process.WaitForExit();
+        // WaitForExit with a limit waits for the process only; the output ends when the last process holding it is gone.
+        if (!drained.Wait(outputWait))
+            throw Stalled($"exited with code {process.ExitCode}, but its output was still open {outputWait} later: a process it started is still running and holds it (a reusable MSBuild node or a build server, for example)");
 
-        return new Outcome(process.ExitCode, output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
+        return new Outcome(process.ExitCode, Text(output) + Text(error));
+
+        TimeoutException Stalled(string what)
+            => new($"{program} {what}.\nArguments: {string.Join(' ', start.ArgumentList)}\nOutput so far:\n{Text(output)}{Text(error)}");
+    }
+
+    private static async Task CopyAsync(StreamReader source, StringBuilder target)
+    {
+        var buffer = new char[4096];
+        int read;
+
+        while ((read = await source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        {
+            lock (target)
+                target.Append(buffer, 0, read);
+        }
+    }
+
+    private static string Text(StringBuilder captured)
+    {
+        lock (captured)
+            return captured.ToString();
     }
 
     private static string FindRepositoryRoot()

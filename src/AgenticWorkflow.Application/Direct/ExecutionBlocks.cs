@@ -3,10 +3,10 @@ using AgenticWorkflow.Core.Lifecycle;
 namespace AgenticWorkflow.Application.Direct;
 
 /// <summary>
-/// The BLOCKED recorded when an agent attempt ends because the runtime failed (the agent process died, a turn timed out, the session could not start) and
-/// nothing is working on the run any more: no semantic human gate is pending and nothing was verified or completed, so the workflow cannot progress and must not
-/// claim RUNNING. It is the operational counterpart of <see cref="RecoverableContinuation"/> and deliberately distinct from it: that block carries the decision of a
-/// person and is retried with <c>aw continue</c>; this one has no recorded pending work to retry, so no in-place recovery command applies to it.
+/// The BLOCKED recorded when an agent attempt ends because the runtime failed (the agent process died, a turn timed out, the session could not start), nothing is
+/// working on the run any more and there is nothing the controller can retry: no pending change, and for a first attempt no kept starting state (it failed before
+/// one was kept, or it could not be kept). The workflow cannot progress and must not claim RUNNING. It is deliberately distinct from
+/// <see cref="RecoverableContinuation"/>, which is retried with <c>aw continue</c>; no in-place recovery command applies to this one.
 /// <para>
 /// The reason starts with <see cref="BlockedReasonPrefix"/>, in the same event stream as everything else, so a fresh process recognizes it without any other
 /// store. It is part of the persisted history: do not change it, and never let it start with <see cref="RecoverableContinuation.BlockedReasonPrefix"/>.
@@ -49,6 +49,29 @@ public static class UnresolvedVerificationBlock
     public static string BlockedReason(string cause)
         => $"{BlockedReasonPrefix}: {BoundedText.Line(cause, CauseLimit)} "
            + "Nothing is working on this run and no in-place recovery command is available; the working tree keeps the agent's last attempt.";
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// The BLOCKED recorded when the agent ended its permitted turns with the project unchanged and no conclusion that no change is required. Like
+/// <see cref="UnresolvedVerificationBlock"/> it is a verdict, not a runtime failure, and not recoverable work.
+/// </summary>
+public static class UnchangedWorkspaceBlock
+{
+    /// <summary>What the reason of the RUNNING to BLOCKED transition starts with. Part of the persisted history: do not change it.</summary>
+    public const string BlockedReasonPrefix = "No project change observed";
+
+    private const int CauseLimit = 240;
+
+    public static string BlockedReason(string cause)
+        => $"{BlockedReasonPrefix}: {BoundedText.Line(cause, CauseLimit)} "
+           + "Nothing is working on this run and no in-place recovery command is available; the working tree is as the agent left it.";
 
     public static bool IsBlockedBy(WorkflowTask task)
     {
@@ -103,6 +126,63 @@ public static class HowStageBlock
         ArgumentNullException.ThrowIfNull(task);
 
         return task.WorkflowState == WorkflowState.Blocked && task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// The BLOCKED recorded when a task whose execution strategy requires delegation was not carried out that way: the Primary changed the workspace, or finished its
+/// permitted turns without delegating. Nothing is absorbed or reverted. Like <see cref="WhatStageBlock"/> it is not recoverable work.
+/// </summary>
+public static class ExecutionStrategyBlock
+{
+    /// <summary>What the reason of the RUNNING to BLOCKED transition starts with. Part of the persisted history: do not change it.</summary>
+    public const string BlockedReasonPrefix = "Execution strategy violated";
+
+    private const int CauseLimit = 240;
+
+    public static string BlockedReason(string cause)
+        => $"{BlockedReasonPrefix}: {BoundedText.Line(cause, CauseLimit)} "
+           + "No implementation was recorded and nothing was verified. Nothing is working on this run and no in-place recovery command is available; the working tree keeps what the agent did.";
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// How a BLOCKED run says that it stopped because the Primary delegated execution while no Worker profile was selected. The block itself is an ordinary one (the
+/// work is retried with <c>aw continue</c> once the role is bound); this marker, part of its reason, is what tells a reader which role is missing.
+/// </summary>
+public static class WorkerUnboundBlock
+{
+    /// <summary>Part of the persisted history: do not change it.</summary>
+    public const string Marker = "worker_unbound";
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.WorkerBinding is null && task.StateReason.Contains($"{Marker}:", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// How a BLOCKED run says that it stopped because the Primary delegated execution and the selected Worker could not be started. Nothing was delegated; the work is
+/// retried with <c>aw continue</c> once the Worker can be launched. The marker, part of the block's reason, is what tells a reader that this is what happened.
+/// </summary>
+public static class WorkerUnavailableBlock
+{
+    /// <summary>Part of the persisted history: do not change it.</summary>
+    public const string Marker = "worker_unavailable";
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.ActiveDelegation is null && task.StateReason.Contains($"{Marker}:", StringComparison.Ordinal);
     }
 }
 
@@ -176,7 +256,7 @@ public static class ProverWorkspaceBlock
 }
 
 /// <summary>
-/// The BLOCKED recorded when the formal proof was not established after the last permitted agent turn, or when PROVE is required and the implementer still produced no
+/// The BLOCKED recorded when the formal proof was not established after the last permitted agent turn, or when PROVE is required and the working agent still produced no
 /// Proof Contract after its one reminder. Like <see cref="ReviewUnresolvedBlock"/> it is a verdict, not a failure, and not recoverable work.
 /// </summary>
 public static class ProofUnresolvedBlock

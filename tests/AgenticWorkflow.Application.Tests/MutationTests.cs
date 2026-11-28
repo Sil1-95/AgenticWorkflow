@@ -122,7 +122,7 @@ public sealed class MutationTests
         change = await service.ChangeAuthorityEnvelopeAsync(change.Snapshot, Fixture.Envelope(["a"], ["b"]), "delegation");
         Assert.Equal(EventKinds.AuthorityEnvelopeChanged, Assert.Single(change.NewEvents).Kind);
 
-        change = await service.BindRoleAsync(change.Snapshot, Fixture.Role("implementer"), Fixture.Profile("p"));
+        change = await service.BindRoleAsync(change.Snapshot, Fixture.Role("implementer"), Fixture.Profile("p"), Fixture.Launch);
         Assert.Equal(EventKinds.RoleBound, Assert.Single(change.NewEvents).Kind);
 
         Assert.Single(change.Task.SemanticRevisions);

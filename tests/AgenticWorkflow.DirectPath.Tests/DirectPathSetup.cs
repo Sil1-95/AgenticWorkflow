@@ -13,7 +13,7 @@ namespace AgenticWorkflow.DirectPath.Tests;
 /// <summary>The wiring a host does for the direct path: store, service, role binding, task definition, checks.</summary>
 internal static class DirectPathSetup
 {
-    public static readonly ProfileId ClaudeProfile = new("claude-code-local");
+    public static readonly ProfileId ClaudeProfile = new("claude-default");
 
     public static readonly TaskId TaskId = new(Guid.Parse("a1b2c3d4-0000-4000-8000-00000000d1f3"));
 
@@ -24,6 +24,9 @@ internal static class DirectPathSetup
     public static Profile ClaudeProfileDefinition { get; } = new(
         ClaudeProfile,
         IdentifierSet<ProfileCapability>.Of(DirectPathRoles.CodeEdit, DirectPathRoles.RepositoryTools));
+
+    /// <summary>How the one bound role is launched: Claude Code with its own default model and reasoning.</summary>
+    private static ExecutionConfiguration ClaudeLaunch { get; } = new("claude-code", null, null, "live-test");
 
     public static async Task<WorkflowTaskService> OpenServiceAsync(string databasePath)
         => new(await SqliteEventStore.OpenAsync(databasePath), new GuidIdSource(), new SystemClock());
@@ -36,7 +39,7 @@ internal static class DirectPathSetup
         AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired)
     {
         var created = await service.CreateAsync(TaskId, intent, CompletionBoundary.WorkingTree, acceptance);
-        var bound = await service.BindRoleAsync(created.Snapshot, DirectPathRoles.Root, profile ?? ClaudeProfileDefinition);
+        var bound = await service.BindRoleAsync(created.Snapshot, DirectPathRoles.Primary, profile ?? ClaudeProfileDefinition, ClaudeLaunch);
         return bound.Snapshot;
     }
 
@@ -59,7 +62,6 @@ internal static class DirectPathSetup
         => new(
             "Rename the public method Menu.GetMeal() to GetFood() and update every reference to it (source and tests). Keep behavior identical.",
             workspace,
-            DirectPathRoles.RootRoleId,
             ClaudeProfile,
             new WorkspaceScope(
                 allowedPaths: ["src/", "tests/"],

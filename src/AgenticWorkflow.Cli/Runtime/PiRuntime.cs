@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace AgenticWorkflow.Cli.Runtime;
@@ -12,6 +13,8 @@ internal sealed partial class PiCliCapabilities
 {
     /// <summary>The options a Pi launch from AgenticWorkflow depends on. A Pi without any of them cannot be driven faithfully and is refused as a whole.</summary>
     public static IReadOnlyList<string> RequiredOptions { get; } = ["--model", "--thinking", "--session", "--session-id", "--extension", "--tools"];
+
+    private static readonly string[] ModelTableHeader = ["provider", "model", "context", "max-out", "thinking", "images"];
 
     public PiCliCapabilities(IReadOnlyList<string> missingOptions, IReadOnlyList<string>? thinkingLevels, IReadOnlyDictionary<string, bool> models)
     {
@@ -41,19 +44,35 @@ internal sealed partial class PiCliCapabilities
         if (ThinkingOption().Match(help) is { Success: true } thinking)
             levels = [.. thinking.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
 
+        return new PiCliCapabilities(missing, levels, ModelsOf(listedModels));
+    }
+
+    /// <summary>
+    /// The rows of the table <c>pi --list-models</c> prints under its header. Pi writes prose to the same stream instead of a table when it has no model to offer, so only a line with
+    /// the table's own shape, after the table's header, is a model.
+    /// </summary>
+    private static Dictionary<string, bool> ModelsOf(string listedModels)
+    {
         var models = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var rows = listedModels
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .SkipWhile(columns => !columns.SequenceEqual(ModelTableHeader, StringComparer.Ordinal))
+            .Skip(1);
 
-        foreach (var line in listedModels.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var columns in rows)
         {
-            var columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-
-            // provider  model  context  max-out  thinking  images
-            if (columns.Length >= 5 && !string.Equals(columns[0], "provider", StringComparison.Ordinal))
-                models[$"{columns[0]}/{columns[1]}"] = string.Equals(columns[4], "yes", StringComparison.OrdinalIgnoreCase);
+            if (columns is [var provider, var model, var context, var maxOutput, var thinking, var images]
+                && TokenCount().IsMatch(context) && TokenCount().IsMatch(maxOutput) && IsYesOrNo(thinking) && IsYesOrNo(images))
+            {
+                models[$"{provider}/{model}"] = string.Equals(thinking, "yes", StringComparison.Ordinal);
+            }
         }
 
-        return new PiCliCapabilities(missing, levels, models);
+        return models;
     }
+
+    private static bool IsYesOrNo(string value) => value is "yes" or "no";
 
     /// <summary>Asks the Pi at <paramref name="program"/> for its help and its models, without a shell and with a time limit. Null when it could not be asked.</summary>
     public static PiCliCapabilities? Probe(IReadOnlyList<string> program, TimeSpan timeout)
@@ -68,7 +87,17 @@ internal sealed partial class PiCliCapabilities
     {
         try
         {
-            var start = new ProcessStartInfo(program[0]) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
+            var start = new ProcessStartInfo(program[0])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                StandardOutputEncoding = Encoding.UTF8,   // what Node writes, whatever the console's code page
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),   // not the workspace: asking what Pi offers must load nothing of a project
+            };
 
             foreach (var argument in program.Skip(1).Concat(arguments))
                 start.ArgumentList.Add(argument);
@@ -101,16 +130,22 @@ internal sealed partial class PiCliCapabilities
 
     [GeneratedRegex(@"--thinking\s+<[^>]+>[^\r\n]*?:\s*([A-Za-z0-9_.\- ,]+)", RegexOptions.CultureInvariant)]
     private static partial Regex ThinkingOption();
+
+    /// <summary>How the table writes a context or output size: <c>32768</c>, <c>200K</c>, <c>1.0M</c>.</summary>
+    [GeneratedRegex(@"^\d+(\.\d+)?[KM]?$", RegexOptions.CultureInvariant)]
+    private static partial Regex TokenCount();
 }
 
 /// <summary>
-/// Finds the program that runs Pi, without a shell. On Windows Pi is installed as a <c>.cmd</c> shim, which would put every argument through <c>cmd.exe</c> quoting; the shim is read for the
-/// script it runs and Pi is launched as <c>node &lt;that script&gt;</c> instead. Anything that cannot be resolved that way is not launched at all.
+/// Finds the program that runs Pi, without a shell. On Windows Pi is installed as a <c>.cmd</c> shim, which would put every argument through <c>cmd.exe</c> quoting; the shim is read, never run,
+/// for the script it starts, and Pi is launched as <c>node &lt;that script&gt;</c> instead. Two shims are understood: npm's, and the one Pi's managed Windows installer writes beside its
+/// <c>pi-launcher.js</c>. Anything that cannot be resolved that way is not launched at all.
 /// </summary>
 internal static partial class PiProgram
 {
     private const string Executable = "pi";
     private const string NodeExecutable = "node";
+    private const string ManagedLauncher = "pi-launcher.js";
 
     /// <summary>The executable and its leading arguments, or null (with <paramref name="problem"/>) when Pi cannot be launched directly.</summary>
     public static IReadOnlyList<string>? Resolve(ExecutableLocator locator, out string? problem)
@@ -124,21 +159,21 @@ internal static partial class PiProgram
             return null;
         }
 
-        if (!found.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) && !found.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+        if (!IsCommandScript(found))
             return [found];
 
         try
         {
-            var directory = Path.GetDirectoryName(found)!;
+            var directory = Path.GetDirectoryName(Path.GetFullPath(found))!;
 
-            if (Script().Match(File.ReadAllText(found)) is not { Success: true } match)
+            if (ScriptOf(File.ReadAllText(found)) is not { } relativeScript)
             {
-                problem = $"'{found}' is a command shim whose script could not be determined, so Pi cannot be launched without a shell";
+                problem = $"'{found}' is a command shim in neither supported form (npm's, or the one Pi's managed Windows installer writes), so Pi cannot be launched without a shell";
 
                 return null;
             }
 
-            var script = Path.GetFullPath(Path.Combine(directory, match.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar)));
+            var script = Path.GetFullPath(Path.Combine(directory, relativeScript));
 
             if (!File.Exists(script))
             {
@@ -157,7 +192,15 @@ internal static partial class PiProgram
                 return null;
             }
 
-            return [node, script];
+            // Windows runs a command script through cmd.exe even when it is started directly.
+            if (IsCommandScript(node))
+            {
+                problem = $"'{node}' is a command shim, so Pi cannot be launched without a shell; it needs 'node.exe'";
+
+                return null;
+            }
+
+            return [Path.GetFullPath(node), script];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -167,7 +210,23 @@ internal static partial class PiProgram
         }
     }
 
-    // The shim's last line ends with: "%dp0%\node_modules\<package>\dist\bundle\cli.js" %*
+    private static bool IsCommandScript(string path)
+        => path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+
+    // The script a supported shim starts, relative to the shim's own folder; null for any other shim.
+    private static string? ScriptOf(string shim)
+    {
+        if (ManagedShim().IsMatch(shim))
+            return ManagedLauncher;
+
+        return NpmShimScript().Match(shim) is { Success: true } npm ? npm.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar) : null;
+    }
+
+    // The WHOLE of the managed installer's shim: echo off, then node running the launcher beside it with the arguments forwarded. Only spacing, blank lines and letter case may differ.
+    [GeneratedRegex(@"\A\s*@echo[ \t]+off[ \t]*\r?\n\s*node[ \t]+""%~dp0pi-launcher\.js""[ \t]+%\*\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ManagedShim();
+
+    // The npm shim's last line ends with: "%dp0%\node_modules\<package>\dist\bundle\cli.js" %*
     [GeneratedRegex(@"""%dp0%\\(node_modules\\[^""]+?\.m?js)""\s+%\*", RegexOptions.CultureInvariant)]
-    private static partial Regex Script();
+    private static partial Regex NpmShimScript();
 }

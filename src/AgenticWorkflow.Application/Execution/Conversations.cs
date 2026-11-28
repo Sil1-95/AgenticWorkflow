@@ -58,6 +58,9 @@ public interface IAgentConversationRuntime
     /// <summary>True when this runtime can resume conversations that belong to <paramref name="profile"/>.</summary>
     bool CanResume(ProfileId profile);
 
+    /// <summary>The same for a session launched for <paramref name="purpose"/>. A runtime that launches every purpose alike answers as for the profile.</summary>
+    bool CanResume(ProfileId profile, AgentSessionPurpose purpose) => CanResume(profile);
+
     /// <summary>The conversation behind a session this runtime started, or null when it has none it can later resume.</summary>
     AgentConversationRef? ConversationOf(AgentSessionId session);
 
@@ -72,12 +75,12 @@ public interface IAgentConversationRuntime
 }
 
 /// <summary>
-/// Where the controller keeps conversation references between processes. One conversation per run. Implementations decide the medium; they must
+/// Where the controller keeps conversation references between processes. One conversation per run and store. Implementations decide the medium; they must
 /// never return another run's reference and must report anything they cannot trust as <see cref="InvalidAgentConversationException"/>.
 /// </summary>
 public interface IAgentConversationStore
 {
-    /// <summary>The run's recorded conversation, or null when none was recorded (a run that predates this, or whose session had no resumable conversation).</summary>
+    /// <summary>The run's recorded conversation, or null when none was recorded (its session had no resumable conversation, or ended before one was known).</summary>
     Task<AgentConversationRecord?> FindAsync(TaskId task, CancellationToken cancellationToken = default);
 
     /// <summary>Records <paramref name="conversation"/> as the run's conversation, replacing any earlier one.</summary>
@@ -124,7 +127,7 @@ public static class AgentContinuationReasons
     /// <summary>The runtime does not advertise resume for this profile.</summary>
     public const string ResumeUnsupported = "resume_unsupported";
 
-    /// <summary>No conversation was recorded for the run (it predates native continuity, or its session had none).</summary>
+    /// <summary>No conversation was recorded for the run (its session had none).</summary>
     public const string NoConversationRecorded = "no_conversation_recorded";
 
     /// <summary>The runtime determined the recorded conversation no longer exists.</summary>
@@ -140,4 +143,11 @@ public sealed record AgentContinuation(AgentContinuationKind Kind, string? Reaso
 }
 
 /// <summary>The optional continuity ports a run may use together: the runtime that can resume, and where the references live.</summary>
-public sealed record AgentConversationSupport(IAgentConversationRuntime Runtime, IAgentConversationStore Store);
+public sealed record AgentConversationSupport(IAgentConversationRuntime Runtime, IAgentConversationStore Store)
+{
+    /// <summary>
+    /// Where the Worker's conversation is kept (<see cref="Store"/> keeps the Primary's). Null means such a conversation is not recorded, so it can only be
+    /// continued by an explicit fresh session.
+    /// </summary>
+    public IAgentConversationStore? WorkerStore { get; init; }
+}

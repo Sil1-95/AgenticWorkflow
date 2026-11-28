@@ -1,3 +1,4 @@
+using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Verification;
 using static AgenticWorkflow.Core.Tests.Fixture;
 
@@ -19,10 +20,47 @@ public sealed class VerificationTests
     // ---- value types ------------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_run_needs_at_least_one_check()
-        => Assert.Throws<InvalidVerificationException>(() => new VerificationRun(
+    public void A_run_with_no_check_is_never_a_pass_or_a_failure()
+    {
+        foreach (var outcome in new[] { VerificationOutcome.Passed, VerificationOutcome.Failed })
+        {
+            Assert.Throws<InvalidVerificationException>(() => new VerificationRun(
+                new VerificationRunId(Guid.NewGuid()), TaskOne, new ImplementationRevisionId(Guid.NewGuid()),
+                outcome, [], T0));
+        }
+
+        Assert.Equal(VerificationOutcome.Unavailable, VerificationRun.AggregateOf([]));
+    }
+
+    [Fact]
+    public void Unavailable_describes_only_a_whole_run_with_no_check()
+    {
+        Assert.Throws<InvalidVerificationException>(() => new VerificationRun(
             new VerificationRunId(Guid.NewGuid()), TaskOne, new ImplementationRevisionId(Guid.NewGuid()),
-            VerificationOutcome.Passed, [], T0));
+            VerificationOutcome.Unavailable, [Pass()], T0));
+        Assert.Throws<InvalidVerificationException>(() => new VerificationCheckResult(new VerificationCheckId("tests"), VerificationOutcome.Unavailable, "not run"));
+    }
+
+    [Theory]
+    [InlineData(VerificationOutcome.Passed, AcceptanceRequirement.NotRequired, true)]
+    [InlineData(VerificationOutcome.Passed, AcceptanceRequirement.HumanRequired, true)]
+    [InlineData(VerificationOutcome.Failed, AcceptanceRequirement.NotRequired, false)]
+    [InlineData(VerificationOutcome.Failed, AcceptanceRequirement.HumanRequired, false)]
+    [InlineData(VerificationOutcome.Unavailable, AcceptanceRequirement.NotRequired, false)]
+    [InlineData(VerificationOutcome.Unavailable, AcceptanceRequirement.HumanRequired, true)]
+    public void Only_a_pass_or_a_required_human_accept_lets_work_be_judged(VerificationOutcome outcome, AcceptanceRequirement acceptance, bool allowed)
+    {
+        VerificationCheckResult[] checks = outcome switch
+        {
+            VerificationOutcome.Passed => [Pass()],
+            VerificationOutcome.Failed => [Fail()],
+            _ => [],
+        };
+        var run = new VerificationRun(
+            new VerificationRunId(Guid.NewGuid()), TaskOne, new ImplementationRevisionId(Guid.NewGuid()), outcome, checks, T0);
+
+        Assert.Equal(allowed, run.AllowsJudgement(acceptance));
+    }
 
     [Fact]
     public void Check_ids_must_be_unique_within_a_run()
@@ -143,8 +181,8 @@ public sealed class VerificationTests
     [Fact]
     public void A_terminal_task_accepts_no_verification()
     {
-        var stream = AsLegacy(WithImplementation());
-        stream.ChangeWorkflowState(WorkflowState.Completed, "done", At(2));
+        var stream = WithImplementation();
+        stream.ChangeWorkflowState(WorkflowState.Cancelled, "done", At(2));
 
         Assert.Throws<TaskTerminatedException>(
             () => stream.RecordVerification(stream.State.CurrentImplementationRevisionId!.Value, [Pass()], At(3)));

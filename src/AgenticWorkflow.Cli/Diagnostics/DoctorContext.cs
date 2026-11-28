@@ -24,8 +24,11 @@ internal sealed class ProcessToolProbe : IToolProbe
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),   // not the workspace: nothing of a project is read to ask a program its version
             };
 
             foreach (var argument in command.Skip(1))

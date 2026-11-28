@@ -15,10 +15,10 @@ namespace AgenticWorkflow.Application.Controller;
 public static class ControllerProtocol
 {
     /// <summary>The newest protocol version this build speaks.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     /// <summary>The oldest protocol version this build still speaks.</summary>
-    public const int MinimumVersion = 1;
+    public const int MinimumVersion = 2;
 
     /// <summary>The largest request or hello a controller reads. Requests are small and typed; anything larger is a protocol violation, not a request.</summary>
     public const int MaxRequestBytes = 64 * 1024;
@@ -104,12 +104,15 @@ public static class ControllerErrorCodes
     /// <summary>Something the work needs is missing or cannot be trusted (configuration, a prerequisite, the workspace, the recorded conversation or baseline). The message says which.</summary>
     public const string PreconditionFailed = "precondition_failed";
 
+    /// <summary>The commands the work would run or approve are not trusted by the user on this machine. Only the user can change that.</summary>
+    public const string CommandsNotTrusted = "commands_not_trusted";
+
     // ---- role bindings: a start or a binding was refused because of how a role would be run. Nothing was recorded and nothing was launched. ----
 
     /// <summary>A role the work needs has no binding, and none was chosen for it: the client must bind it explicitly.</summary>
     public const string MissingBinding = "missing_binding";
 
-    /// <summary>The named profile is not defined by the project (and is not a built-in one). There is no fallback to another profile.</summary>
+    /// <summary>The named profile is not defined by the project. There is no fallback to another profile.</summary>
     public const string UnknownProfile = "unknown_profile";
 
     /// <summary>The profile names a harness this build cannot run (one it knows only by name, or none at all). There is no fallback to another harness.</summary>
@@ -118,7 +121,7 @@ public static class ControllerErrorCodes
     /// <summary>The harness cannot honour the profile's model or reasoning. The message names the profile and the value; nothing was dropped or defaulted.</summary>
     public const string UnsupportedConfiguration = "unsupported_configuration";
 
-    /// <summary>The role already has a binding that is not this one. A binding is never replaced.</summary>
+    /// <summary>The role has a binding that is not this one and has materialized in the task, so the binding is immutable.</summary>
     public const string AlreadyBound = "already_bound";
 
     /// <summary>This controller could be killed together with the process that started it, so it must not take ownership of work.</summary>

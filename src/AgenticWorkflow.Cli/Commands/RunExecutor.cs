@@ -6,6 +6,7 @@ using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core.Identity;
 
 namespace AgenticWorkflow.Cli.Commands;
@@ -22,12 +23,12 @@ internal enum RunStretch
 }
 
 /// <summary>
-/// What one agent-driven stretch of a run needs: a durable run, its project and definition, which stretch it is, and the workspace state its scope is judged
+/// What one agent-driven stretch of a run needs: a durable run, its recorded settings and definition, which stretch it is, and the workspace state its scope is judged
 /// against (<see cref="Baseline"/>: the state before the agent worked; for a retry, the one recorded when the changes were requested).
 /// </summary>
 internal sealed record RunExecution(
     TaskId RunId,
-    ResolvedProject Project,
+    RunSettings Settings,
     DirectTaskDefinition Definition,
     WorkflowTaskService Tasks,
     RunStore Store,
@@ -69,22 +70,29 @@ internal sealed class RunExecutor(CliServices services)
 
         execution.Timing.SetupDone();
 
+        // Every session, turn and check asks again: trust withdrawn while the task works stops it before the next one.
+        var authorization = new TaskCommandAuthorization(services.CommandTrust, execution.Settings);
+
         // Disposed after the runtime, whatever happens: it removes the native-wait annotation and stops any desktop notification still in flight.
         await using (var interactions = new CliNativeInteractionObserver(execution.RunId, progress, execution.Store, services.Clock, services.Notifier))
-        await using (var host = services.RuntimeFactory.Create(execution.Project, execution.RunId, bindings))
+        await using (var host = services.RuntimeFactory.Create(execution.Settings, execution.RunId, bindings, execution.Store.ReadDisplay(execution.RunId).Record))
         {
             var runner = new DirectPathRunner(
                 execution.Tasks,
-                new ProgressAgentRuntime(host.Runtime, progress, waitForHuman),
+                new TrustedAgentRuntime(new ProgressAgentRuntime(host.Runtime, progress, waitForHuman), authorization),
                 services.Workspace,
-                new ProgressVerificationRunner(services.Verifier, progress),
+                new TrustedVerificationRunner(new ProgressVerificationRunner(services.Verifier, progress), authorization),
                 new DirectRunOptions { WaitForHuman = waitForHuman },
                 host.Evidence,
                 host.Conversations is { } conversations
-                    ? new AgentConversationSupport(new ProgressConversationRuntime(conversations, progress), new RunConversationStore(execution.Store, services.Clock))
+                    ? new AgentConversationSupport(new TrustedConversationRuntime(new ProgressConversationRuntime(conversations, progress), authorization), new RunConversationStore(execution.Store, services.Clock))
+                    {
+                        WorkerStore = new RunConversationStore(execution.Store, services.Clock, RunConversationStore.WorkerFileName),
+                    }
                     : null,
                 host.Signals is { } signals ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock))) : null,
-                interactions);
+                interactions,
+                host.Guard);
 
             result = execution.Stretch switch
             {
@@ -101,10 +109,10 @@ internal sealed class RunExecutor(CliServices services)
         var outcome = RunOutcomeClassifier.Classify(result, interrupted);
         var exitCode = ExitCodes.For(outcome);
 
-        var changed = await ChangedPathsAsync(execution.Project.Workspace, execution.Baseline).ConfigureAwait(false);
+        var changed = await ChangedPathsAsync(execution.Settings.Workspace, execution.Baseline).ConfigureAwait(false);
 
         services.Out.WriteLine();
-        services.Out.Write(RunReportRenderer.Render(new RunReport(outcome, result, execution.RunId, execution.Project.Workspace, clock.Elapsed, changed)));
+        services.Out.Write(RunReportRenderer.Render(new RunReport(outcome, result, execution.RunId, execution.Settings.Workspace, clock.Elapsed, changed)));
 
         TryRecordOutcome(execution.Store, execution.RunId, outcome, exitCode, result, clock.Elapsed);
         execution.Timing.ReportDone();
@@ -158,7 +166,7 @@ internal sealed class RunExecutor(CliServices services)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            services.Error.WriteLine($"warning: the run outcome could not be recorded ({e.Message}).");
+            services.Error.WriteLine($"warning: the run outcome could not be recorded ({services.Describe(e)}).");
         }
     }
 }

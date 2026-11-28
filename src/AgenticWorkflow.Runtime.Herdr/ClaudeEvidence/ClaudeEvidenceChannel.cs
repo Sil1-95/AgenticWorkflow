@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Revisions;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
@@ -47,21 +48,50 @@ public sealed record ClaudeEvidenceOptions
 
     /// <summary>
     /// Whether sessions are given the review-report tool, and only that: the session is an independent reviewer, and its turn is stopped once its structured report
-    /// is recorded. Set on the profile used for review sessions, never on an implementer's.
+    /// is recorded. Set on the profile used for review sessions, never on a working agent's.
     /// </summary>
     public bool OfferReview { get; init; }
 
     /// <summary>
-    /// Whether sessions are also given the workflow's Proof Contract tool: the implementer can submit the structured contract an independent prover will judge. It is additive,
+    /// Whether sessions are also given the workflow's Proof Contract tool: the working agent can submit the structured contract an independent prover will judge. It is additive,
     /// never stops the turn and cannot be withdrawn. Off means the agent has no way to submit one and is not told it may.
     /// </summary>
     public bool OfferProveRequest { get; init; }
 
     /// <summary>
     /// Whether sessions are given the proof-report tool, and only that: the session is an independent prover, and its turn is stopped once its structured proof is recorded.
-    /// Set on the profile used for prove sessions, never on an implementer's.
+    /// Set on the profile used for prove sessions, never on a working agent's.
     /// </summary>
     public bool OfferProve { get; init; }
+
+    /// <summary>
+    /// Whether sessions are also given the delegation tool, and by whose authority a delegation is then made: the Primary hands execution to a Worker, and its turn is
+    /// stopped once that is recorded. A delegation the Primary chooses (<see cref="DelegationOrigin.Adaptive"/>) must state its concrete reason; one the person
+    /// required need not. Null means the tool is not offered. Set only on the profile used for the Primary.
+    /// </summary>
+    public DelegationOrigin? OfferDelegation { get; init; }
+
+    /// <summary>
+    /// Whether sessions are also given the handback tool: the Worker returns delegated work it cannot complete, and its turn is stopped once that is recorded. Set only
+    /// on the profile used for the Worker.
+    /// </summary>
+    public bool OfferHandback { get; init; }
+
+    /// <summary>
+    /// Whether sessions are also given the no-change tool: the Primary concludes that the task needs no project change, with evidence, and its turn is stopped once
+    /// that is recorded. Set only on the profile used for the Primary.
+    /// </summary>
+    public bool OfferNoChange { get; init; }
+
+    /// <summary>
+    /// Whether the session's harness asks AgenticWorkflow before every tool (<see cref="ToolGuardHook"/>), so that the controller can lock the session
+    /// against changes. Without a lock in place only the commands every session refuses are refused (the workflow's own command line and the prohibited commands),
+    /// which every session with a channel asks about. Set only on the profile used for the Primary.
+    /// </summary>
+    public bool Guarded { get; init; }
+
+    /// <summary>Commands the session's guard refuses besides the product's own (<see cref="ProhibitedCommands"/>): those its tool policy adds.</summary>
+    public IReadOnlyList<string> AlsoProhibited { get; init; } = [];
 
     /// <summary>How the session's harness is told about the channel. Null means Claude Code, the original contract.</summary>
     public IEvidenceChannelHarness? Harness { get; init; }
@@ -70,12 +100,13 @@ public sealed record ClaudeEvidenceOptions
 /// <summary>
 /// The controller-owned, ephemeral evidence channel of ONE Claude Code session. It owns a directory outside the workspace, the
 /// per-session <c>--settings</c> file that points Claude Code's hooks at the AgenticWorkflow hook executable, and the session
-/// id the controller chose (<c>--session-id</c>), which the hook uses to refuse events of any other session.
+/// id the controller chose (<c>--session-id</c>), which the recording hook uses to refuse events of any other session.
 /// <para>
 /// Nothing global or project-level is touched: the hooks exist only because the session was launched with the settings file
 /// as an additional, session-only settings source; Claude Code merges hooks from every source, so existing user and project
-/// hooks keep running. The hooks are observational and decide nothing. The directory is deleted when the channel is disposed
-/// (the session ended).
+/// hooks keep running. The recording hooks are observational and decide nothing; the one hook that can refuse a tool is the guard
+/// (<see cref="ToolGuardHook"/>): the workflow's own command line and the prohibited commands always, everything that changes the project while the controller has the session locked. The
+/// directory is deleted when the channel is disposed (the session ended).
 /// </para>
 /// </summary>
 public sealed class ClaudeEvidenceChannel : IDisposable
@@ -95,27 +126,37 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     private readonly bool _review;
     private readonly bool _proveRequest;
     private readonly bool _prove;
+    private readonly bool _delegation;
+    private readonly bool _handback;
+    private readonly bool _noChange;
+    private readonly bool _guard;
+    private readonly ChannelOffers _offers;
     private bool _disposed;
 
-    private ClaudeEvidenceChannel(string directory, string runId, string sessionId, IEvidenceChannelHarness harness, ChannelLaunchFiles files, bool clarification, bool what, bool how, bool reclassification, bool reviewRequest, bool review, bool proveRequest, bool prove)
+    private ClaudeEvidenceChannel(string directory, string runId, string sessionId, IEvidenceChannelHarness harness, ChannelLaunchFiles files, ChannelOffers offers)
     {
         _harness = harness;
         _files = files;
         var settingsPath = files.LaunchFilePath;
         var mcpConfigPath = files.McpConfigPath;
-        _reviewRequest = reviewRequest;
-        _review = review;
-        _proveRequest = proveRequest;
-        _prove = prove;
+        _reviewRequest = offers.ReviewRequest;
+        _review = offers.Review;
+        _proveRequest = offers.ProveRequest;
+        _prove = offers.Prove;
+        _delegation = offers.Delegation is not null;
+        _handback = offers.Handback;
+        _noChange = offers.NoChange;
+        _guard = offers.Guard;
+        _offers = offers;
         _directory = directory;
         _runId = runId;
         _sessionId = sessionId;
         _settingsPath = settingsPath;
         _mcpConfigPath = mcpConfigPath;
-        _clarification = clarification;
-        _what = what;
-        _how = how;
-        _reclassification = reclassification;
+        _clarification = offers.Clarification;
+        _what = offers.What;
+        _how = offers.How;
+        _reclassification = offers.Reclassification;
     }
 
     /// <summary>The session-only MCP configuration that hosts the workflow tools (clarification, WHAT), or null when the session was given none.</summary>
@@ -144,6 +185,29 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     /// <summary>True when this session was launched with the proof-report tool, so its proof can be collected.</summary>
     public bool OffersProve => _prove;
 
+    /// <summary>True when this session was launched with the delegation tool, so the Primary's delegations can be collected.</summary>
+    public bool OffersDelegation => _delegation;
+
+    /// <summary>True when this session was launched with the handback tool, so the Worker's handbacks can be collected.</summary>
+    public bool OffersHandback => _handback;
+
+    /// <summary>True when this session was launched with the no-change tool, so the Primary's conclusions can be collected.</summary>
+    public bool OffersNoChange => _noChange;
+
+    /// <summary>True when this session was launched so that it can be locked against changes.</summary>
+    public bool IsGuarded => _guard;
+
+    /// <summary>Locks or unlocks the session for every tool it asks about from now on. Only for a guarded session.</summary>
+    public void SetImplementationLocked(bool locked)
+    {
+        ThrowIfDisposed();
+
+        if (!_guard)
+            throw new InvalidOperationException("This session was not launched with a lock.");
+
+        ImplementationLock.Set(_directory, locked);
+    }
+
     /// <summary>The Claude session id the session must be launched with.</summary>
     public string SessionId => _sessionId;
 
@@ -156,7 +220,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     public bool ObservesExecutions => _harness.ObservesExecutions;
 
     /// <summary>A problem when the launched session did not start as it was asked to (the harness's own report disagrees with the request), null otherwise.</summary>
-    public Task<string?> VerifyStartedAsync(CancellationToken cancellationToken) => _harness.VerifyStartedAsync(_directory, _sessionId, cancellationToken);
+    public Task<string?> VerifyStartedAsync(CancellationToken cancellationToken) => _harness.VerifyStartedAsync(_directory, _sessionId, _offers, cancellationToken);
 
     /// <summary>
     /// Creates the channel, or returns null (with <paramref name="failure"/> set) when evidence cannot be set up; the session then
@@ -180,7 +244,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         string? sessionId,
         bool clarification,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what: false, how: false, reclassification: false, reviewRequest: false, review: false, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification), out failure);
 
     /// <summary>As above, also giving the session the WHAT tool (<paramref name="what"/>). A channel with either tool needs no checks to observe.</summary>
     public static ClaudeEvidenceChannel? TryCreate(
@@ -191,7 +255,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         bool clarification,
         bool what,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what, how: false, reclassification: false, reviewRequest: false, review: false, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification, what), out failure);
 
     /// <summary>As above, also giving the session the HOW tool (<paramref name="how"/>). A channel with any tool needs no checks to observe.</summary>
     public static ClaudeEvidenceChannel? TryCreate(
@@ -203,7 +267,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         bool what,
         bool how,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what, how, reclassification: false, reviewRequest: false, review: false, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification, what, how), out failure);
 
     /// <summary>As above, also giving the session the reclassification tool (<paramref name="reclassification"/>). A channel with any tool needs no checks to observe.</summary>
     public static ClaudeEvidenceChannel? TryCreate(
@@ -216,7 +280,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         bool how,
         bool reclassification,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what, how, reclassification, reviewRequest: false, review: false, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification, what, how, reclassification), out failure);
 
     /// <summary>As above, also giving the session the review-request tool (<paramref name="reviewRequest"/>) or, for an independent reviewer, the review-report tool (<paramref name="review"/>).</summary>
     public static ClaudeEvidenceChannel? TryCreate(
@@ -231,7 +295,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         bool reviewRequest,
         bool review,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what, how, reclassification, reviewRequest, review, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification, what, how, reclassification, reviewRequest, review), out failure);
 
     /// <summary>As above, also giving the session the Proof Contract tool (<paramref name="proveRequest"/>) or, for an independent prover, the proof-report tool (<paramref name="prove"/>).</summary>
     public static ClaudeEvidenceChannel? TryCreate(
@@ -248,7 +312,17 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         bool proveRequest,
         bool prove,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification, what, how, reclassification, reviewRequest, review, proveRequest, prove, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(clarification, what, how, reclassification, reviewRequest, review, proveRequest, prove), out failure);
+
+    /// <summary>As above, giving the session exactly the tools <paramref name="offers"/> names.</summary>
+    public static ClaudeEvidenceChannel? TryCreate(
+        ClaudeEvidenceOptions options,
+        string workspacePath,
+        IReadOnlyList<VerificationCheckSpec> checks,
+        string? sessionId,
+        ChannelOffers offers,
+        out string? failure)
+        => Create(options, workspacePath, checks, sessionId, offers, out failure);
 
     /// <summary>
     /// As above, for a conversation that already has an id (a resumed one): the hooks are bound to exactly that Claude session id, so evidence of any
@@ -260,25 +334,19 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         IReadOnlyList<VerificationCheckSpec> checks,
         string? sessionId,
         out string? failure)
-        => Create(options, workspacePath, checks, sessionId, clarification: false, what: false, how: false, reclassification: false, reviewRequest: false, review: false, proveRequest: false, prove: false, out failure);
+        => Create(options, workspacePath, checks, sessionId, new ChannelOffers(), out failure);
 
     private static ClaudeEvidenceChannel? Create(
         ClaudeEvidenceOptions options,
         string workspacePath,
         IReadOnlyList<VerificationCheckSpec> checks,
         string? sessionId,
-        bool clarification,
-        bool what,
-        bool how,
-        bool reclassification,
-        bool reviewRequest,
-        bool review,
-        bool proveRequest,
-        bool prove,
+        ChannelOffers offers,
         out string? failure)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(checks);
+        ArgumentNullException.ThrowIfNull(offers);
 
         failure = null;
         string? directory = null;
@@ -291,7 +359,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 return null;
             }
 
-            if (checks.Count == 0 && !clarification && !what && !how && !reclassification && !reviewRequest && !review && !proveRequest && !prove)
+            if (checks.Count == 0 && !offers.Any && !offers.Guard)
             {
                 failure = "there are no checks to observe";
                 return null;
@@ -316,14 +384,18 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 RunId = runId,
                 SessionId = sessionId,
                 Workspace = Path.GetFullPath(workspacePath),
-                Clarification = clarification,
-                What = what,
-                How = how,
-                Reclassification = reclassification,
-                ReviewRequest = reviewRequest,
-                Review = review,
-                ProveRequest = proveRequest,
-                Prove = prove,
+                Clarification = offers.Clarification,
+                What = offers.What,
+                How = offers.How,
+                Reclassification = offers.Reclassification,
+                ReviewRequest = offers.ReviewRequest,
+                Review = offers.Review,
+                ProveRequest = offers.ProveRequest,
+                Prove = offers.Prove,
+                Delegation = offers.Delegation is not null,
+                DelegationReason = offers.Delegation == DelegationOrigin.Adaptive,
+                Handback = offers.Handback,
+                NoChange = offers.NoChange,
                 Candidates = checks
                     .Select(c => new ChannelCandidate { Executable = c.Executable, Arguments = c.Arguments, WorkingDirectory = c.WorkingDirectory })
                     .ToArray(),
@@ -332,9 +404,9 @@ public sealed class ClaudeEvidenceChannel : IDisposable
             File.WriteAllText(Path.Combine(directory, ClaudeEvidenceFormat.ConfigFile), JsonSerializer.Serialize(config, ClaudeEvidenceFormat.Json));
 
             var harness = options.Harness ?? ClaudeChannelHarness.Instance;
-            var files = harness.Prepare(options.HookExecutable, directory, new ChannelOffers(clarification, what, how, reclassification, reviewRequest, review, proveRequest, prove));
+            var files = harness.Prepare(options.HookExecutable, directory, offers);
 
-            return new ClaudeEvidenceChannel(directory, runId, sessionId, harness, files, clarification, what, how, reclassification, reviewRequest, review, proveRequest, prove);
+            return new ClaudeEvidenceChannel(directory, runId, sessionId, harness, files, offers);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -416,6 +488,27 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 : null);
 
     /// <summary>
+    /// The delegations the Primary of THIS session made with the delegation tool, between <paramref name="fromTicks"/> (inclusive) and <paramref name="beforeTicks"/>
+    /// (exclusive; null means "to now"), oldest first, under the same identity rules as <see cref="CollectClarifications"/>.
+    /// </summary>
+    public IReadOnlyList<AgentDelegationSignal> CollectDelegations(long fromTicks, long? beforeTicks)
+        => CollectSignals(
+            fromTicks,
+            beforeTicks,
+            record => record is { Kind: ClaudeEvidenceFormat.KindDelegation, Brief: { } brief }
+                ? new AgentDelegationSignal(brief, DelegationReasonNames.Parse(record.Category), record.Reason)
+                : null);
+
+    /// <summary>The handbacks the Worker of THIS session raised with the handback tool, in the same window and under the same identity rules.</summary>
+    public IReadOnlyList<AgentHandbackSignal> CollectHandbacks(long fromTicks, long? beforeTicks)
+        => CollectSignals(
+            fromTicks,
+            beforeTicks,
+            record => record is { Kind: ClaudeEvidenceFormat.KindHandback, Reason: { } reason }
+                ? new AgentHandbackSignal(reason)
+                : null);
+
+    /// <summary>
     /// The review reports the reviewer of THIS session submitted with the review tool, between <paramref name="fromTicks"/> (inclusive) and
     /// <paramref name="beforeTicks"/> (exclusive; null means "to now"), oldest first, under the same identity rules as <see cref="CollectClarifications"/>. Only records the
     /// hook wrote for this channel's own session count; nothing is read from the terminal or the transcript.
@@ -433,7 +526,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 : null);
 
     /// <summary>
-    /// The Proof Contracts the implementer of THIS session submitted with the contract tool, between <paramref name="fromTicks"/> (inclusive) and
+    /// The Proof Contracts the working agent of THIS session submitted with the contract tool, between <paramref name="fromTicks"/> (inclusive) and
     /// <paramref name="beforeTicks"/> (exclusive; null means "to now"), oldest first, under the same identity rules as <see cref="CollectClarifications"/>.
     /// </summary>
     public IReadOnlyList<AgentProveRequestSignal> CollectProveRequests(long fromTicks, long? beforeTicks)
@@ -463,6 +556,15 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 ? new AgentProofSubmission(
                     proof.Summary,
                     [.. proof.Claims.Select(c => new AgentProofClaimResult(c.ClaimId, c.Verdict, [.. c.Evidence], c.Summary))])
+                : null);
+
+    /// <summary>The no-change conclusions the Primary of THIS session reported with the no-change tool, in the same window and under the same identity rules.</summary>
+    public IReadOnlyList<AgentNoChangeSignal> CollectNoChangeReports(long fromTicks, long? beforeTicks)
+        => CollectSignals(
+            fromTicks,
+            beforeTicks,
+            record => record is { Kind: ClaudeEvidenceFormat.KindNoChange, NoChange: { } report } && ClaudeClarificationServer.NoChangeCategoryOf(report.Category) is { } category
+                ? new AgentNoChangeSignal(category, report.Rationale, report.Evidence)
                 : null);
 
     private IReadOnlyList<TSignal> CollectSignals<TSignal>(long fromTicks, long? beforeTicks, Func<RawEvent, TSignal?> pick)
@@ -622,85 +724,60 @@ public sealed class ClaudeEvidenceChannel : IDisposable
             new JsonSerializerOptions { WriteIndented = true });
 
     /// <summary>
-    /// The settings JSON for <c>--settings</c>: observational command hooks and, for a session that may ask a question, the hook that records it and the
-    /// allow rule for exactly that tool. Nothing else.
+    /// The settings JSON for <c>--settings</c>: observational command hooks, for each workflow tool the session was given the hook that records it and the
+    /// allow rule for exactly that tool, the start mark of a session the workflow depends on, and the guard asked before a tool runs. Nothing else.
     /// </summary>
-    internal static string SettingsJson(string hookExecutable, string channelDirectory, bool clarification = false, bool what = false, bool how = false, bool reclassification = false, bool reviewRequest = false, bool review = false, bool proveRequest = false, bool prove = false)
+    internal static string SettingsJson(string hookExecutable, string channelDirectory, ChannelOffers offers)
     {
         var command = $"\"{Forward(hookExecutable)}\" \"{Forward(channelDirectory)}\"";
 
         object Hook() => new { type = "command", command };
 
-        var postToolUse = new List<object> { new { matcher = "Bash|PowerShell", hooks = new[] { Hook() } } };
-
-        if (clarification)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ClarificationToolFullName, hooks = new[] { Hook() } });
-
-        if (what)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.WhatToolFullName, hooks = new[] { Hook() } });
-
-        if (how)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.HowToolFullName, hooks = new[] { Hook() } });
-
-        if (reclassification)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ReclassificationToolFullName, hooks = new[] { Hook() } });
-
-        if (reviewRequest)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ReviewRequestToolFullName, hooks = new[] { Hook() } });
-
-        if (review)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ReviewToolFullName, hooks = new[] { Hook() } });
-
-        if (proveRequest)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ProveRequestToolFullName, hooks = new[] { Hook() } });
-
-        if (prove)
-            postToolUse.Add(new { matcher = ClaudeEvidenceFormat.ProofToolFullName, hooks = new[] { Hook() } });
-
-        var settings = new Dictionary<string, object>
-        {
-            ["hooks"] = new Dictionary<string, object[]>
+        string[] tools =
+        [
+            .. new (bool Offered, string Tool)[]
             {
-                // Outcome and duration of command tools only; the batch event carries every tool, so reads cost nothing extra.
-                ["PostToolUse"] = [.. postToolUse],
-                ["PostToolUseFailure"] = [new { matcher = "Bash|PowerShell", hooks = new[] { Hook() } }],
-                ["PostToolBatch"] = [new { hooks = new[] { Hook() } }],
-            },
+                (offers.Clarification, ClaudeEvidenceFormat.ClarificationToolFullName),
+                (offers.What, ClaudeEvidenceFormat.WhatToolFullName),
+                (offers.How, ClaudeEvidenceFormat.HowToolFullName),
+                (offers.Reclassification, ClaudeEvidenceFormat.ReclassificationToolFullName),
+                (offers.ReviewRequest, ClaudeEvidenceFormat.ReviewRequestToolFullName),
+                (offers.Review, ClaudeEvidenceFormat.ReviewToolFullName),
+                (offers.ProveRequest, ClaudeEvidenceFormat.ProveRequestToolFullName),
+                (offers.Prove, ClaudeEvidenceFormat.ProofToolFullName),
+                (offers.Delegation is not null, ClaudeEvidenceFormat.DelegationToolFullName),
+                (offers.Handback, ClaudeEvidenceFormat.HandbackToolFullName),
+                (offers.NoChange, ClaudeEvidenceFormat.NoChangeToolFullName),
+            }.Where(entry => entry.Offered).Select(entry => entry.Tool),
+        ];
+
+        var hooks = new Dictionary<string, object[]>
+        {
+            // Outcome and duration of command tools only; the batch event carries every tool, so reads cost nothing extra.
+            ["PostToolUse"] = [new { matcher = "Bash|PowerShell", hooks = new[] { Hook() } }, .. tools.Select(tool => new { matcher = tool, hooks = new[] { Hook() } })],
+            ["PostToolUseFailure"] = [new { matcher = "Bash|PowerShell", hooks = new[] { Hook() } }],
+            ["PostToolBatch"] = [new { hooks = new[] { Hook() } }],
         };
 
-        if (clarification || what || how || reclassification || reviewRequest || review || proveRequest || prove)
-        {
-            var allowed = new List<string>();
+        if (offers.Required)
+            hooks["SessionStart"] = [new { hooks = new[] { new { type = "command", command = $"{command} {HooksStartedHook.ModeArgument}" } } }];
 
-            if (clarification)
-                allowed.Add(ClaudeEvidenceFormat.ClarificationToolFullName);
+        // A guard that cannot answer (it cannot be started, fails or hangs) refuses the tool, in a Claude Code that knows "onFailure" (2.1.295 or later).
+        var asked = $"{command} {ToolGuardHook.ModeArgument}{string.Concat(offers.AlsoProhibited.Select(prohibited => $" {Quoted(prohibited)}"))}";
+        var guard = new[] { new { type = "command", command = asked, timeout = GuardTimeoutSeconds, onFailure = "block" } };
 
-            if (what)
-                allowed.Add(ClaudeEvidenceFormat.WhatToolFullName);
+        // No matcher: a locked session is asked about every tool, including ones this product does not know. Any other is asked about the shell.
+        hooks["PreToolUse"] = offers.Guard ? [new { hooks = guard }] : [new { matcher = ToolGuardHook.ClaudeShellMatcher, hooks = guard }];
 
-            if (how)
-                allowed.Add(ClaudeEvidenceFormat.HowToolFullName);
+        var settings = new Dictionary<string, object> { ["hooks"] = hooks };
 
-            if (reclassification)
-                allowed.Add(ClaudeEvidenceFormat.ReclassificationToolFullName);
-
-            if (reviewRequest)
-                allowed.Add(ClaudeEvidenceFormat.ReviewRequestToolFullName);
-
-            if (review)
-                allowed.Add(ClaudeEvidenceFormat.ReviewToolFullName);
-
-            if (proveRequest)
-                allowed.Add(ClaudeEvidenceFormat.ProveRequestToolFullName);
-
-            if (prove)
-                allowed.Add(ClaudeEvidenceFormat.ProofToolFullName);
-
-            settings["permissions"] = new { allow = allowed.ToArray() };
-        }
+        if (tools.Length > 0)
+            settings["permissions"] = new { allow = tools };
 
         return JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
     }
+
+    private const int GuardTimeoutSeconds = 60;
 
     private static string Forward(string path)
     {
@@ -711,6 +788,12 @@ public sealed class ClaudeEvidenceChannel : IDisposable
 
         return path.Replace('\\', '/');
     }
+
+    /// <summary>One argument of a hook command, which a shell reads: plain command words only, so that quoting it is enough.</summary>
+    private static string Quoted(string words)
+        => words.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '-' or '_' or '.' or '/' or '=')
+            ? $"\"{words}\""
+            : throw new ArgumentException("A command the guard refuses must be plain words.", nameof(words));
 
     private static bool IsInside(string path, string container)
     {

@@ -55,14 +55,14 @@ public sealed class SerializationTests : IDisposable
         Assert.Equal(new CompletionBoundary("staging_deploy"), state.CompletionBoundary);
         Assert.Equal(original.State.Intent, state.Intent);
 
-        var implementer = state.GetBinding(new RoleId("implementer"));
+        var worker = state.GetBinding(new RoleId("worker"));
         Assert.Equal(
             ["code_edit", "repository_tools"],
-            implementer.Role.RequiredCapabilities.Select(c => c.Value));
+            worker.Role.RequiredCapabilities.Select(c => c.Value));
         Assert.Equal(
             ["code_edit", "fresh_context", "repository_tools"],
-            implementer.Profile.Capabilities.Select(c => c.Value));
-        Assert.Equal("Primary implementer", implementer.Profile.Description);
+            worker.Profile.Capabilities.Select(c => c.Value));
+        Assert.Equal("Primary implementer", worker.Profile.Description);
         Assert.Null(state.GetBinding(new RoleId("observer")).Profile.Description);
         Assert.Empty(state.GetBinding(new RoleId("observer")).Role.RequiredCapabilities);
 
@@ -142,7 +142,7 @@ public sealed class SerializationTests : IDisposable
 
         var state = (await LoadAndReplayAsync(store, TaskOne)).State;
 
-        Assert.Equal(5, state.ImplementationRevisions.Length);
+        Assert.Equal(6, state.ImplementationRevisions.Length);
         Assert.Equal(state.SemanticRevisions[0].Id, state.ImplementationRevisions[0].SemanticRevisionId);
         Assert.Equal(state.SemanticRevisions[1].Id, state.ImplementationRevisions[1].SemanticRevisionId);
         Assert.Equal(
@@ -176,7 +176,7 @@ public sealed class SerializationTests : IDisposable
     [InlineData(WorkflowState.AwaitingHuman)]
     public async Task Every_workflow_state_round_trips(WorkflowState target)
     {
-        var stream = AsLegacy(NewTask());   // structure test: only a legacy history may complete by a plain state change
+        var stream = CompletableTask();
         stream.ChangeWorkflowState(target, "because", At(1));
         var store = await _db.OpenStoreAsync();
         await PersistAsync(store, stream);
@@ -215,10 +215,24 @@ public sealed class SerializationTests : IDisposable
             stream.Events.Select(e => e.Kind),
             Column<string>("event_kind"));
 
-        // verification_recorded is at version 3 (provenance M2D, reuse reason M2F) and task_created at version 2 (acceptance requirement); every other kind is still version 1
         Assert.Equal(
-            stream.Events.Select(e => e.Kind switch { "verification_recorded" => 3, "task_created" => 2, _ => 1 }).Select(v => (long)v),
+            stream.Events.Select(e => e.Kind switch { "verification_recorded" => 3, "task_created" => 8, _ => 1 }).Select(v => (long)v),
             Column<long>("payload_schema_version"));
+    }
+
+    [Fact]
+    public async Task Every_event_kind_this_build_writes_is_read_back_and_replays()
+    {
+        var kinds = typeof(EventKinds).GetFields().Select(f => (string)f.GetRawConstantValue()!).Order(StringComparer.Ordinal);
+        var stream = RichCompletedTask();
+        var store = await _db.OpenStoreAsync();
+        await PersistAsync(store, stream);
+
+        var replayed = await LoadAndReplayAsync(await _db.OpenStoreAsync(), TaskOne);
+
+        Assert.Equal(kinds, replayed.Events.Select(e => e.Kind).Distinct().Order(StringComparer.Ordinal));
+        Assert.Equal(stream.Events.Select(e => e.Payload.GetType()), replayed.Events.Select(e => e.Payload.GetType()));
+        Assert.Equal(stream.State, replayed.State);
     }
 
     [Fact]

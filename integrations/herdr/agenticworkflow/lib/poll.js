@@ -23,64 +23,88 @@ export class Poller {
     this.openTaskId = null;
     this.taskVersion = null;
     this.failing = false;
-    this.inFlight = false;
+    // Moved whenever what a running poll is reading stops being what is wanted; the poll then reads again instead of reporting.
+    this.epoch = 0;
+    this.running = null;
   }
 
   openTask(taskId) {
     this.openTaskId = taskId;
     this.taskVersion = null;
+    this.epoch++;
   }
 
   closeTask() {
     this.openTaskId = null;
     this.taskVersion = null;
+    this.epoch++;
   }
 
-  /** Drop what is remembered so the next tick reports everything again (after a command, or when the person asks to refresh). */
+  /** Drop what is remembered so the next poll reports everything again, and discard what a poll already running has read (after a command, or when the person asks to refresh). */
   invalidate() {
     this.listPrint = null;
     this.taskVersion = null;
+    this.epoch++;
   }
 
-  /** One poll. A tick that arrives while the previous one is still running is skipped, so a slow `aw` never stacks calls. */
-  async tick() {
-    if (this.inFlight) return;
-    this.inFlight = true;
-    try {
-      const list = await this.fetchList();
-      if (!list.ok) {
-        this.#fail(list.error);
-        return;
-      }
-      const recovered = this.failing;
-      this.failing = false;
-      const tasks = list.value?.tasks ?? [];
-      const print = listFingerprint(tasks);
-      const change = {};
-      if (print !== this.listPrint || recovered) {
-        this.listPrint = print;
-        change.list = tasks;
-      }
-      if (recovered) change.recovered = true;
+  /**
+   * Polls, and resolves once what was reported is no older than this call's own view of things. A call that arrives while a poll is running joins it, so a slow `aw` never stacks
+   * calls; when that poll was overtaken (a command was sent, another task was opened) it reads again before anyone waiting for it goes on.
+   */
+  tick() {
+    this.running ??= this.#readUntilCurrent().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
 
-      if (this.openTaskId) {
-        const row = tasks.find((t) => t.taskId === this.openTaskId);
-        const moved = !row || !row.readable || row.streamVersion == null || row.streamVersion !== this.taskVersion;
-        if (moved) {
-          const read = await this.fetchTask(this.openTaskId);
-          if (read.ok) {
-            const model = read.value?.task ?? read.value;
-            this.taskVersion = model?.streamVersion ?? null;
-            change.task = model;
-          } else {
-            change.error = read.error;
-          }
+  async #readUntilCurrent() {
+    while (await this.#read()) {
+      // overtaken while reading: what was read is dropped, never shown
+    }
+  }
+
+  /** One read of the list and the open task; true when it was overtaken and nothing of it may be reported. */
+  async #read() {
+    const epoch = this.epoch;
+    const open = this.openTaskId;
+    const list = await this.fetchList();
+    if (epoch !== this.epoch) return true;
+    if (!list.ok) {
+      this.#fail(list.error);
+      return false;
+    }
+    const tasks = list.value?.tasks ?? [];
+    const print = listFingerprint(tasks);
+    const change = {};
+
+    let version = this.taskVersion;
+    if (open) {
+      const row = tasks.find((t) => t.taskId === open);
+      const moved = !row || !row.readable || row.streamVersion == null || row.streamVersion !== this.taskVersion;
+      if (moved) {
+        const read = await this.fetchTask(open);
+        if (epoch !== this.epoch) return true;
+        if (read.ok) {
+          const model = read.value?.task ?? read.value;
+          version = model?.streamVersion ?? null;
+          change.task = model;
+        } else {
+          change.error = read.error;
         }
       }
-      if (Object.keys(change).length) this.onChange(change);
-    } finally {
-      this.inFlight = false;
     }
+
+    const recovered = this.failing;
+    this.failing = false;
+    if (print !== this.listPrint || recovered) {
+      this.listPrint = print;
+      change.list = tasks;
+    }
+    if (recovered) change.recovered = true;
+    this.taskVersion = version;
+    if (Object.keys(change).length) this.onChange(change);
+    return false;
   }
 
   #fail(error) {

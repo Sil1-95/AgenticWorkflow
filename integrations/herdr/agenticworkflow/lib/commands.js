@@ -75,7 +75,7 @@ export function acceptRequest(task) {
   const { pending, gate } = found;
   if (!allows(pending, "accept")) return refuse("Accepting is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This result is no longer current and cannot be accepted.");
-  if (task.operational?.workingTree === "changed") return refuse("The working tree changed after it was verified, so it cannot be accepted. Send it back, or abort.");
+  if (task.operational?.workingTree === "changed") return refuse("The working tree changed after this result was recorded, so it cannot be accepted. Send it back, or abort.");
   const { semanticRevisionId, implementationRevisionId, verificationRunId } = gate.binding;
   if (!implementationRevisionId || !verificationRunId) return refuse("The gate does not name the implementation and verification to accept.");
   return accept({ operation: "accept", taskId: task.taskId, gateId: gate.id, semanticRevisionId, implementationRevisionId, verificationRunId });
@@ -100,6 +100,14 @@ export function answerRequest(task, answer) {
   });
 }
 
+/** The operations that start a stretch of agent work, and so may say where its agents are shown. */
+const AGENT_WORK = new Set(["start_task", "answer_clarification", "approve", "request_changes", "continue_task"]);
+
+/** The request with where to show its agents, when there is somewhere to say. A matter of display only: nothing the request decides changes. */
+export function withDisplay(request, display) {
+  return display && AGENT_WORK.has(request.operation) ? { ...request, display: { space: display.space } } : request;
+}
+
 /** Abort is legal at a gate (a stale one too) and when blocked; the gate is named when one is open, so the controller can check it is still the one meant. */
 export function abortRequest(task) {
   const pending = task?.pendingRequest;
@@ -117,26 +125,45 @@ export function continueRequest(task) {
   return accept({ operation: "continue_task", taskId: task.taskId, presence: "attended" });
 }
 
+/** Whether the task needs a profile for the role and has none. */
+export const needsProfile = (task, role) => (task?.missingBindings ?? []).some((m) => m.role === role);
+
+/**
+ * Whether a selected role can still be given another profile, to repair this task: only while nobody works on it (it is BLOCKED or waiting for the person, and no agent of it is
+ * live, as one at a native prompt is) and the role never started. The Primary owns the task from the start, so it never can, and a Worker that Primary only rules out has
+ * nothing to repair.
+ */
+export function canChangeProfile(task, role) {
+  if (role === "primary" || !["blocked", "awaiting_human"].includes(task?.state) || task.operational?.liveness === "live") return false;
+  if (role === "worker" && task.executionStrategy === "primary_only") return false;
+  const entry = (task.roles ?? []).find((r) => r.role === role);
+  return !!entry?.profile && entry.materialized === false;
+}
+
+/** Chooses the profile of one role of this task: a role that lacks one, or one that never started. Project defaults are not touched and nothing is resumed. */
 export function bindRequest(task, role, profile) {
-  const missing = (task?.missingBindings ?? []).find((m) => m.role === role);
-  if (!missing) return refuse("That role does not need a profile.");
+  if (!needsProfile(task, role) && !canChangeProfile(task, role)) {
+    const started = (task?.roles ?? []).some((r) => r.role === role && r.materialized);
+    return refuse(started ? "That role has already started for this task, so its profile cannot change." : "That role's profile cannot be chosen now.");
+  }
   if (!profile) return refuse("Choose a profile for the role.");
   return accept({ operation: "bind_role", taskId: task.taskId, role, profile });
 }
 
 /**
- * A new task. `bindings` is `{root, reviewer?, prover?}`: exactly the profiles the person chose, passed through unchanged. Nothing is defaulted here: a missing implementer profile
- * is refused, and an absent reviewer or prover is simply not bound (the controller refuses the start if a required stage needs one).
+ * A new task. `bindings` is `{primary, worker?, reviewer?, prover?}`: exactly the profiles the person was shown, passed through unchanged. Nothing is defaulted here: a missing
+ * Primary profile is refused, and an absent worker, reviewer or prover is not named (the project's default applies; the controller refuses a start that needs a role nobody selected).
  */
-export function startRequest({ objective, workspace, bindings, acceptance, requireWhat, requireHow, requireReview, requireProve }) {
+export function startRequest({ objective, workspace, bindings, executionStrategy, acceptance, requireWhat, requireHow, requireReview, requireProve }) {
   const text = String(objective ?? "").trim();
   if (!text) return refuse("Describe what you want done.");
   if (text.length > MAX_OBJECTIVE) return refuse(`The objective is limited to ${MAX_OBJECTIVE} characters.`);
   if (!workspace || !/^([a-zA-Z]:[\\/]|\/)/.test(workspace)) return refuse("Choose the project folder (an absolute path).");
-  if (!bindings?.root) return refuse("Choose the profile the implementer runs under.");
+  if (!bindings?.primary) return refuse("Choose the profile the Primary runs under.");
   const chosen = {};
-  for (const role of ["root", "reviewer", "prover"]) if (bindings[role]) chosen[role] = bindings[role];
+  for (const role of ["primary", "worker", "reviewer", "prover"]) if (bindings[role]) chosen[role] = bindings[role];
   const request = { operation: "start_task", objective: text, workingDirectory: workspace, workspace, bindings: chosen, presence: "attended" };
+  if (executionStrategy) request.executionStrategy = executionStrategy;
   if (acceptance === "none" || acceptance === "human") request.acceptance = acceptance === "human" ? "human_required" : "not_required";
   if (requireWhat) request.requireWhat = true;
   if (requireHow) request.requireHow = true;

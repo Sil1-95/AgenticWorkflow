@@ -185,7 +185,6 @@ public sealed class AcceptanceRequirementTests
 
         Assert.Equal(WorkflowState.Completed, replayed.WorkflowState);
         Assert.Equal(AcceptanceRequirement.NotRequired, replayed.Acceptance);
-        Assert.False(replayed.PredatesAcceptanceRequirement);
     }
 
     [Fact]
@@ -206,10 +205,9 @@ public sealed class AcceptanceRequirementTests
     }
 
     [Fact]
-    public void Matrix_C_a_new_human_required_task_cannot_be_completed_by_a_plain_event_even_over_passing_verification()
+    public void Matrix_C_a_human_required_task_cannot_be_completed_by_a_plain_event_even_over_passing_verification()
     {
         var stream = Verified(AcceptanceRequirement.HumanRequired);
-        Assert.False(stream.State.PredatesAcceptanceRequirement);
 
         // verified and current, no gate was ever accepted
         var ex = Assert.Throws<InvalidWorkflowTransitionException>(
@@ -229,55 +227,10 @@ public sealed class AcceptanceRequirementTests
     }
 
     [Fact]
-    public void Matrix_C_a_plain_completion_cannot_pass_as_legacy_by_the_absence_of_a_gate()
+    public void Matrix_C_a_human_required_task_that_has_no_gate_cannot_be_completed_by_a_plain_event()
     {
-        // A new history that merely has no gate is not legacy: legacy is a property recorded in the first event, not inferred from what follows.
         var stream = NewTask(acceptance: AcceptanceRequirement.HumanRequired);
 
         Assert.Throws<InvalidWorkflowTransitionException>(() => TaskStream.Replay(stream.Events.Append(PlainCompletion(stream, 1)), new SequentialIdSource()));
-    }
-
-    [Fact]
-    public void Matrix_D_a_legacy_history_with_a_plain_completion_replays_unchanged()
-    {
-        // before M4A: verified, then a plain recorded COMPLETED, no gate at all
-        var stream = AsLegacy(Verified(AcceptanceRequirement.HumanRequired));
-        stream.ChangeWorkflowState(WorkflowState.Completed, "Direct path complete (pre-M4A).", At(3));
-        var before = stream.Events.ToList();
-
-        var replayed = TaskStream.Replay(before, new SequentialIdSource()).State;
-
-        Assert.Equal(WorkflowState.Completed, replayed.WorkflowState);
-        Assert.Equal(AcceptanceRequirement.HumanRequired, replayed.Acceptance);
-        Assert.True(replayed.PredatesAcceptanceRequirement);
-        Assert.Empty(replayed.Gates);
-        Assert.Equal(before, stream.Events);   // replay rewrote nothing
-    }
-
-    [Fact]
-    public void Matrix_D_a_legacy_history_that_completed_through_an_M4A_gate_replays()
-    {
-        var stream = AsLegacy(Verified(AcceptanceRequirement.HumanRequired));
-        stream.AcceptGate(stream.OpenAcceptGate(At(3)).Id, At(4));
-
-        Assert.Equal(WorkflowState.Completed, TaskStream.Replay(stream.Events, new SequentialIdSource()).State.WorkflowState);
-    }
-
-    [Fact]
-    public void The_legacy_marker_is_only_valid_on_a_human_required_task()
-    {
-        var first = NewTask(acceptance: AcceptanceRequirement.NotRequired).Events[0];
-        var payload = (TaskCreated)first.Payload with { PredatesAcceptanceRequirement = true };
-        var forged = new EventEnvelope(first.Id, first.TaskId, first.Sequence, first.Timestamp, payload);
-
-        Assert.Throws<InvalidEventHistoryException>(() => TaskStream.Replay([forged], new SequentialIdSource()));
-    }
-
-    [Fact]
-    public void A_task_created_now_is_never_legacy()
-    {
-        Assert.False(NewTask(acceptance: AcceptanceRequirement.HumanRequired).State.PredatesAcceptanceRequirement);
-        Assert.False(NewTask(acceptance: AcceptanceRequirement.NotRequired).State.PredatesAcceptanceRequirement);
-        Assert.True(NewLegacyTask().State.PredatesAcceptanceRequirement);
     }
 }

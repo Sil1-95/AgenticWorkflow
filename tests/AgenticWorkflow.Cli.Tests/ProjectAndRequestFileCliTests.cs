@@ -15,7 +15,8 @@ public sealed class ProjectAndRequestFileCliTests
     private const string ValidInit = """
         {
           "toolchain": "dotnet",
-          "profile": "claude-code-local",
+          "roles": { "primary": "claude-default" },
+          "profiles": [ { "id": "claude-default", "harness": "claude-code" } ],
           "verification": [ { "id": "build", "executable": "dotnet", "arguments": ["build", "App.sln"], "timeoutSeconds": 600 } ],
           "writable": ["src/**"],
           "protected": ["agenticworkflow.json"],
@@ -34,7 +35,7 @@ public sealed class ProjectAndRequestFileCliTests
 
     private static JsonDocument Document(string output) => JsonDocument.Parse(output);
 
-    private static string ConfigPath(CliHarness harness) => Path.Combine(harness.Workspace, ProjectResolver.DefaultConfigFileName);
+    private static string ConfigPath(CliHarness harness) => ProjectConfigLocation.Of(harness.Workspace);
 
     // ---- ctl send --request-file ---------------------------------------------------------------------------------------------------------
 
@@ -130,6 +131,7 @@ public sealed class ProjectAndRequestFileCliTests
         Assert.Equal(5, config.MaxTurns);
         Assert.Equal("build", Assert.Single(config.Verification).Id);
         Assert.Equal(["src/**"], config.Writable);
+        Assert.Equal(new ProfileConfig("claude-default", "claude-code", null, null, null), Assert.Single(config.DefinedProfiles));
 
         // Nothing the person did not give was added: no allowed commands, no operating notes.
         Assert.Empty(config.AllowCommands);
@@ -183,10 +185,10 @@ public sealed class ProjectAndRequestFileCliTests
     }
 
     [Theory]
-    [InlineData("""{ "toolchain": "dotnet", "profile": "claude-code-local", "run": "rm -rf /" }""", "run")]
-    [InlineData("""{ "toolchain": "dotnet", "profile": "claude-code-local", "env": { "A": "b" } }""", "env")]
-    [InlineData("""{ "toolchain": "dotnet", "profile": "claude-code-local", "verification": [ { "id": "x", "executable": "dotnet", "extraArgs": "--x" } ] }""", "extraArgs")]
-    [InlineData("""{ "toolchain": "dotnet", "profile": "claude-code-local", "profiles": [ { "id": "p", "harness": "pi", "args": ["--yolo"] } ] }""", "args")]
+    [InlineData("""{ "toolchain": "dotnet", "roles": { "primary": "claude-default" }, "run": "rm -rf /" }""", "run")]
+    [InlineData("""{ "toolchain": "dotnet", "roles": { "primary": "claude-default" }, "env": { "A": "b" } }""", "env")]
+    [InlineData("""{ "toolchain": "dotnet", "roles": { "primary": "claude-default" }, "verification": [ { "id": "x", "executable": "dotnet", "extraArgs": "--x" } ] }""", "extraArgs")]
+    [InlineData("""{ "toolchain": "dotnet", "roles": { "primary": "claude-default" }, "profiles": [ { "id": "p", "harness": "pi", "args": ["--yolo"] } ] }""", "args")]
     public async Task Initialising_refuses_any_member_the_configuration_format_does_not_have(string request, string member)
     {
         using var harness = new CliHarness(config: null);
@@ -206,7 +208,7 @@ public sealed class ProjectAndRequestFileCliTests
     public async Task A_verification_check_cannot_be_a_command_interpreter(string executable)
     {
         using var harness = new CliHarness(config: null);
-        var request = JsonSerializer.Serialize(new { toolchain = "dotnet", profile = "claude-code-local", verification = new[] { new { id = "x", executable, arguments = new[] { "-c", "anything" } } } });
+        var request = JsonSerializer.Serialize(new { toolchain = "dotnet", roles = new { primary = "claude-default" }, verification = new[] { new { id = "x", executable, arguments = new[] { "-c", "anything" } } } });
 
         var result = await harness.RunSeparatelyAsync("project", "init", "--workspace", harness.Workspace, "--request-file", RequestFile(harness, request));
 
@@ -228,11 +230,24 @@ public sealed class ProjectAndRequestFileCliTests
     }
 
     [Fact]
+    public async Task Initialising_is_refused_when_a_role_names_a_profile_the_request_does_not_define()
+    {
+        using var harness = new CliHarness(config: null);
+        var request = ValidInit.Replace("\"primary\": \"claude-default\"", "\"primary\": \"claude-code-local\"");
+
+        var result = await harness.RunSeparatelyAsync("project", "init", "--workspace", harness.Workspace, "--request-file", RequestFile(harness, request));
+
+        Assert.Equal(2, result.Exit);
+        Assert.Contains("is not defined", result.Out);
+        Assert.False(File.Exists(ConfigPath(harness)));
+    }
+
+    [Fact]
     public async Task Duplicate_profile_ids_and_values_the_parser_refuses_are_reported_without_writing_anything()
     {
         using var harness = new CliHarness(config: null);
-        const string duplicate = """{ "toolchain": "dotnet", "profile": "a", "profiles": [ { "id": "a", "harness": "claude-code" }, { "id": "a", "harness": "claude-code" } ] }""";
-        const string unknownHarness = """{ "toolchain": "dotnet", "profile": "a", "profiles": [ { "id": "a", "harness": "not-a-harness" } ] }""";
+        const string duplicate = """{ "toolchain": "dotnet", "roles": { "primary": "a" }, "profiles": [ { "id": "a", "harness": "claude-code" }, { "id": "a", "harness": "claude-code" } ] }""";
+        const string unknownHarness = """{ "toolchain": "dotnet", "roles": { "primary": "a" }, "profiles": [ { "id": "a", "harness": "not-a-harness" } ] }""";
 
         var first = await harness.RunSeparatelyAsync("project", "init", "--workspace", harness.Workspace, "--request-file", RequestFile(harness, duplicate));
         var second = await harness.RunSeparatelyAsync("project", "init", "--workspace", harness.Workspace, "--request-file", RequestFile(harness, unknownHarness));
@@ -275,8 +290,8 @@ public sealed class ProjectAndRequestFileCliTests
         Assert.Equal("missing", root.GetProperty("configState").GetString());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("project").ValueKind);
 
-        // The only profile that exists without a configuration is the built-in one.
-        Assert.Equal("claude-code-local", Assert.Single(root.GetProperty("profiles").EnumerateArray()).GetProperty("id").GetString());
+        // Without a configuration there is no profile: none is supplied.
+        Assert.Empty(root.GetProperty("profiles").EnumerateArray());
 
         var suggestions = root.GetProperty("suggestions");
         Assert.Equal("dotnet", suggestions.GetProperty("toolchain").GetString());
@@ -318,7 +333,7 @@ public sealed class ProjectAndRequestFileCliTests
     [Fact]
     public async Task Inspecting_reports_an_invalid_configuration_with_its_problems_and_a_valid_one_with_its_profiles_and_checks()
     {
-        using var invalid = new CliHarness("""{ "version": 1, "nonsense": true }""");
+        using var invalid = new CliHarness("""{ "version": 2, "nonsense": true }""");
         var bad = await invalid.RunSeparatelyAsync("project", "inspect", "--workspace", invalid.Workspace);
 
         Assert.Equal(0, bad.Exit);
@@ -326,6 +341,7 @@ public sealed class ProjectAndRequestFileCliTests
         {
             Assert.Equal("invalid", reply.RootElement.GetProperty("configState").GetString());
             Assert.NotEmpty(reply.RootElement.GetProperty("problems").EnumerateArray());
+            Assert.Empty(reply.RootElement.GetProperty("profiles").EnumerateArray());
         }
 
         using var valid = new CliHarness(CliHarness.ValidConfig());
@@ -336,7 +352,7 @@ public sealed class ProjectAndRequestFileCliTests
         Assert.Equal("ready", root.GetProperty("configState").GetString());
         Assert.Equal("dotnet", root.GetProperty("project").GetProperty("toolchain").GetString());
         Assert.Equal("symbol_present", Assert.Single(root.GetProperty("project").GetProperty("checks").EnumerateArray()).GetProperty("id").GetString());
-        Assert.Contains(root.GetProperty("profiles").EnumerateArray(), p => p.GetProperty("id").GetString() == "claude-code-local");
+        Assert.Equal("claude-default", Assert.Single(root.GetProperty("profiles").EnumerateArray()).GetProperty("id").GetString());
         Assert.Contains("pi", root.GetProperty("harnesses").EnumerateArray().Select(h => h.GetString()));
         Assert.Equal(["dotnet", "flutter", "custom"], root.GetProperty("toolchains").EnumerateArray().Select(t => t.GetString()!).ToArray());
     }

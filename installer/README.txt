@@ -29,6 +29,8 @@ Contents
     cockpit\                             the Herdr cockpit
     docs\, examples\                     documentation and an example agenticworkflow.json
     manifest.json                        what this release contains (checked by install.ps1)
+    README.md, SECURITY.md,              overview, security, building from source
+    CONTRIBUTING.md
     LICENSE                              Apache License 2.0
 
 AgenticWorkflow needs Git, Herdr (with `hc` on PATH) and Claude Code and/or Pi to be installed; this release does not include them.

@@ -243,21 +243,23 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_controller_that_speaks_another_protocol_is_reported_not_replaced()
+    public async Task A_version_1_controller_is_reported_with_what_to_do_about_it_and_not_replaced()
     {
+        ControllerHello? hello = null;
         await using var impostor = await ImpostorAsync(async stream =>
         {
-            await ControllerWire.ReadFrameAsync(stream, ControllerProtocol.MaxRequestBytes, CancellationToken.None);
+            var payload = await ControllerWire.ReadFrameAsync(stream, ControllerProtocol.MaxRequestBytes, CancellationToken.None);
+            hello = ControllerWire.DecodeHello(payload!).Hello;
             await ControllerWire.WriteFrameAsync(
                 stream,
                 ControllerWire.Encode(new ControllerWelcome
                 {
                     Ok = false,
                     ProtocolVersion = null,
-                    ServerMinimumProtocolVersion = 8,
-                    ServerMaximumProtocolVersion = 9,
+                    ServerMinimumProtocolVersion = 1,
+                    ServerMaximumProtocolVersion = 1,
                     Controller = null,
-                    Error = new ControllerError(ControllerErrorCodes.IncompatibleProtocol, "unsupported"),
+                    Error = new ControllerError(ControllerErrorCodes.IncompatibleProtocol, "This controller speaks protocol 1..1; the client speaks 2..2."),
                 }),
                 ControllerProtocol.MaxReplyBytes,
                 CancellationToken.None);
@@ -266,7 +268,12 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
         var e = await Assert.ThrowsAsync<ControllerUnavailableException>(() => Connector().ConnectAsync(startIfAbsent: true, CancellationToken.None));
 
         Assert.Equal(ControllerErrorCodes.IncompatibleProtocol, e.Code);
-        Assert.Contains("8..9", e.Message, StringComparison.Ordinal);
+        Assert.Contains("this client speaks protocol 2..2; the controller speaks 1..1", e.Message, StringComparison.Ordinal);
+        Assert.All(["1..1", "2..2"], range => Assert.Equal(2, e.Message.Split(range).Length));    // each side's versions are said once
+        Assert.Contains("stop it with the 'aw' that started it", e.Message, StringComparison.Ordinal);
+
+        // Nothing this client offers is a version such a controller could have accepted.
+        Assert.Equal((2, 2), (hello!.MinimumProtocolVersion, hello.MaximumProtocolVersion));
         Assert.Equal(0, _launcher.Launches);
     }
 
@@ -291,13 +298,21 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
     [Fact]
     public async Task A_controller_that_accepts_but_never_answers_is_reported_as_unresponsive()
     {
-        await using var impostor = await ImpostorAsync(stream => Task.Delay(TimeSpan.FromSeconds(3)));
+        var silent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var impostor = await ImpostorAsync(_ => silent.Task);
 
-        var options = new ControllerConnectorOptions { HandshakeTimeout = TimeSpan.FromMilliseconds(250) };
-        var e = await Assert.ThrowsAsync<ControllerUnavailableException>(() => Connector(options: options).ConnectAsync(startIfAbsent: true, CancellationToken.None));
+        try
+        {
+            var options = new ControllerConnectorOptions { HandshakeTimeout = TimeSpan.FromMilliseconds(250) };
+            var e = await Assert.ThrowsAsync<ControllerUnavailableException>(() => Connector(options: options).ConnectAsync(startIfAbsent: true, CancellationToken.None));
 
-        Assert.Equal(ControllerErrorCodes.ControllerUnresponsive, e.Code);
-        Assert.Equal(0, _launcher.Launches);
+            Assert.Equal(ControllerErrorCodes.ControllerUnresponsive, e.Code);
+            Assert.Equal(0, _launcher.Launches);
+        }
+        finally
+        {
+            silent.SetResult();
+        }
     }
 
     // ---- stopping -----------------------------------------------------------------------------------------------------
@@ -345,11 +360,98 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
         Assert.Equal(2, _launcher.Launches);
     }
 
+    /// <summary>A controller whose shutdown is held, with its endpoint gone and the state root still its own, until the test lets it finish.</summary>
+    private async Task<(RunningHost Host, HeldShutdown Held)> StartHeldHostAsync()
+    {
+        var held = new HeldShutdown();
+        var host = new RunningHost(_transport, _paths.InstanceLock, workflow: held);
+        await host.Ready;
+
+        return (host, held);
+    }
+
+    /// <summary>Long enough for a client that does not wait to have acted. Only a negative is observed in it, so a slow machine cannot make a test fail.</summary>
+    private static Task AMomentAsync() => Task.Delay(TimeSpan.FromMilliseconds(750));
+
+    [Fact]
+    public async Task Ctl_stop_returns_only_once_the_controller_has_given_up_the_state_root()
+    {
+        var (host, held) = await StartHeldHostAsync();
+        await using var _ = host;
+        using var __ = held;
+
+        var stop = CtlAsync("stop");
+        await held.Stopping.WaitAsync(Patience);
+        await AMomentAsync();
+
+        Assert.False(stop.IsCompleted);   // accepted, and not yet true
+
+        held.Release();
+        var (exit, output) = await stop.WaitAsync(Patience);
+
+        Assert.Equal(0, exit);
+        Assert.True(JsonDocument.Parse(output).RootElement.GetProperty("accepted").GetBoolean());
+        using var free = ControllerFileLock.TryAcquire(_paths.InstanceLock);
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task A_command_issued_while_a_controller_is_leaving_waits_for_it_and_then_starts_exactly_one()
+    {
+        var (host, held) = await StartHeldHostAsync();
+        await using var _ = host;
+        using var __ = held;
+        var leaving = await host.Ready;
+
+        await using (var session = await ConnectAsync(_transport))
+            Assert.True((await AskAsync(session, new ShutdownRequest())).Ok);
+
+        await held.Stopping.WaitAsync(Patience);
+        var next = Connector().ConnectAsync(startIfAbsent: true, CancellationToken.None);
+        await AMomentAsync();
+
+        Assert.False(next.IsCompleted);
+        Assert.Equal(0, _launcher.Launches);   // nothing is started beside an owner
+
+        held.Release();
+        await using var replacement = await next.WaitAsync(Patience) ?? throw new InvalidOperationException();
+
+        Assert.NotEqual(leaving.InstanceId, replacement.Controller.InstanceId);
+        Assert.Equal(1, _launcher.Launches);
+    }
+
+    [Fact]
+    public async Task An_owner_that_neither_answers_nor_lets_go_is_reported_after_a_bounded_wait_and_nothing_is_started()
+    {
+        using var owner = ControllerFileLock.TryAcquire(_paths.InstanceLock);
+        var options = new ControllerConnectorOptions { StartTimeout = TimeSpan.FromMilliseconds(500), StopTimeout = TimeSpan.FromMilliseconds(500) };
+
+        var e = await Assert.ThrowsAsync<ControllerUnavailableException>(() => Connector(options: options).ConnectAsync(startIfAbsent: true, CancellationToken.None));
+
+        Assert.Equal(ControllerErrorCodes.ControllerUnavailable, e.Code);
+        Assert.Equal(0, _launcher.Launches);
+        Assert.False(await Connector(options: options).WaitUntilReleasedAsync(Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_controller_that_was_already_replaced_has_given_up_the_state_root()
+    {
+        await using var replacement = StartHost();
+        await replacement.Ready;
+
+        Assert.True(await Connector().WaitUntilReleasedAsync(Guid.NewGuid(), CancellationToken.None).WaitAsync(Patience));
+    }
+
+    private static readonly TimeSpan Idle = TimeSpan.FromMinutes(5);
+
     [Fact]
     public async Task A_controller_with_no_clients_stops_itself_after_the_idle_timeout()
     {
-        await using var host = StartHost(idle: TimeSpan.FromMilliseconds(300));
+        var clock = new ManualTimeProvider();
+        await using var host = new RunningHost(_transport, _paths.InstanceLock, idle: Idle, time: clock);
         await host.Ready;
+
+        await clock.PassAsync(Idle, host.Exit);
 
         Assert.Equal(ControllerExit.Idle, await host.Exit.WaitAsync(Patience));
     }
@@ -357,11 +459,13 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
     [Fact]
     public async Task An_open_client_keeps_the_controller_alive_past_the_idle_timeout()
     {
-        await using var host = StartHost(idle: TimeSpan.FromMilliseconds(300));
+        var clock = new ManualTimeProvider();
+        await using var host = new RunningHost(_transport, _paths.InstanceLock, idle: Idle, time: clock);
         await host.Ready;
         await using var session = await ConnectAsync(_transport);
 
-        await Task.Delay(900);
+        for (var look = 0; look < 3; look++)
+            await clock.PassAsync(Idle * 2, host.Exit);
 
         Assert.False(host.Exit.IsCompleted);
         Assert.True((await AskAsync(session, new HealthRequest())).Ok);
@@ -401,7 +505,9 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
     [Fact]
     public async Task A_silent_client_does_not_keep_other_clients_waiting()
     {
-        await using var host = new RunningHost(_transport, _paths.InstanceLock, sessions: new ControllerSessionOptions { HandshakeTimeout = TimeSpan.FromMilliseconds(400) });
+        var clock = new ManualTimeProvider();
+        var sessions = new ControllerSessionOptions { Time = clock };
+        await using var host = new RunningHost(_transport, _paths.InstanceLock, sessions: sessions);
         await host.Ready;
 
         await using var silent = await _transport.ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
@@ -409,7 +515,8 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
 
         Assert.True((await AskAsync(session, new HealthRequest())).Ok);
 
-        // The silent connection is closed by the controller once its handshake time is up.
+        // The silent connection is closed by the controller once its handshake time is up. It was accepted first, so its handshake is already being timed.
+        clock.Advance(sessions.HandshakeTimeout);
         var read = await silent.ReadAsync(new byte[1]).AsTask().WaitAsync(Patience);
         Assert.Equal(0, read);
     }
@@ -494,7 +601,7 @@ public sealed class ControllerLifecycleTests : IAsyncLifetime
         var root = JsonDocument.Parse(output).RootElement;
         Assert.Equal("health", root.GetProperty("kind").GetString());
         Assert.Equal("ready", root.GetProperty("status").GetString());
-        Assert.Equal(1, root.GetProperty("controller").GetProperty("maximumProtocolVersion").GetInt32());
+        Assert.Equal(2, root.GetProperty("controller").GetProperty("maximumProtocolVersion").GetInt32());
         Assert.Equal(string.Empty, _harness.Error.ToString());
     }
 

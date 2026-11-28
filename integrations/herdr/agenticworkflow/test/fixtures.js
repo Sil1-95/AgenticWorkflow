@@ -15,7 +15,7 @@ export const binding = (role, profile, harness, model = null, reasoning = null) 
 
 export function task(overrides = {}) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     taskId: TASK_ID,
     intent: "Add a retry to the uploader",
     createdAt: "2026-01-01T10:00:00Z",
@@ -28,7 +28,6 @@ export function task(overrides = {}) {
     stageReason: "initial_implementation",
     requirements: {
       acceptance: "human_required",
-      predatesAcceptanceRequirement: false,
       what: { origin: "human", satisfied: true },
       how: { origin: "none", satisfied: false },
       review: { origin: "none", satisfied: false },
@@ -46,9 +45,9 @@ export function task(overrides = {}) {
     completion: { accept: "not_ready", acceptGateId: null, isEligible: false, blockingReasons: [] },
     block: null,
     recovery: null,
-    bindings: [binding("root", "claude-code-local", "claude-code")],
+    bindings: [binding("primary", "claude-default", "claude-code")],
     missingBindings: [],
-    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, unavailable: [] },
+    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/.aw/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, unavailable: [] },
     ...overrides,
   };
 }
@@ -138,6 +137,6 @@ export const summary = (o = {}) => ({
   workspace: "C:/Projects/uploader",
   streamVersion: 12,
   block: null,
-  bindings: [{ role: "root", profile: "claude-code-local", harness: "claude-code", model: null, reasoning: null }],
+  bindings: [{ role: "primary", profile: "claude-default", harness: "claude-code", model: null, reasoning: null }],
   ...o,
 });

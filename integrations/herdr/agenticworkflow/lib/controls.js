@@ -3,8 +3,10 @@
 // Controls are derived only from the read model's own offer (pendingRequest.allowedActions, recovery.actions, missingBindings). A control the model does not offer is
 // not shown; a control it offers but whose request cannot be built (a stale proposal, say) is shown disabled with the reason.
 
-import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, continueRequest, requestChangesRequest } from "./commands.js";
-import { harnessLabel, missingReasonText, roleLabel, stageLabel } from "./text.js";
+import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, canChangeProfile, continueRequest, requestChangesRequest } from "./commands.js";
+import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
+import { profileChoices } from "./roles.js";
+import { blockMarker, missingReasonText, roleLabel, stageLabel } from "./text.js";
 
 /**
  * The decision panel for the task's open request, or null when nothing is being asked of the person at the workflow level.
@@ -47,7 +49,7 @@ export function decisionPanel(task) {
       ];
       break;
     case "accept_decision":
-      panel.title = "ACCEPT the result";
+      panel.title = noChangeOf(task, gate?.binding?.implementationRevisionId) ? `ACCEPT: ${NO_CHANGE_RESULT.toLowerCase()}` : "ACCEPT the result";
       panel.content = acceptContent(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
@@ -99,6 +101,13 @@ function howContent(h) {
   ]);
 }
 
+/** The result of a verification run, then each configured check on its own line. */
+function verificationText(run, currency) {
+  const result = run?.outcome ? `${run.outcome} (${currency})` : "not run";
+  const checks = run?.checks ?? [];
+  return checks.length ? `${result}\n\nConfigured checks:\n\n${checks.map((c) => `- ${c.checkId}: ${c.outcome}`).join("\n")}` : result;
+}
+
 /** What is being accepted: the content that was approved, and the evidence it rests on. */
 function acceptContent(task, gate) {
   const out = [];
@@ -108,11 +117,18 @@ function acceptContent(task, gate) {
   if (how?.how) out.push({ heading: "Approved HOW", text: how.how.strategy });
   const v = task.verification;
   const run = (v.runs ?? []).find((r) => r.id === gate?.binding?.verificationRunId) ?? (v.runs ?? []).find((r) => r.id === v.currentRunId);
-  out.push({ heading: "Implementation", text: `${task.implementation.currency} · semantic revision ${gate?.binding?.semanticOrdinal ?? task.semanticRevision.ordinal}` });
-  out.push({ heading: "Verification", text: `${run?.outcome ?? "not run"} (${v.currency})\n${(run?.checks ?? []).map((c) => `${c.checkId}: ${c.outcome}`).join("\n")}`.trim() });
+  const ordinal = gate?.binding?.semanticOrdinal ?? task.semanticRevision.ordinal;
+  const noChange = noChangeOf(task, gate?.binding?.implementationRevisionId);
+  if (noChange) {
+    out.push({ heading: `Result: ${NO_CHANGE_RESULT}`, text: `${noChange.categoryText} · ${noChange.currency} · semantic revision ${ordinal}\n\nNothing was implemented.${noChange.followsChanges ? ` ${NO_CHANGE_EARLIER_TEXT}` : ""}` });
+    out.push({ heading: "Reason", text: noChange.rationale });
+    out.push({ heading: "Evidence", text: noChange.evidence });
+  } else out.push({ heading: "Implementation", text: `${task.implementation.currency} · semantic revision ${ordinal}` });
+  if (run?.outcome === "unavailable") out.push({ heading: "Verification: NOT VERIFIED", text: UNVERIFIED_TEXT });
+  else out.push({ heading: "Verification", text: verificationText(run, v.currency) });
   if (task.review.status !== "none") out.push({ heading: "REVIEW", text: `${String(task.review.status).replace(/_/g, " ")}` });
   if (task.proof.status !== "none") out.push({ heading: "PROVE", text: `${String(task.proof.status).replace(/_/g, " ")}` });
-  if (task.operational?.workingTree === "changed") out.push({ heading: "Warning", text: "The working tree changed after it was verified. It cannot be accepted as it stands." });
+  if (task.operational?.workingTree === "changed") out.push({ heading: "Warning", text: "The working tree changed after this result was recorded. It cannot be accepted as it stands." });
   return out;
 }
 
@@ -144,24 +160,37 @@ export function recoveryPanel(task) {
   const legal = task.recovery?.actions ?? [];
   const missing = task.missingBindings ?? [];
   const actions = [];
-  if (legal.includes("continue")) actions.push({ id: "continue", label: missing.length ? "Continue (choose a profile first)" : "Continue", style: "primary", disabled: missing.length > 0, reason: missing.length ? "A role still needs a profile." : null, build: (t) => continueRequest(t) });
+  if (legal.includes("continue")) actions.push({ id: "continue", label: missing.length ? "Resume workflow (choose a profile first)" : "Resume workflow", style: "primary", disabled: missing.length > 0, reason: missing.length ? "A role still needs a profile." : null, build: (t) => continueRequest(t) });
   if (legal.includes("abort")) actions.push({ id: "abort", label: "Abort task", style: "danger", disabled: false, reason: null, build: (t) => abortRequest(t) });
-  return { reason: task.block?.reason ?? task.stateReason, kind: task.block?.kind ?? "other", pendingWork: task.recovery?.pendingWork ?? null, actions, noActions: actions.length === 0 };
+  // A Worker that could not be started, and never did, is repaired by choosing another profile for it before resuming.
+  const changeRole = blockMarker(task.block) === "worker_unavailable" && canChangeProfile(task, "worker") ? "worker" : null;
+  return { reason: task.block?.reason ?? task.stateReason, kind: task.block?.kind ?? "other", pendingWork: task.recovery?.pendingWork ?? null, actions, noActions: actions.length === 0, changeRole };
+}
+
+export const RESUME_HELP = "Resume workflow goes back to the same agent conversation and asks it to continue from the current revision. Only that resumed work counts, judged by the workflow signals and the controller's own checks; text in the terminal never does.";
+
+/**
+ * What a BLOCKED task whose work can be resumed says about the agent still shown in Herdr: the controller is not listening to it, so a turn typed there changes nothing.
+ * Null when there is nothing to resume, no agent is shown, or an agent at rest belongs to a block that already names its own cause.
+ * @param agents the task's shown agents (lib/agents.js)
+ */
+export function blockedAgentNote(task, agents) {
+  if (task?.state !== "blocked" || !(task.recovery?.actions ?? []).includes("continue") || !(agents ?? []).length) return null;
+  if (agents.some((a) => a.state === "working" || a.state === "blocked"))
+    return "The agent is active in its terminal, but the workflow is BLOCKED: nothing it does there is recorded until you resume the workflow.";
+  return blockMarker(task.block) ? null : "Agent turn finished without a workflow status signal. Workflow remains blocked.";
 }
 
 // ---- missing bindings ------------------------------------------------------------------------------------------------------------
 
-/**
- * One card per role that needs a profile. Compatible profiles are the project's profiles the controller can run for that role; each is shown as profile → harness → model →
- * reasoning. Nothing is preselected: the person picks.
- * `profiles` is the project inspection's profile list (id, harness, model, reasoning, usable).
- */
+/** One card per role that needs a profile, with the project's profiles the controller can run for it. Nothing is preselected: the person picks. */
 export function bindingCards(task, profiles) {
+  const options = profileChoices(profiles).filter((o) => !o.disabled);
   return (task?.missingBindings ?? []).map((m) => ({
     role: m.role,
     roleLabel: roleLabel(m.role),
     why: missingReasonText(m.reason),
-    options: (profiles ?? []).filter((p) => p.usable !== false).map((p) => ({ id: p.id, harness: harnessLabel(p.harness), harnessId: p.harness, model: p.model ?? null, reasoning: p.reasoning ?? null })),
+    options,
     build: (t, profile) => bindRequest(t, m.role, profile),
   }));
 }

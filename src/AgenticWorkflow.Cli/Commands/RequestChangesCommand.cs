@@ -13,7 +13,7 @@ namespace AgenticWorkflow.Cli.Commands;
 /// the feedback; only when it cannot (an explicit, reported fallback) does it start a fresh session that is sent the original task as well. No transcript is
 /// ever replayed. The feedback is part of the command, never inferred from text anywhere else.
 /// <para>
-/// Everything that can be refused is refused before the decision is recorded (usage, configuration changed since the run, prerequisites, a run that is
+/// Everything that can be refused is refused before the decision is recorded (usage, recorded execution settings that cannot be trusted, prerequisites, a run that is
 /// live in another process), so a refusal never leaves the run RUNNING with nobody working on it. If the work then cannot run because the runtime failed, the
 /// run is BLOCKED (not RUNNING) and <c>aw continue</c> retries the same work without a second decision.
 /// </para>
@@ -50,9 +50,9 @@ internal sealed class RequestChangesCommand(CliServices services)
         var snapshot = await tasks.LoadAsync(runId, cancellationToken).ConfigureAwait(false);
 
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
-        var project = ContinuationPreflight.ResolveProject(services, store, runId);
-        var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, project, cancellationToken).ConfigureAwait(false);
-        ContinuationPreflight.RequireUsableConversation(services, store, runId, project, snapshot.Task);
+        var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
+        var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
+        ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
         // One process continues a run at a time; a second request-changes (or a live run) fails here and records nothing.
@@ -78,7 +78,7 @@ internal sealed class RequestChangesCommand(CliServices services)
             banner.WriteLine();
 
             return new PreparedStretch(
-                new RunExecution(runId, project, project.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, RunStretch.AfterHumanInput, timing),
+                new RunExecution(runId, settings, settings.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, RunStretch.AfterHumanInput, timing),
                 liveLock);
         }
         catch

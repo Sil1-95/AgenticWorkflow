@@ -62,6 +62,12 @@ public sealed record ListTasksRequest : ControllerRequest
 {
     /// <summary>How many to return (1 to <see cref="ControllerProtocol.MaxListLimit"/>); <see cref="ControllerProtocol.DefaultListLimit"/> when absent.</summary>
     public int? Limit { get; init; }
+
+    /// <summary>
+    /// An absolute directory: only the tasks of that project are listed, whichever way its path is written, and the limit and total are of those. Absent, every task
+    /// of the state root is listed.
+    /// </summary>
+    public string? Workspace { get; init; }
 }
 
 /// <summary>Reads one task's <see cref="TaskReadModel"/>. Mutates nothing.</summary>
@@ -221,7 +227,7 @@ public sealed record TaskSummary
         Workspace = workspace,
         StreamVersion = model.StreamVersion,
         Block = model.Block?.Kind,
-        Bindings = [.. model.Bindings.Select(b => new RoleBindingSummary(b.Role, b.Profile.Id, b.Configuration?.Harness, b.Configuration?.Model, b.Configuration?.Reasoning))],
+        Bindings = [.. model.Bindings.Select(b => new RoleBindingSummary(b.Role, b.Profile.Id, b.Configuration.Harness, b.Configuration.Model, b.Configuration.Reasoning))],
     };
 
     public static TaskSummary Unreadable(Guid taskId, string problem, DateTimeOffset? createdAt, string? workspace) => new()
@@ -266,7 +272,7 @@ public sealed record ControllerReply
 /// <summary>The first message of every connection, sent by the client: who it is and the protocol versions it speaks.</summary>
 public sealed record ControllerHello
 {
-    /// <summary>A short, bounded name of the client (for example <c>aw-ctl</c>); informational, used for the controller's log only.</summary>
+    /// <summary>A short, bounded name of the client (for example <c>aw-ctl</c>); informational only, and never written to the controller's log.</summary>
     public required string Client { get; init; }
 
     public required int MinimumProtocolVersion { get; init; }
@@ -294,4 +300,4 @@ public sealed record ControllerWelcome
 }
 
 /// <summary>One role's binding as a list shows it: the profile and, from the configuration recorded with the binding, harness, model and reasoning (null when the profile leaves them to the harness).</summary>
-public sealed record RoleBindingSummary(string Role, string Profile, string? Harness, string? Model, string? Reasoning);
+public sealed record RoleBindingSummary(string Role, string Profile, string Harness, string? Model, string? Reasoning);

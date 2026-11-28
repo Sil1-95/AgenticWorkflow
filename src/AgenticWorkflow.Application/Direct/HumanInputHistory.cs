@@ -90,9 +90,14 @@ internal static class HumanInputHistory
     };
 
     /// <summary>Renders the history, or returns false when it does not fit <see cref="MaxCharacters"/> (nothing is cut).</summary>
-    public static bool TryRender(IReadOnlyList<Entry> entries, out string text)
+    /// <param name="toProposer">
+    /// True when the reader is the one conversation that has worked on the task, so proposals, questions and reports are spoken of as its own. False once execution was
+    /// delegated, so the reader may not be who made them.
+    /// </param>
+    public static bool TryRender(IReadOnlyList<Entry> entries, out string text, bool toProposer = true)
     {
         var builder = new StringBuilder();
+        var proposed = toProposer ? "you proposed" : "that was proposed";
 
         for (var i = 0; i < entries.Count; i++)
         {
@@ -101,17 +106,18 @@ internal static class HumanInputHistory
             if (entry.Kind == HumanInputKind.Reclassification)
             {
                 var reclassification = entry.Reclassification!;
-                builder.AppendLine($"{i + 1}. You reported new evidence that invalidated the {reclassification.StageName} (semantic revision {entry.Revision}). Evidence, verbatim:");
+                var reporter = toProposer ? "You" : "An agent working on this task";
+                builder.AppendLine($"{i + 1}. {reporter} reported new evidence that invalidated the {reclassification.StageName} (semantic revision {entry.Revision}). Evidence, verbatim:");
                 builder.AppendLine("<<<");
                 builder.AppendLine(reclassification.Evidence.Trim());
                 builder.AppendLine(">>>");
-                builder.AppendLine($"   Your reason: {reclassification.Reason.Trim()}");
+                builder.AppendLine($"   {(toProposer ? "Your reason" : "Reason")}: {reclassification.Reason.Trim()}");
                 continue;
             }
 
             if (entry.Kind == HumanInputKind.WhatApproved)
             {
-                builder.AppendLine($"{i + 1}. Human approved the WHAT you proposed (semantic revision {entry.Revision}). The approved WHAT:");
+                builder.AppendLine($"{i + 1}. Human approved the WHAT {proposed} (semantic revision {entry.Revision}). The approved WHAT:");
                 builder.AppendLine("<<<");
                 builder.AppendLine(entry.What is null ? string.Empty : WhatText.Render(entry.What));
                 builder.AppendLine(">>>");
@@ -120,7 +126,7 @@ internal static class HumanInputHistory
 
             if (entry.Kind == HumanInputKind.HowApproved)
             {
-                builder.AppendLine($"{i + 1}. Human approved the HOW you proposed (semantic revision {entry.Revision}). The approved HOW:");
+                builder.AppendLine($"{i + 1}. Human approved the HOW {proposed} (semantic revision {entry.Revision}). The approved HOW:");
                 builder.AppendLine("<<<");
                 builder.AppendLine(entry.How is null ? string.Empty : HowText.Render(entry.How));
                 builder.AppendLine(">>>");
@@ -129,7 +135,7 @@ internal static class HumanInputHistory
 
             if (entry.Kind == HumanInputKind.HowChangesRequested)
             {
-                builder.AppendLine($"{i + 1}. Human sent the HOW you proposed back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
+                builder.AppendLine($"{i + 1}. Human sent the HOW {proposed} back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
                 builder.AppendLine("<<<");
                 builder.AppendLine(entry.How is null ? string.Empty : HowText.Render(entry.How));
                 builder.AppendLine(">>>");
@@ -137,7 +143,7 @@ internal static class HumanInputHistory
             }
             else if (entry.Kind == HumanInputKind.WhatChangesRequested)
             {
-                builder.AppendLine($"{i + 1}. Human sent the WHAT you proposed back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
+                builder.AppendLine($"{i + 1}. Human sent the WHAT {proposed} back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
                 builder.AppendLine("<<<");
                 builder.AppendLine(entry.What is null ? string.Empty : WhatText.Render(entry.What));
                 builder.AppendLine(">>>");
@@ -145,14 +151,14 @@ internal static class HumanInputHistory
             }
             else if (entry.Kind == HumanInputKind.Clarification)
             {
-                builder.AppendLine($"{i + 1}. Human answer to a question you raised (semantic revision {entry.Revision}):");
+                builder.AppendLine($"{i + 1}. Human answer to a question {(toProposer ? "you raised" : "that was raised")} (semantic revision {entry.Revision}):");
                 builder.AppendLine($"   Question: {entry.Question?.Question}");
                 builder.AppendLine($"   Why it mattered: {entry.Question?.Reason}");
                 builder.AppendLine("   Answer, verbatim:");
             }
             else
             {
-                builder.AppendLine($"{i + 1}. Human-requested changes to a result that was already verified (semantic revision {entry.Revision}), verbatim:");
+                builder.AppendLine($"{i + 1}. Human-requested changes to a result offered for acceptance (semantic revision {entry.Revision}), verbatim:");
             }
 
             builder.AppendLine("<<<");

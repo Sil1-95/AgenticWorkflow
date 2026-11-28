@@ -141,6 +141,23 @@ internal sealed class FakeSignals : IAgentSignalSource
         return Task.FromResult(ProofByCall.TryGetValue(ProofCalls.Count, out var submissions) ? submissions : []);
     }
 
+    /// <summary>The no-change conclusions reported for the n-th call of <see cref="CollectNoChangeReportsAsync"/> (1-based); anything not scripted reports none.</summary>
+    public Dictionary<int, IReadOnlyList<AgentNoChangeSignal>> NoChangeByCall { get; } = [];
+
+    public List<(AgentSessionId Session, AgentTurnNumber Turn)> NoChangeCalls { get; } = [];
+
+    public void RaiseNoChange(int call, params AgentNoChangeSignal[] signals) => NoChangeByCall[call] = signals;
+
+    public Task<IReadOnlyList<AgentNoChangeSignal>> CollectNoChangeReportsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+    {
+        NoChangeCalls.Add((session, turn));
+
+        if (FailCollect is { } failure)
+            throw failure;
+
+        return Task.FromResult(NoChangeByCall.TryGetValue(NoChangeCalls.Count, out var signals) ? signals : []);
+    }
+
     public bool CanSignal(ProfileId profile) => Supported;
 
     public Task<IReadOnlyList<AgentClarificationSignal>> CollectClarificationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
@@ -158,17 +175,29 @@ internal sealed class FakeBaselineSink : IContinuationBaselineSink
 {
     public Exception? Fail { get; set; }
 
-    /// <summary>What was saved, with how many gates the run had at that moment (a baseline must be kept before the question exists).</summary>
+    /// <summary>What was saved for pending work raised during a run, with how many gates the run had at that moment (a baseline must be kept before the question exists).</summary>
     public List<(GateId Gate, ImplementationState Baseline, int GatesAtSave)> Saved { get; } = [];
 
-    public Func<int>? GatesNow { get; set; }
+    /// <summary>What was saved for the task as given (the start of a first attempt), kept apart from <see cref="Saved"/>.</summary>
+    public List<(GateId Gate, ImplementationState Baseline)> Original { get; } = [];
+
+    private Func<IReadOnlyList<EventEnvelope>>? _history;
+
+    /// <summary>Lets the sink see the run's history, to tell the gates it had at a save and which save is the first attempt's.</summary>
+    public void Observe(DirectHarness harness) => _history = () => harness.Store.History(Fixture.TaskOne);
 
     public Task SaveAsync(TaskId task, GateId gate, ImplementationState baseline, CancellationToken cancellationToken = default)
     {
         if (Fail is { } failure)
             throw failure;
 
-        Saved.Add((gate, baseline, GatesNow?.Invoke() ?? -1));
+        var history = _history?.Invoke();
+
+        if (history?[0].Payload is TaskCreated created && created.InitialSemanticRevision.Id.Value == gate.Value)
+            Original.Add((gate, baseline));
+        else
+            Saved.Add((gate, baseline, history?.Count(e => e.Payload is GateOpened) ?? -1));
+
         return Task.CompletedTask;
     }
 }
@@ -198,7 +227,7 @@ public sealed class ClarificationTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync() => Runner().RunAsync(Fixture.TaskOne, H.Definition());
 
@@ -222,7 +251,7 @@ public sealed class ClarificationTests
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
-        rig.Baselines.GatesNow = () => rig.H.Store.History(Fixture.TaskOne).Count(e => e.Payload is GateOpened);
+        rig.Baselines.Observe(h);
         return rig;
     }
 

@@ -10,10 +10,19 @@ namespace AgenticWorkflow.Runtime.Herdr;
 public sealed record HerdrAgentRuntimeOptions
 {
     /// <summary>
-    /// The <c>HC_SESSION</c> of the isolated core this runtime owns (for example <c>agenticworkflow-m2b-a1b2c3</c>).
-    /// Required: the runtime never talks to the user's default core.
+    /// The <c>HC_SESSION</c> of the core the runtime works on: its own isolated core (for example <c>agenticworkflow-m2b-a1b2c3</c>), or, only with a
+    /// <see cref="TaskTab"/>, the core of the person's Herdr app. Required: no core is ever assumed.
     /// </summary>
     public required string Session { get; init; }
+
+    /// <summary>
+    /// The tab of the person's app the agents run visibly in. The core is then the person's: it is never started or stopped, and an agent that is at rest when its session is
+    /// over stays in its pane. Null: the agents run in the runtime's own isolated core and end with their sessions.
+    /// </summary>
+    public HerdrTaskTab? TaskTab { get; init; }
+
+    /// <summary>Environment a terminal in a <see cref="TaskTab"/> overrides of the person's core, so that the agent is found and started as it was checked.</summary>
+    public IReadOnlyDictionary<string, string> TaskTabEnvironment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>The launch configuration of every workflow profile this runtime may start. Anything else is refused.</summary>
     public required IReadOnlyList<AgentLaunchProfile> Profiles { get; init; }
@@ -40,7 +49,7 @@ public sealed record HerdrAgentRuntimeOptions
     /// <summary>Status words that mean "ready for a first prompt".</summary>
     public IReadOnlyList<string> ReadyStatuses { get; init; } = ["idle"];
 
-    /// <summary>Stop the isolated core when the runtime is disposed. Only ever applies to <see cref="Session"/>.</summary>
+    /// <summary>Stop the isolated core when the runtime is disposed. Only ever applies to <see cref="Session"/>, and never with a <see cref="TaskTab"/>.</summary>
     public bool StopCoreOnDispose { get; init; } = true;
 
     /// <summary>Environment variable prefixes removed before the core (and so its terminals) is started.</summary>
@@ -62,9 +71,27 @@ internal sealed class HcServerControl(HcClient client) : IHerdrServerControl
     public async Task StopAsync(CancellationToken cancellationToken) => await client.StopServerAsync(cancellationToken).ConfigureAwait(false);
 }
 
+/// <summary>The core of the person's own Herdr app: it must be running, and it is never started or stopped on their behalf.</summary>
+internal sealed class HcSharedCoreControl(HcClient client) : IHerdrServerControl
+{
+    public async Task EnsureStartedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await client.GetServerStatusAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (HerdrCommandException e) when (e.Kind == "unavailable")
+        {
+            throw new AgentRuntimeException("this task's agents run in a Herdr tab, and that Herdr core is not running; open Herdr, then continue the task", e);
+        }
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+
 /// <summary>
 /// <see cref="IAgentRuntime"/> over Herdr. One <see cref="StartSessionAsync"/> launches one long-lived agent terminal in
-/// an isolated core; every <see cref="SendTurnAsync"/> to it is another prompt to the same process.
+/// an isolated core, or visibly in a task tab of the person's app (<see cref="HerdrAgentRuntimeOptions.TaskTab"/>); every <see cref="SendTurnAsync"/> to it is another prompt to the same process.
 /// <list type="bullet">
 /// <item>Transport: JSON-RPC over <c>hc connect</c>. The CLI is used only to start and stop the core.</item>
 /// <item>Lifecycle comes from the program's own structured status (<c>idle/working/done/blocked/error</c>) and the
@@ -84,14 +111,19 @@ internal sealed class HcServerControl(HcClient client) : IHerdrServerControl
 /// <item>Optional signal capability (<see cref="IAgentSignalSource"/>): the same channel also gives the session the workflow's clarification tool (see
 /// <see cref="ClaudeClarificationServer"/>), and the questions the agent raised in a turn are read back from the records of that session's own channel,
 /// windowed by the moment each turn was sent. The runtime never reads screen text or the transcript to find one.</item>
+/// <item>Optional lock capability (<see cref="IImplementationGuard"/>): a guarded profile's harness asks the hook before every tool, and while the controller's
+/// lock is in the session's channel only tools that cannot change the project run (<see cref="ToolGuardHook"/>). Every other session with a channel asks it
+/// before a shell command, so that none runs the workflow's own command line. A session that was given workflow tools or a lock is not used unless its channel
+/// was set up and its harness shows that it runs it.</item>
 /// </list>
 /// </summary>
-public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource, IAgentConversationRuntime, IAgentSignalSource, IAsyncDisposable
+public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource, IAgentConversationRuntime, IAgentSignalSource, IImplementationGuard, IAsyncDisposable
 {
     private static readonly TimeSpan CheckIn = TimeSpan.FromSeconds(5);
 
     private readonly HerdrAgentRuntimeOptions _options;
     private readonly IHerdrServerControl _server;
+    private readonly ITerminalPlacement _placement;
     private readonly IHerdrTransportFactory _transports;
     private readonly Dictionary<(ProfileId Profile, AgentSessionPurpose Purpose), AgentLaunchProfile> _profiles;
     private readonly Dictionary<AgentSessionId, SessionState> _sessions = [];
@@ -115,7 +147,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         ArgumentNullException.ThrowIfNull(options);
 
         if (string.IsNullOrWhiteSpace(options.Session))
-            throw new ArgumentException("An isolated HC_SESSION is required; the default core is never used.", nameof(options));
+            throw new ArgumentException("An HC_SESSION is required; no core is assumed.", nameof(options));
 
         if (options.Profiles.Count == 0)
             throw new ArgumentException("At least one launch profile must be configured.", nameof(options));
@@ -131,12 +163,20 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             CommandTimeout = options.CommandTimeout,
         };
 
-        _server = server ?? new HcServerControl(new HcClient(clientOptions));
+        var client = new HcClient(clientOptions);
+
+        _server = server ?? (options.TaskTab is null ? new HcServerControl(client) : new HcSharedCoreControl(client));
         _transports = transports ?? HcConnectTransport.Factory(clientOptions);
+        _placement = options.TaskTab is { } tab
+            ? new TaskTabPlacement(tab, options.TaskTabEnvironment, options.StartupInteractionTimeout, CheckIn)
+            : new IsolatedPlacement();
     }
 
     /// <summary>The label every terminal of this runtime carries (<c>aw_runtime=&lt;value&gt;</c>).</summary>
     public string Marker => _marker;
+
+    /// <summary>The core this runtime works on (<see cref="HerdrAgentRuntimeOptions.Session"/>).</summary>
+    public string Session => _options.Session;
 
     // ---- IAgentRuntime ---------------------------------------------------------------------------------------------
 
@@ -146,7 +186,10 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     // ---- IAgentConversationRuntime ---------------------------------------------------------------------------------
 
     public bool CanResume(ProfileId profile)
-        => _profiles.TryGetValue((profile, AgentSessionPurpose.Implementation), out var launch) && launch.Conversation is not null;
+        => CanResume(profile, AgentSessionPurpose.Primary);
+
+    public bool CanResume(ProfileId profile, AgentSessionPurpose purpose)
+        => _profiles.TryGetValue((profile, purpose), out var launch) && launch.Conversation is not null;
 
     public AgentConversationRef? ConversationOf(AgentSessionId session)
     {
@@ -175,6 +218,10 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         if (!_profiles.TryGetValue((request.Profile, request.Purpose), out var launch))
             throw new AgentRuntimeException($"profile '{request.Profile}' has no launch configuration for {PurposeText(request.Purpose)} in this runtime");
 
+        // A configured profile that cannot be launched here says why when a session of it is first wanted, never earlier.
+        if (launch.LaunchProblem?.Invoke() is { } unlaunchable)
+            throw new AgentRuntimeException($"profile '{request.Profile}' cannot be launched for {PurposeText(request.Purpose)}: {unlaunchable}");
+
         if (resume is not null)
             ValidateResumable(launch, request, resume);
 
@@ -188,14 +235,16 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         {
             var commands = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
 
+            await _placement.PrepareLaunchAsync(CoreOf(commands), request.Purpose, cancellationToken).ConfigureAwait(false);
+
             var number = Interlocked.Increment(ref _sessionCounter);
             var name = $"aw-{_marker}-{number}";
 
-            // Optional and fail-safe: if the channel cannot be created the session runs without evidence.
+            // Evidence alone is optional and fail-safe: if its channel cannot be created the session runs without it.
             var channel = OpenEvidenceChannel(launch, request, reference, out var channelFailure);
 
-            // A harness whose launch can only be verified through its channel (Pi) is never started without one.
-            if (channel is null && launch.Evidence?.Harness is { RequiresChannel: true })
+            // A session the workflow has to hear from or hold back, or whose launch can only be verified through its channel (Pi), is never started without one.
+            if (channel is null && launch.Evidence is { } required && (required.Harness is { RequiresChannel: true } || OffersOf(required).Required))
                 throw new AgentRuntimeException($"the session's workflow channel could not be set up ({channelFailure}); nothing was started");
 
             IReadOnlyList<string> argv;
@@ -223,7 +272,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
                         cwd = request.WorkspacePath,
                         name,
                         no_parent = true,
-                        labels = new Dictionary<string, string>
+                        env = _placement.Environment,
+                        labels = new Dictionary<string, string>(_placement.Labels(request.Purpose))
                         {
                             ["aw_runtime"] = _marker,
                             ["aw_session"] = name,
@@ -242,6 +292,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             var session = new SessionState(new AgentSessionId(name), terminal.Address, _hub.Watch(terminal.Address))
             {
                 Evidence = channel,
+                ProcessId = terminal.ProcessId,
                 Conversation = conversationLaunch is null || reference is null ? null : new AgentConversationRef(request.Profile, conversationLaunch.Runtime, reference),
             };
 
@@ -258,7 +309,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             }
             catch
             {
-                await StopQuietlyAsync(session).ConfigureAwait(false);
+                // A session that never became usable holds nothing worth keeping, wherever it runs: its terminal is ended, not left in a task tab.
+                await StopQuietlyAsync(session, mayKeep: false).ConfigureAwait(false);
                 throw;
             }
 
@@ -292,6 +344,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         return await Translate(async () =>
         {
             var commands = RequireCommands();
+
+            await _placement.PrepareSendAsync(CoreOf(commands), state.Address, cancellationToken).ConfigureAwait(false);
 
             // Everything the event stream says from here on belongs to this turn.
             var baseVersion = state.Watch.Observe().Version;
@@ -362,7 +416,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
 
                 // The agent's own structured status is the authority. 'blocked' is the harness waiting for a person in its native interface: reported
                 // once, then simply waited out. The first status that is not 'blocked' ends it, and a person's choice (allow, grant, deny) is not visible here.
-                if (terminal.IsLive && terminal.Status?.State == "blocked")
+                if (state.IsRunning(terminal) && terminal.Status?.State == "blocked")
                 {
                     if (!state.InteractionReported)
                     {
@@ -391,7 +445,11 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         }).ConfigureAwait(false);
     }
 
-    public async Task StopSessionAsync(AgentSessionId session, CancellationToken cancellationToken = default)
+    public Task StopSessionAsync(AgentSessionId session, CancellationToken cancellationToken = default)
+        => EndSessionAsync(session, mayKeep: true, cancellationToken);
+
+    /// <summary>Ends a session. Its terminal ends with it, unless it may be kept and the placement keeps it (an agent at rest in a task tab).</summary>
+    private async Task EndSessionAsync(AgentSessionId session, bool mayKeep, CancellationToken cancellationToken)
     {
         SessionState? state;
         lock (_sessions)
@@ -407,9 +465,11 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             await Translate(async () =>
             {
                 var commands = RequireCommands();
+                var core = CoreOf(commands);
 
-                await IgnoringAsync(() => CallAsync(commands, "terminal.kill", new { terminal = state.Address }, cancellationToken), "not_found", "finished").ConfigureAwait(false);
-                await IgnoringAsync(() => CallAsync(commands, "terminal.rm", new { terminal = state.Address }, cancellationToken), "not_found").ConfigureAwait(false);
+                if (!mayKeep || !await _placement.KeepsAsync(core, state.Address, cancellationToken).ConfigureAwait(false))
+                    await HerdrTaskTerminals.EndAsync(core, state.Address, cancellationToken).ConfigureAwait(false);
+
                 _hub.Forget(state.Address);
                 return 0;
             }).ConfigureAwait(false);
@@ -424,12 +484,12 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     // ---- IAgentSignalSource ----------------------------------------------------------------------------------------
 
     public bool CanSignal(ProfileId profile)
-        => CanSignal(profile, AgentSessionPurpose.Implementation);
+        => CanSignal(profile, AgentSessionPurpose.Primary);
 
     public bool CanSignal(ProfileId profile, AgentSessionPurpose purpose)
         => _profiles.TryGetValue((profile, purpose), out var launch)
            && launch.Evidence is { } evidence
-           && (evidence.OfferClarification || evidence.OfferWhat || evidence.OfferHow || evidence.OfferReclassification || evidence.OfferReviewRequest || evidence.OfferReview || evidence.OfferProveRequest || evidence.OfferProve);
+           && OffersOf(evidence).Any;
 
     public Task<IReadOnlyList<AgentClarificationSignal>> CollectClarificationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
     {
@@ -491,6 +551,30 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         return Task.FromResult(channel.CollectReviewRequests(from, before));
     }
 
+    public Task<IReadOnlyList<AgentDelegationSignal>> CollectDelegationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+    {
+        var state = Find(session);
+
+        if (state.Evidence is not { OffersDelegation: true } channel)
+            return Task.FromResult<IReadOnlyList<AgentDelegationSignal>>([]);
+
+        var (from, before) = TurnWindow(state, session, turn);
+
+        return Task.FromResult(channel.CollectDelegations(from, before));
+    }
+
+    public Task<IReadOnlyList<AgentHandbackSignal>> CollectHandbacksAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+    {
+        var state = Find(session);
+
+        if (state.Evidence is not { OffersHandback: true } channel)
+            return Task.FromResult<IReadOnlyList<AgentHandbackSignal>>([]);
+
+        var (from, before) = TurnWindow(state, session, turn);
+
+        return Task.FromResult(channel.CollectHandbacks(from, before));
+    }
+
     public Task<IReadOnlyList<AgentReviewSubmission>> CollectReviewSubmissionsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
     {
         var state = Find(session);
@@ -539,6 +623,44 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         }
     }
 
+    public Task<IReadOnlyList<AgentNoChangeSignal>> CollectNoChangeReportsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+    {
+        var state = Find(session);
+
+        if (state.Evidence is not { OffersNoChange: true } channel)
+            return Task.FromResult<IReadOnlyList<AgentNoChangeSignal>>([]);
+
+        var (from, before) = TurnWindow(state, session, turn);
+
+        return Task.FromResult(channel.CollectNoChangeReports(from, before));
+    }
+
+    // ---- IImplementationGuard --------------------------------------------------------------------------------------
+
+    public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose)
+        => _profiles.TryGetValue((profile, purpose), out var launch) && launch.Evidence is { Guarded: true };
+
+    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    {
+        if (Find(session).Evidence is not { IsGuarded: true } channel)
+        {
+            return locked
+                ? throw new AgentRuntimeException($"session {session} has no workflow channel that could keep it from changing the project")
+                : Task.CompletedTask;
+        }
+
+        try
+        {
+            channel.SetImplementationLocked(locked);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentRuntimeException($"session {session} could not be {(locked ? "locked against changes" : "unlocked")}: {e.Message}", e);
+        }
+
+        return Task.CompletedTask;
+    }
+
     // ---- IExecutionEvidenceSource ----------------------------------------------------------------------------------
 
     public Task BeginTurnAsync(AgentSessionId session, CancellationToken cancellationToken = default)
@@ -562,22 +684,40 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     {
         AgentSessionPurpose.Review => "an independent review",
         AgentSessionPurpose.Prove => "an independent proof",
-        _ => "implementation",
+        AgentSessionPurpose.Worker => "the Worker",
+        _ => "the Primary",
     };
 
     private static ClaudeEvidenceChannel? OpenEvidenceChannel(AgentLaunchProfile launch, AgentSessionRequest request, string? conversationReference, out string? failure)
     {
         failure = null;
 
-        if (launch.Evidence is not { } options || (request.ObservableChecks.Count == 0 && !options.OfferClarification && !options.OfferWhat && !options.OfferHow && !options.OfferReclassification && !options.OfferReviewRequest && !options.OfferReview && !options.OfferProveRequest && !options.OfferProve))
+        if (launch.Evidence is not { } options || (request.ObservableChecks.Count == 0 && !OffersOf(options).Any && !options.Guarded))
         {
             failure = "no channel is configured for this session";
             return null;
         }
 
         // The channel is bound to the conversation's own id, so a resumed conversation keeps producing evidence (and, if the agent asks, questions) for exactly itself.
-        return ClaudeEvidenceChannel.TryCreate(options, request.WorkspacePath, request.ObservableChecks, conversationReference, options.OfferClarification, options.OfferWhat, options.OfferHow, options.OfferReclassification, options.OfferReviewRequest, options.OfferReview, options.OfferProveRequest, options.OfferProve, out failure);
+        return ClaudeEvidenceChannel.TryCreate(options, request.WorkspacePath, request.ObservableChecks, conversationReference, OffersOf(options), out failure);
     }
+
+    private static ChannelOffers OffersOf(ClaudeEvidenceOptions options) => new(
+        options.OfferClarification,
+        options.OfferWhat,
+        options.OfferHow,
+        options.OfferReclassification,
+        options.OfferReviewRequest,
+        options.OfferReview,
+        options.OfferProveRequest,
+        options.OfferProve,
+        options.OfferDelegation,
+        options.OfferHandback,
+        options.OfferNoChange,
+        options.Guarded)
+    {
+        AlsoProhibited = options.AlsoProhibited,
+    };
 
     public async ValueTask DisposeAsync()
     {
@@ -591,7 +731,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             remaining = _sessions.Values.ToArray();
 
         foreach (var session in remaining)
-            await StopQuietlyAsync(session).ConfigureAwait(false);
+            await StopQuietlyAsync(session, mayKeep: true).ConfigureAwait(false);
 
         if (_commands is not null)
             await _commands.DisposeAsync().ConfigureAwait(false);
@@ -599,7 +739,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         if (_events is not null)
             await _events.DisposeAsync().ConfigureAwait(false);
 
-        if (_options.StopCoreOnDispose && _coreStartedByThisRuntime)
+        if (_options.StopCoreOnDispose && _options.TaskTab is null && _coreStartedByThisRuntime)
         {
             using var budget = new CancellationTokenSource(_options.CommandTimeout);
             try
@@ -628,14 +768,16 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         var status = terminal.Status;
         var word = status?.State;
 
-        if (!terminal.IsLive || observed.Finished)
+        if (!state.IsRunning(terminal) || observed.Finished)
         {
             if (state.Stopping)
                 return new AgentTurnOutcome(AgentTurnStatus.Cancelled, "the session was stopped");
 
+            var how = terminal.Reason ?? observed.FinishedReason ?? (terminal.IsLive ? "its terminal now runs another program" : "unknown reason");
+
             return new AgentTurnOutcome(
                 AgentTurnStatus.Error,
-                $"the agent process ended ({terminal.Reason ?? observed.FinishedReason ?? "unknown reason"}, exit code {(terminal.ExitCode ?? observed.ExitCode)?.ToString() ?? "none"})");
+                $"the agent process ended ({how}, exit code {(terminal.ExitCode ?? observed.ExitCode)?.ToString() ?? "none"})");
         }
 
         if (word == "error")
@@ -698,7 +840,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
             var terminal = HerdrTerminal.FromJson(
                 await CallAsync(commands, "terminal.get", new { terminal = session.Address }, cancellationToken).ConfigureAwait(false));
 
-            if (!terminal.IsLive)
+            if (!session.IsRunning(terminal))
             {
                 if (resuming is not null && session.Conversation is { } conversation)
                     await ThrowIfConversationMissingAsync(commands, session, terminal, resuming, conversation, cancellationToken).ConfigureAwait(false);
@@ -842,6 +984,9 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         }
     }
 
+    private HerdrCall CoreOf(HerdrRpcConnection commands)
+        => (method, parameters, cancellationToken) => CallAsync(commands, method, parameters, cancellationToken);
+
     private HerdrRpcConnection RequireCommands()
         => _commands is { IsLost: false } commands
             ? commands
@@ -867,28 +1012,16 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     private void ThrowIfDisposed()
         => ObjectDisposedException.ThrowIf(_disposed, this);
 
-    private async Task StopQuietlyAsync(SessionState session)
+    private async Task StopQuietlyAsync(SessionState session, bool mayKeep)
     {
         using var budget = new CancellationTokenSource(_options.CommandTimeout);
         try
         {
-            await StopSessionAsync(session.Id, budget.Token).ConfigureAwait(false);
+            await EndSessionAsync(session.Id, mayKeep, budget.Token).ConfigureAwait(false);
         }
         catch (Exception e) when (e is AgentRuntimeException or OperationCanceledException)
         {
             // already being torn down
-        }
-    }
-
-    private static async Task IgnoringAsync(Func<Task<JsonElement>> call, params string[] kinds)
-    {
-        try
-        {
-            await call().ConfigureAwait(false);
-        }
-        catch (HerdrCommandException e) when (e.Kind is not null && kinds.Contains(e.Kind))
-        {
-            // expected: the terminal is already gone
         }
     }
 
@@ -924,6 +1057,12 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         public int TurnCounter { get; set; }
 
         public bool Stopping { get; set; }
+
+        /// <summary>The process the session's terminal was started with, when the core said.</summary>
+        public int? ProcessId { get; init; }
+
+        /// <summary>Whether the agent that was started is still the program of the terminal: Herdr may put a shell in the place of a program that was lost.</summary>
+        public bool IsRunning(HerdrTerminal terminal) => terminal.IsLive && (ProcessId is null || terminal.ProcessId is null || terminal.ProcessId == ProcessId);
 
         /// <summary>True while a native interaction was already reported to the caller and the agent has not left 'blocked' yet.</summary>
         public bool InteractionReported { get; set; }

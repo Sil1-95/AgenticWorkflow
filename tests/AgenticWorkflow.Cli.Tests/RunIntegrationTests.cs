@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Lifecycle;
@@ -42,7 +43,7 @@ public sealed class RunIntegrationTests
 
         // one real session with the configured profile, started once
         var request = Assert.Single(harness.Factory.Runtime.StartRequests);
-        Assert.Equal("claude-code-local", request.Profile.Value);
+        Assert.Equal("claude-default", request.Profile.Value);
         Assert.Equal(1, harness.Factory.Created);
         Assert.Equal(1, harness.Factory.Disposed);
         Assert.Single(harness.Factory.Runtime.Stopped);
@@ -63,7 +64,7 @@ public sealed class RunIntegrationTests
         Assert.Equal(harness.PrintedGateId(), task.PendingGate!.Id);
         Assert.True(task.IsCurrent(task.PendingGate));
         Assert.Equal(VerificationOutcome.Passed, task.CurrentVerification!.Outcome);
-        Assert.Equal("claude-code-local", task.GetBinding(new("root")).Profile.Id.Value);
+        Assert.Equal("claude-default", task.GetBinding(new("primary")).Profile.Id.Value);
         Assert.Equal(CompletionBoundary.WorkingTree, task.CompletionBoundary);
         Assert.Equal(harness.Workspace, store.ReadMetadata(runId).Metadata!.Workspace);
         Assert.Equal("AwaitingAcceptance", store.ReadOutcome(runId).Outcome!.Outcome);
@@ -97,7 +98,7 @@ public sealed class RunIntegrationTests
         Assert.Contains("Controller verification failed", harness.Factory.Runtime.Prompts[1]);
         Assert.Single(harness.Factory.Runtime.StartRequests);
         Assert.Contains("Turns: 2", harness.Out.ToString());
-        Assert.Contains("repair after failed verification", harness.Out.ToString());
+        Assert.Contains("turn 2: working", harness.Out.ToString());
     }
 
     [Fact]
@@ -238,7 +239,7 @@ public sealed class RunIntegrationTests
         Assert.Contains("No project configuration", harness.Error.ToString());
         Assert.Equal(0, harness.Factory.Created);
         Assert.False(Directory.Exists(Path.Combine(harness.Home, "runs")));
-        Assert.False(File.Exists(Path.Combine(harness.Workspace, "agenticworkflow.json")));
+        Assert.False(Directory.Exists(Path.Combine(harness.Workspace, ProjectControlFiles.ReservedDirectory)));
     }
 
     [Fact]
@@ -287,7 +288,8 @@ public sealed class RunIntegrationTests
         using var harness = new CliHarness(CliHarness.ValidConfig());
         var plain = Path.Combine(harness.Home, "plain");
         Directory.CreateDirectory(plain);
-        File.WriteAllText(Path.Combine(plain, "agenticworkflow.json"), CliHarness.ValidConfig());
+        Directory.CreateDirectory(Path.Combine(plain, ProjectControlFiles.ReservedDirectory));
+        File.WriteAllText(ProjectConfigLocation.Of(plain), CliHarness.ValidConfig());
 
         var exit = await harness.RunAsync("run", "--workspace", plain, "task");
 
@@ -341,8 +343,10 @@ public sealed class RunIntegrationTests
         var output = harness.Out.ToString();
         Assert.Equal(0, exit);
         Assert.Contains($"Workspace: {harness.Workspace}", output);
-        Assert.Contains("Role: root", output);
-        Assert.Contains("Agent profile: claude-code-local", output);
+        Assert.Contains("Configuration version: 2", output);
+        Assert.Contains("('adaptive'; override per run with --execution)", output);
+        Assert.Contains("  Primary: claude-default", output);
+        Assert.Contains("  Worker: none", output);
         Assert.Contains("Toolchain: flutter", output);
         Assert.Contains("Max turns: 3", output);
         Assert.Contains("Completion boundary:", output);

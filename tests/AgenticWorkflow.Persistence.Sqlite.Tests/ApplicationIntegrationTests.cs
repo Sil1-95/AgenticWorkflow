@@ -22,7 +22,7 @@ public sealed class ApplicationIntegrationTests
         {
             var service = NewService(await db.OpenStoreAsync());
             change = await service.CreateAsync(Fixture.TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit);
-            change = await service.BindRoleAsync(change.Snapshot, Fixture.Role("implementer", "code_edit"), Fixture.Profile("p-impl", null, "code_edit"));
+            change = await service.BindRoleAsync(change.Snapshot, Fixture.Role("implementer", "code_edit"), Fixture.Profile("p-impl", null, "code_edit"), Fixture.Launch);
             change = await service.CreateSemanticRevisionAsync(change.Snapshot, SemanticChangeKind.RequirementChange, "Also retry on 429.");
             change = await service.RecordImplementationRevisionAsync(change.Snapshot, new ImplementationFingerprint("tree:abc"));
             change = await service.ChangeWorkflowStateAsync(change.Snapshot, WorkflowState.Blocked, "Waiting on CI.");

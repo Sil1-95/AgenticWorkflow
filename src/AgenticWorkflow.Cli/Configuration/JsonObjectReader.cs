@@ -162,6 +162,9 @@ internal sealed class JsonObjectReader
         return element.EnumerateArray().ToList();
     }
 
+    /// <summary>Whether the member is present as an array with nothing in it: "none", written down, as opposed to a member that is missing or wrong.</summary>
+    public bool IsEmptyArray(string name) => _members.TryGetValue(name, out var element) && element.ValueKind == JsonValueKind.Array && element.GetArrayLength() == 0;
+
     /// <summary>An array of strings; each wrong item is a problem naming its position.</summary>
     public IReadOnlyList<string>? StringArray(string name, bool required, bool allowBlankItems = false)
     {

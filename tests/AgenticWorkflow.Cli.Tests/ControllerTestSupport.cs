@@ -79,7 +79,7 @@ internal sealed class InProcessControllerLauncher(CliHarness harness, TimeSpan? 
         foreach (var (_, cancel) in hosts)
             await cancel.CancelAsync();
 
-        await Task.WhenAll(hosts.Select(h => h.Run)).WaitAsync(TimeSpan.FromSeconds(15));
+        await Task.WhenAll(hosts.Select(h => h.Run)).WaitAsync(ControllerTestSupport.Patience);
     }
 
     private sealed class Started(Task<ControllerExit> run) : IStartedController
@@ -90,6 +90,111 @@ internal sealed class InProcessControllerLauncher(CliHarness harness, TimeSpan? 
 
         public void Dispose()
         {
+        }
+    }
+}
+
+/// <summary>
+/// A clock that moves only when a test moves it, so what depends on elapsed time is decided by the test and not by how fast the machine is. It also says when something
+/// waits on it, which is the moment from which moving it can be observed.
+/// </summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly object _gate = new();
+    private readonly List<ManualTimer> _timers = [];
+    private TaskCompletionSource _armed = NewSignal();
+    private long _now;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp()
+    {
+        lock (_gate)
+            return _now;
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state);
+        timer.Change(dueTime, period);
+
+        return timer;
+    }
+
+    /// <summary>Waits until something waits on this clock, lets <paramref name="by"/> pass, and returns once something waits again or <paramref name="ended"/> has completed.</summary>
+    public async Task PassAsync(TimeSpan by, Task ended)
+    {
+        await Task.WhenAny(Waiting(), ended).WaitAsync(ControllerTestSupport.Patience);
+        Advance(by);
+        await Task.WhenAny(Waiting(), ended).WaitAsync(ControllerTestSupport.Patience);
+    }
+
+    /// <summary>Moves the clock, firing (once) every timer that has become due.</summary>
+    public void Advance(TimeSpan by)
+    {
+        List<ManualTimer> due;
+
+        lock (_gate)
+        {
+            _now += by.Ticks;
+            due = _timers.Where(timer => timer.Due <= _now).ToList();
+
+            foreach (var timer in due)
+                _timers.Remove(timer);
+        }
+
+        foreach (var timer in due)
+            timer.Fire();
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Task Waiting()
+    {
+        lock (_gate)
+            return _timers.Count > 0 ? Task.CompletedTask : _armed.Task;
+    }
+
+    private void Arm(ManualTimer timer, TimeSpan dueTime)
+    {
+        TaskCompletionSource? armed = null;
+
+        lock (_gate)
+        {
+            _timers.Remove(timer);
+
+            if (dueTime != Timeout.InfiniteTimeSpan)
+            {
+                timer.Due = _now + dueTime.Ticks;
+                _timers.Add(timer);
+                armed = _armed;
+                _armed = NewSignal();
+            }
+        }
+
+        armed?.TrySetResult();
+    }
+
+    private sealed class ManualTimer(ManualTimeProvider clock, TimerCallback callback, object? state) : ITimer
+    {
+        public long Due { get; set; }
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            clock.Arm(this, dueTime);
+
+            return true;
+        }
+
+        public void Dispose() => clock.Arm(this, Timeout.InfiniteTimeSpan);
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+
+            return ValueTask.CompletedTask;
         }
     }
 }
@@ -133,13 +238,21 @@ internal static class ControllerTestSupport
         private readonly CancellationTokenSource _cancel = new();
         private readonly TaskCompletionSource<ControllerInfo> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public RunningHost(IControllerTransport transport, string lockPath, ITaskCatalog? catalog = null, TimeSpan? idle = null, ControllerSessionOptions? sessions = null)
+        public RunningHost(
+            IControllerTransport transport,
+            string lockPath,
+            ITaskCatalog? catalog = null,
+            TimeSpan? idle = null,
+            ControllerSessionOptions? sessions = null,
+            ISupervisedWorkflow? workflow = null,
+            TimeProvider? time = null)
         {
             Host = new ControllerHost(
                 transport,
                 catalog ?? new EmptyCatalog(),
-                new ControllerHostOptions { InstanceLockPath = lockPath, Version = "test", IdleTimeout = idle ?? TimeSpan.Zero, Sessions = sessions ?? new ControllerSessionOptions() },
-                new ControllerLog(Path.Combine(Path.GetDirectoryName(lockPath)!, "test.log")));
+                new ControllerHostOptions { InstanceLockPath = lockPath, Version = "test", IdleTimeout = idle ?? TimeSpan.Zero, Sessions = sessions ?? new ControllerSessionOptions(), Time = time ?? TimeProvider.System },
+                new ControllerLog(Path.Combine(Path.GetDirectoryName(lockPath)!, "test.log")),
+                workflow);
 
             Exit = Task.Run(() => Host.RunAsync(info => _ready.TrySetResult(info), _cancel.Token));
             Exit.ContinueWith(t => _ready.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("The host ended before it was ready.")), TaskContinuationOptions.OnlyOnFaulted);
@@ -169,9 +282,39 @@ internal static class ControllerTestSupport
         }
     }
 
+    /// <summary>
+    /// A workflow that supervises nothing and does not let its controller finish stopping until released. Disposing it releases it, so a test that failed while
+    /// holding its controller reports that failure and not the controller's teardown.
+    /// </summary>
+    public sealed class HeldShutdown : ISupervisedWorkflow, IDisposable
+    {
+        private readonly TaskCompletionSource _stopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes when the controller, no longer listening, waits for its work to end.</summary>
+        public Task Stopping => _stopping.Task;
+
+        public int ActiveRuns => 0;
+
+        public void Release() => _released.TrySetResult();
+
+        public void Dispose() => Release();
+
+        public Task RecoverAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(TimeSpan grace)
+        {
+            _stopping.TrySetResult();
+
+            return _released.Task.WaitAsync(Patience);
+        }
+
+        public Task<WorkflowOutcome> ExecuteAsync(WorkflowInstruction instruction, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     public sealed class EmptyCatalog : ITaskCatalog
     {
-        public Task<TaskListing> ListAsync(int limit, CancellationToken cancellationToken) => Task.FromResult(new TaskListing(0, []));
+        public Task<TaskListing> ListAsync(int limit, string? workspace, CancellationToken cancellationToken) => Task.FromResult(new TaskListing(0, []));
 
         public Task<TaskReadOutcome> ReadAsync(AgenticWorkflow.Core.Identity.TaskId taskId, CancellationToken cancellationToken)
             => Task.FromResult(TaskReadOutcome.Failed(ControllerErrorCodes.NotFound, "none"));

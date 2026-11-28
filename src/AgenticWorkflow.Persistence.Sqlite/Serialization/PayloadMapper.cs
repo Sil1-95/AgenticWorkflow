@@ -12,7 +12,7 @@ using AgenticWorkflow.Core.Verification;
 namespace AgenticWorkflow.Persistence.Sqlite.Serialization;
 
 /// <summary>
-/// Explicit, hand-written mapping between Core domain values and the version-1 payload DTOs. Nothing here relies
+/// Explicit, hand-written mapping between Core domain values and the payload DTOs. Nothing here relies
 /// on a serializer discovering Core's constructors or property names. Malformed stored values surface as
 /// <see cref="FormatException"/> (text that is not an id/instant/known name) or as Core's own
 /// <see cref="ArgumentException"/> (an identifier or text that Core refuses); <see cref="EventCodec"/> turns both
@@ -58,6 +58,90 @@ internal static class PayloadMapper
         SemanticRevisionId = Text(request.SemanticRevisionId.Value),
     };
 
+    public static ExecutionDelegationDto ToDto(ExecutionDelegation delegation) => new()
+    {
+        SemanticRevisionId = Text(delegation.SemanticRevisionId.Value),
+        PrimaryProfile = delegation.PrimaryProfile.Value,
+        WorkerProfile = delegation.WorkerProfile.Value,
+        Origin = OriginName(delegation.Origin),
+        ReasonCategory = ReasonCategoryName(delegation.Category),
+        Rationale = delegation.Rationale,
+        Brief = delegation.Brief,
+        Turn = delegation.Turn,
+        PrimarySession = delegation.PrimarySession,
+    };
+
+    public static ExecutionHandbackDto ToDto(ExecutionHandback handback) => new()
+    {
+        Reason = handback.Reason,
+        Turn = handback.Turn,
+        WorkerSession = handback.WorkerSession,
+    };
+
+    public static string StrategyName(ExecutionStrategy strategy) => strategy switch
+    {
+        ExecutionStrategy.Adaptive => "adaptive",
+        ExecutionStrategy.PrimaryOnly => "primary_only",
+        ExecutionStrategy.DelegateExecution => "delegate_execution",
+        _ => throw new NotSupportedException($"Unknown execution strategy {(int)strategy}."),
+    };
+
+    public static ExecutionStrategy ParseStrategy(string name) => name switch
+    {
+        "adaptive" => ExecutionStrategy.Adaptive,
+        "primary_only" => ExecutionStrategy.PrimaryOnly,
+        "delegate_execution" => ExecutionStrategy.DelegateExecution,
+        _ => throw new FormatException($"Unknown execution strategy '{name}'."),
+    };
+
+    public static string BindingChangeOriginName(BindingChangeOrigin origin) => origin switch
+    {
+        BindingChangeOrigin.Human => "human",
+        _ => throw new NotSupportedException($"Unknown binding change origin {(int)origin}."),
+    };
+
+    public static BindingChangeOrigin ParseBindingChangeOrigin(string name) => name switch
+    {
+        "human" => BindingChangeOrigin.Human,
+        _ => throw new FormatException($"Unknown binding change origin '{name}'."),
+    };
+
+    private static string OriginName(DelegationOrigin origin) => origin switch
+    {
+        DelegationOrigin.Adaptive => "adaptive",
+        DelegationOrigin.UserForced => "user_forced",
+        _ => throw new NotSupportedException($"Unknown delegation origin {(int)origin}."),
+    };
+
+    private static DelegationOrigin ParseOrigin(string name) => name switch
+    {
+        "adaptive" => DelegationOrigin.Adaptive,
+        "user_forced" => DelegationOrigin.UserForced,
+        _ => throw new FormatException($"Unknown delegation origin '{name}'."),
+    };
+
+    private static string ReasonCategoryName(DelegationReasonCategory category) => category switch
+    {
+        DelegationReasonCategory.Specialization => "specialization",
+        DelegationReasonCategory.ContextIsolation => "context_isolation",
+        DelegationReasonCategory.ContextCapacity => "context_capacity",
+        DelegationReasonCategory.Decomposition => "decomposition",
+        DelegationReasonCategory.Replacement => "replacement",
+        DelegationReasonCategory.UserForced => "user_forced",
+        _ => throw new NotSupportedException($"Unknown delegation reason category {(int)category}."),
+    };
+
+    private static DelegationReasonCategory ParseReasonCategory(string name) => name switch
+    {
+        "specialization" => DelegationReasonCategory.Specialization,
+        "context_isolation" => DelegationReasonCategory.ContextIsolation,
+        "context_capacity" => DelegationReasonCategory.ContextCapacity,
+        "decomposition" => DelegationReasonCategory.Decomposition,
+        "replacement" => DelegationReasonCategory.Replacement,
+        "user_forced" => DelegationReasonCategory.UserForced,
+        _ => throw new FormatException($"Unknown delegation reason category '{name}'."),
+    };
+
     public static ReviewDto ToDto(Review review) => new()
     {
         Id = Text(review.Id.Value),
@@ -79,7 +163,7 @@ internal static class PayloadMapper
         ReportHash = review.ReportHash,
         ReviewerProfile = review.ReviewerProfile.Value,
         ReviewerSession = review.ReviewerSession,
-        ImplementerSession = review.ImplementerSession,
+        WorkingAgentSession = review.WorkingAgentSession,
         SemanticRevisionId = Text(review.SemanticRevisionId.Value),
         ImplementationRevisionId = Text(review.ImplementationRevisionId.Value),
         VerificationRunId = Text(review.VerificationRunId.Value),
@@ -130,7 +214,7 @@ internal static class PayloadMapper
         ReportHash = proof.ReportHash,
         ProverProfile = proof.ProverProfile.Value,
         ProverSession = proof.ProverSession,
-        ImplementerSession = proof.ImplementerSession,
+        WorkingAgentSession = proof.WorkingAgentSession,
         SemanticRevisionId = Text(proof.SemanticRevisionId.Value),
         ImplementationRevisionId = Text(proof.ImplementationRevisionId.Value),
         VerificationRunId = Text(proof.VerificationRunId.Value),
@@ -149,6 +233,40 @@ internal static class PayloadMapper
         ReclassificationStage.How => "how",
         _ => throw new NotSupportedException($"The persistence codec has no name for reclassification stage {stage}."),
     };
+
+    public static NoChangeDispositionDto ToDto(NoChangeDisposition disposition) => new()
+    {
+        Category = NoChangeCategoryName(disposition.Category),
+        Rationale = disposition.Rationale,
+        Evidence = disposition.Evidence,
+        Turn = disposition.Turn,
+        PrimaryProfile = disposition.PrimaryProfile.Value,
+        PrimarySession = disposition.PrimarySession,
+        SemanticRevisionId = Text(disposition.SemanticRevisionId.Value),
+        ImplementationRevisionId = Text(disposition.ImplementationRevisionId.Value),
+    };
+
+    private static string NoChangeCategoryName(NoChangeCategory category) => category switch
+    {
+        NoChangeCategory.AlreadySatisfied => "already_satisfied",
+        NoChangeCategory.NoProjectChangeRequired => "no_project_change_required",
+        _ => throw new NotSupportedException($"The persistence codec has no name for no-change category {category}."),
+    };
+
+    public static NoChangeDisposition ToDomain(NoChangeDispositionDto dto) => new(
+        dto.Category switch
+        {
+            "already_satisfied" => NoChangeCategory.AlreadySatisfied,
+            "no_project_change_required" => NoChangeCategory.NoProjectChangeRequired,
+            _ => throw new FormatException($"Unknown no-change category '{dto.Category}'."),
+        },
+        dto.Rationale,
+        dto.Evidence,
+        dto.Turn,
+        new ProfileId(dto.PrimaryProfile),
+        dto.PrimarySession,
+        new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
+        new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)));
 
     public static ImplementationRevisionDto ToDto(ImplementationRevision revision) => new()
     {
@@ -174,9 +292,13 @@ internal static class PayloadMapper
             Description = binding.Profile.Description,
         },
         BoundAt = Text(binding.BoundAt.Value),
-        Execution = binding.Execution is { } execution
-            ? new ExecutionConfigurationDto { Harness = execution.Harness, Model = execution.Model, Reasoning = execution.Reasoning, Fingerprint = execution.Fingerprint }
-            : null,
+        Execution = new ExecutionConfigurationDto
+        {
+            Harness = binding.Execution.Harness,
+            Model = binding.Execution.Model,
+            Reasoning = binding.Execution.Reasoning,
+            Fingerprint = binding.Execution.Fingerprint,
+        },
     };
 
     public static AuthorityEnvelopeDto ToDto(AuthorityEnvelope envelope) => new()
@@ -323,6 +445,7 @@ internal static class PayloadMapper
     {
         VerificationOutcome.Passed => "passed",
         VerificationOutcome.Failed => "failed",
+        VerificationOutcome.Unavailable => "unavailable",
         _ => throw new NotSupportedException($"The persistence codec has no name for verification outcome {outcome}."),
     };
 
@@ -382,6 +505,19 @@ internal static class PayloadMapper
         dto.Session,
         new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)));
 
+    public static ExecutionDelegation ToDomain(ExecutionDelegationDto dto) => new(
+        new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
+        new ProfileId(dto.PrimaryProfile),
+        new ProfileId(dto.WorkerProfile),
+        ParseOrigin(dto.Origin),
+        ParseReasonCategory(dto.ReasonCategory),
+        dto.Rationale,
+        dto.Brief,
+        dto.Turn,
+        dto.PrimarySession);
+
+    public static ExecutionHandback ToDomain(ExecutionHandbackDto dto) => new(dto.Reason, dto.Turn, dto.WorkerSession);
+
     public static Review ToDomain(ReviewDto dto) => new(
         new ReviewId(ParseGuid(dto.Id)),
         dto.Round,
@@ -398,7 +534,7 @@ internal static class PayloadMapper
         dto.ReportHash,
         new ProfileId(dto.ReviewerProfile),
         dto.ReviewerSession,
-        dto.ImplementerSession,
+        dto.WorkingAgentSession,
         new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
         new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)),
         new VerificationRunId(ParseGuid(dto.VerificationRunId)),
@@ -436,7 +572,7 @@ internal static class PayloadMapper
         dto.ReportHash,
         new ProfileId(dto.ProverProfile),
         dto.ProverSession,
-        dto.ImplementerSession,
+        dto.WorkingAgentSession,
         new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
         new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)),
         new VerificationRunId(ParseGuid(dto.VerificationRunId)),
@@ -465,7 +601,7 @@ internal static class PayloadMapper
             Set(dto.Profile.Capabilities, value => new ProfileCapability(value)),
             dto.Profile.Description),
         new SemanticRevisionId(ParseGuid(dto.BoundAt)),
-        dto.Execution is { } execution ? new ExecutionConfiguration(execution.Harness, execution.Model, execution.Reasoning, execution.Fingerprint) : null);
+        new ExecutionConfiguration(dto.Execution.Harness, dto.Execution.Model, dto.Execution.Reasoning, dto.Execution.Fingerprint));
 
     public static AuthorityEnvelope ToDomain(AuthorityEnvelopeDto dto) => new(
         Set(dto.AllowedWithoutHuman, value => new ActionId(value)),
@@ -484,28 +620,6 @@ internal static class PayloadMapper
         dto.SemanticRevisionId is null ? null : new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
         dto.ImplementationRevisionId is null ? null : new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)));
 
-    /// <summary>Version 1: no provenance was stored, so every check was executed by the controller.</summary>
-    public static VerificationRun ToDomain(VerificationRunDto dto) => new(
-        new VerificationRunId(ParseGuid(dto.Id)),
-        new TaskId(ParseGuid(dto.TaskId)),
-        new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)),
-        ParseOutcome(dto.Outcome),
-        dto.Checks.Select(check => new VerificationCheckResult(
-            new VerificationCheckId(check.CheckId),
-            ParseOutcome(check.Outcome),
-            check.Summary,
-            check.ExitCode)).ToList(),
-        ParseInstant(dto.Timestamp));
-
-    public static VerificationRun ToDomain(VerificationRunV2Dto dto) => new(
-        new VerificationRunId(ParseGuid(dto.Id)),
-        new TaskId(ParseGuid(dto.TaskId)),
-        new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)),
-        ParseOutcome(dto.Outcome),
-        dto.Checks.Select(check => ToDomain(check.CheckId, check.Outcome, check.Summary, check.ExitCode, check.Source, check.Observation, evidenceReason: null)).ToList(),
-        ParseInstant(dto.Timestamp));
-
-    /// <summary>Version 3: version 2 plus the recorded reason for reusing or executing each check.</summary>
     public static VerificationRun ToDomain(VerificationRunV3Dto dto) => new(
         new VerificationRunId(ParseGuid(dto.Id)),
         new TaskId(ParseGuid(dto.TaskId)),
@@ -609,6 +723,7 @@ internal static class PayloadMapper
     {
         "passed" => VerificationOutcome.Passed,
         "failed" => VerificationOutcome.Failed,
+        "unavailable" => VerificationOutcome.Unavailable,
         _ => throw new FormatException($"Unknown verification outcome '{name}'."),
     };
 

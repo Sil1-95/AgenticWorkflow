@@ -8,15 +8,12 @@ using AgenticWorkflow.Core.Roles;
 namespace AgenticWorkflow.Cli.Tests;
 
 /// <summary>
-/// M8 through the real CLI composition: <c>aw run --require prove</c> needs an explicit prover profile (refused before anything exists otherwise), the implementer writes a
+/// M8 through the real CLI composition: <c>aw run --require prove</c> needs an explicit prover profile (refused before anything exists otherwise), the working agent writes a
 /// Proof Contract, a fresh prover session judges the verified work, the run completes only over a current proof PASS, and <c>aw status</c> and the run report show the
 /// contract, the rounds in order and the prover's cost without a transcript. Only the agent runtime is scripted.
 /// </summary>
 public sealed class ProofCliTests
 {
-    private const string WithProver = "\"proverProfile\": \"claude-code-local\",";
-    private const string WithProverAndReviewer = "\"proverProfile\": \"claude-code-local\", \"reviewerProfile\": \"claude-code-local\",";
-
     private static AgentProveRequestSignal Contract(string rationale = "The symbol must exist and nothing else may change.")
         => new(
             rationale,
@@ -34,14 +31,17 @@ public sealed class ProofCliTests
     private static AgentProofSubmission Fail()
         => new("One claim does not hold.", [new AgentProofClaimResult("c1", "fail", ["verification:symbol_present"], "Feature.txt has no trailing marker.")]);
 
-    private static CliHarness NewHarness(string extra = WithProver, string? acceptance = "none", int maxTurns = 3)
+    private static CliHarness NewHarness(string? prover = CliHarness.DefaultProfile, string? reviewer = null, string? acceptance = "none", int maxTurns = 3)
     {
-        var harness = new CliHarness(CliHarness.ValidConfig(acceptance: acceptance, extra: extra, maxTurns: maxTurns));
+        var harness = new CliHarness(CliHarness.ValidConfig(acceptance: acceptance, maxTurns: maxTurns, reviewer: reviewer, prover: prover));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
         harness.Factory.Runtime.Turn = (_, workspace, _) =>
         {
-            File.WriteAllText(Path.Combine(workspace, "src", "Feature.txt"), CliHarness.Symbol + "\n");
+            // a locked harness refuses the edit, as the real ones do
+            if (!harness.Factory.Runtime.IsLocked)
+                File.WriteAllText(Path.Combine(workspace, "src", "Feature.txt"), CliHarness.Symbol + "\n");
+
             return Task.FromResult(AgentTurnOutcome.Done);
         };
 
@@ -77,14 +77,14 @@ public sealed class ProofCliTests
         Assert.False(task.WhatRequired);
         Assert.False(task.HowRequired);
         Assert.Empty(task.Reviews);
-        Assert.Equal(new ProfileId("claude-code-local"), task.RoleBindings[WellKnownRoles.Prover].Profile.Id);
+        Assert.Equal(new ProfileId("claude-default"), task.RoleBindings[WellKnownRoles.Prover].Profile.Id);
         Assert.False(task.RoleBindings.ContainsKey(WellKnownRoles.Reviewer));
     }
 
     [Fact]
-    public async Task Without_a_proverProfile_a_forced_proof_is_refused_before_any_state_or_session_exists()
+    public async Task Without_a_selected_prover_a_forced_proof_is_refused_before_any_state_or_session_exists()
     {
-        var harness = NewHarness(extra: string.Empty);
+        var harness = NewHarness(prover: null);
         using var _ = harness;
 
         var exit = await harness.RunAsync("run", "task", "--require", "prove");
@@ -99,9 +99,9 @@ public sealed class ProofCliTests
     }
 
     [Fact]
-    public async Task A_reviewerProfile_alone_never_stands_in_for_the_prover()
+    public async Task A_selected_reviewer_never_stands_in_for_the_prover()
     {
-        var harness = NewHarness(extra: "\"reviewerProfile\": \"claude-code-local\",");
+        var harness = NewHarness(prover: null, reviewer: "claude-default");
         using var _ = harness;
 
         Assert.Equal(2, await harness.RunAsync("run", "task", "--require", "prove"));
@@ -117,7 +117,7 @@ public sealed class ProofCliTests
     [InlineData("prove,how,what", true, true, true, false)]
     public async Task The_requirement_composes_in_any_order_and_each_word_stands_for_itself(string value, bool prove, bool what, bool how, bool review)
     {
-        var harness = NewHarness(WithProverAndReviewer);
+        var harness = NewHarness(reviewer: "claude-default");
         using var _ = harness;
         harness.Factory.Signals!.WhatByTurn[1] = new AgentWhatSignal("Expose the symbol.", "The symbol is present.", "src/ only.", null, null, "It is present.", "No file is named.");
         harness.Factory.Signals.HowByTurn[1] = new AgentHowSignal("One write.", "One owner.", null, null, "Smallest.", null, "Two shapes are plausible.");
@@ -160,11 +160,11 @@ public sealed class ProofCliTests
         Assert.Equal(0, exit);
         Assert.Contains("COMPLETED", output);
         Assert.Contains("Proof: PASS (current)", output);
-        Assert.Contains("Prover: profile 'claude-code-local' (explicitly bound", output);
+        Assert.Contains("Prover: profile 'claude-default' (explicitly bound", output);
         Assert.Contains("Proof Contract: 1 claim(s)", output);
         Assert.Contains("requires: verification:symbol_present", output);
         Assert.Contains("Proof round 1: PASS (current)", output);
-        Assert.Contains("independent of the implementer's", output);
+        Assert.Contains("independent of the working conversation", output);
         Assert.Contains("The symbol is exposed and nothing else changed.", output);
 
         var runId = harness.PrintedRunId();
@@ -176,12 +176,13 @@ public sealed class ProofCliTests
         Assert.DoesNotContain("STALE", status);
         Assert.DoesNotContain("transcript", status, StringComparison.OrdinalIgnoreCase);
 
-        // one implementer session and one prover session, never the same
-        Assert.Single(harness.Factory.Runtime.Prompts);
+        // one working agent session and one prover session, never the same
+        Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);            // the task, then the go-ahead once the contract was bound
+        Assert.Equal([true, false], harness.Factory.Runtime.LockedPrompts);
         Assert.Single(harness.Factory.Runtime.ProverPrompts);
         Assert.Equal(AgentSessionPurpose.Prove, harness.Factory.Runtime.StartRequests[1].Purpose);
         Assert.DoesNotContain(harness.Factory.Runtime.Prompts[0], harness.Factory.Runtime.ProverPrompts[0]);
-        Assert.Contains("Proof Contract", harness.Factory.Runtime.Prompts[0]);   // the implementer is told how to write one
+        Assert.Contains("Proof Contract", harness.Factory.Runtime.Prompts[0]);   // the working agent is told how to write one
     }
 
     [Fact]
@@ -194,7 +195,9 @@ public sealed class ProofCliTests
         harness.Factory.Signals.ProofByCall[2] = Pass("The marker is present now.");
         harness.Factory.Runtime.Turn = (turn, workspace, _) =>
         {
-            File.WriteAllText(Path.Combine(workspace, "src", "Feature.txt"), turn == 1 ? CliHarness.Symbol + "\n" : CliHarness.Symbol + "\n-- end --\n");
+            if (!harness.Factory.Runtime.IsLocked)
+                File.WriteAllText(Path.Combine(workspace, "src", "Feature.txt"), turn == 2 ? CliHarness.Symbol + "\n" : CliHarness.Symbol + "\n-- end --\n");
+
             return Task.FromResult(AgentTurnOutcome.Done);
         };
 
@@ -206,16 +209,16 @@ public sealed class ProofCliTests
         Assert.Contains("Feature.txt has no trailing marker", output);
         Assert.Contains("Proof: PASS (current)", output);
 
-        // the SAME implementer session heard the findings; the second prover is a different, fresh session
-        Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);
-        Assert.StartsWith("Formal PROVE did not establish every claim", harness.Factory.Runtime.Prompts[1], StringComparison.Ordinal);
+        // the SAME working agent session heard the findings; the second prover is a different, fresh session
+        Assert.Equal(3, harness.Factory.Runtime.Prompts.Count);
+        Assert.StartsWith("Formal PROVE did not establish every claim", harness.Factory.Runtime.Prompts[2], StringComparison.Ordinal);
         Assert.Equal(2, harness.Factory.Runtime.ProverPrompts.Count);
         Assert.Contains("The previous proof (round 1, FAIL)", harness.Factory.Runtime.ProverPrompts[1]);
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
         Assert.Equal(2, task.Proofs.Length);
         Assert.NotEqual(task.Proofs[0].ProverSession, task.Proofs[1].ProverSession);
-        Assert.Equal(task.Proofs[0].ImplementerSession, task.Proofs[1].ImplementerSession);
+        Assert.Equal(task.Proofs[0].WorkingAgentSession, task.Proofs[1].WorkingAgentSession);
         Assert.Single(task.ProofContracts);
         Assert.Equal(ProofStatus.PassedCurrent, task.ProofStatus);
     }
@@ -223,7 +226,7 @@ public sealed class ProofCliTests
     [Fact]
     public async Task With_REVIEW_and_PROVE_both_required_the_review_passes_first_and_the_report_shows_both()
     {
-        var harness = NewHarness(WithProverAndReviewer);
+        var harness = NewHarness(reviewer: "claude-default");
         using var _ = harness;
         harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
         harness.Factory.Signals.ReviewByCall[1] = new AgentReviewSubmission("PASS", "Reviewed and fine.", [], null);
@@ -235,12 +238,12 @@ public sealed class ProofCliTests
         Assert.Equal(0, exit);
         Assert.Contains("Review: PASS (current)", output);
         Assert.Contains("Proof: PASS (current)", output);
-        Assert.Equal([AgentSessionPurpose.Implementation, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], harness.Factory.Runtime.StartRequests.Select(r => r.Purpose).ToArray());
+        Assert.Equal([AgentSessionPurpose.Primary, AgentSessionPurpose.Review, AgentSessionPurpose.Prove], harness.Factory.Runtime.StartRequests.Select(r => r.Purpose).ToArray());
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
         Assert.Equal(task.Reviews[0].Id, task.Proofs[0].ReviewId);
-        Assert.Equal(new ProfileId("claude-code-local"), task.RoleBindings[WellKnownRoles.Prover].Profile.Id);
-        Assert.Equal(new ProfileId("claude-code-local"), task.RoleBindings[WellKnownRoles.Reviewer].Profile.Id);
+        Assert.Equal(new ProfileId("claude-default"), task.RoleBindings[WellKnownRoles.Prover].Profile.Id);
+        Assert.Equal(new ProfileId("claude-default"), task.RoleBindings[WellKnownRoles.Reviewer].Profile.Id);
     }
 
     // ---- the blocks and their exit codes --------------------------------------------------------------------------------------------
@@ -277,7 +280,7 @@ public sealed class ProofCliTests
     }
 
     [Fact]
-    public async Task A_missing_Proof_Contract_exits_30_blocked_after_one_reminder_with_the_work_preserved()
+    public async Task A_missing_Proof_Contract_exits_30_blocked_after_one_reminder_with_nothing_implemented()
     {
         var harness = NewHarness();
         using var _ = harness;
@@ -289,10 +292,11 @@ public sealed class ProofCliTests
         Assert.Contains("BLOCKED - PROOF CONTRACT MISSING", output);
         Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);   // the task and exactly one reminder
         Assert.Single(harness.Factory.Runtime.StartRequests);     // no prover was started
-        Assert.Contains(CliHarness.Symbol, File.ReadAllText(Path.Combine(harness.Workspace, "src", "Feature.txt")));
+        Assert.Equal([true, true], harness.Factory.Runtime.LockedPrompts);   // neither turn could change the project
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
         Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.Empty(task.ImplementationRevisions);
         Assert.Empty(task.ProofContracts);
         Assert.True(task.IsProofContractMissing);
     }
@@ -320,9 +324,9 @@ public sealed class ProofCliTests
     // ---- an agent-requested proof ---------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task An_agent_contract_with_no_proverProfile_exits_27_and_states_the_late_binding_limitation()
+    public async Task An_agent_contract_with_no_selected_prover_exits_27_and_says_how_to_bind_a_prover()
     {
-        var harness = NewHarness(extra: string.Empty);
+        var harness = NewHarness(prover: null);
         using var _ = harness;
         harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
 
@@ -332,17 +336,17 @@ public sealed class ProofCliTests
         var task = await LoadAsync(harness, harness.PrintedRunId());
         Assert.Equal(27, exit);
         Assert.Contains("BLOCKED - PROVER NOT BOUND", output);
-        Assert.Contains("late", output, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("--role prover", output, StringComparison.Ordinal);
         Assert.Single(harness.Factory.Runtime.StartRequests);
 
         harness.ResetOutput();
         Assert.Equal(0, await harness.RunAsync("status", task.Id.ToString()));
         Assert.Contains("PROVE: REQUIRED (requested by the agent", harness.Out.ToString());
-        Assert.Contains("Prover: NOT BOUND", harness.Out.ToString());   // no prover was started, least of all with the implementer's profile
+        Assert.Contains("Prover: NOT BOUND", harness.Out.ToString());   // no prover was started, least of all with the working agent's profile
     }
 
     [Fact]
-    public async Task An_agent_contract_with_a_proverProfile_is_additive_and_proved_before_completion()
+    public async Task An_agent_contract_with_a_selected_prover_is_additive_and_proved_before_completion()
     {
         var harness = NewHarness();
         using var _ = harness;
@@ -369,15 +373,15 @@ public sealed class ProofCliTests
     {
         var bound = NewHarness();
         using var _ = bound;
-        var none = NewHarness(extra: string.Empty);
+        var none = NewHarness(prover: null);
         using var __ = none;
 
         Assert.Equal(0, await bound.RunAsync("show"));
         Assert.Equal(0, await none.RunAsync("show"));
 
-        Assert.Contains("Prover profile: claude-code-local", bound.Out.ToString());
-        Assert.Contains("bound to the prover role when a run starts", bound.Out.ToString());
-        Assert.Contains("Prover profile: none", none.Out.ToString());
+        Assert.Contains("  Prover: claude-default", bound.Out.ToString());
+        Assert.Contains("a selection starts no session", bound.Out.ToString());
+        Assert.Contains("  Prover: none", none.Out.ToString());
         Assert.Contains("--require prove needs --prover-profile", none.Out.ToString());
     }
 
@@ -386,7 +390,7 @@ public sealed class ProofCliTests
     [Fact]
     public async Task A_run_without_the_requirement_is_unchanged_one_session_no_prover_no_proof_section()
     {
-        var harness = NewHarness();   // a proverProfile exists, but nothing required a proof
+        var harness = NewHarness();   // a prover is selected, but nothing required a proof
         using var _ = harness;
 
         var exit = await harness.RunAsync("run", "task");
@@ -439,6 +443,6 @@ public sealed class ProofCliTests
         Assert.Single(recovered.ProofContracts);                                                           // the contract is not asked for again
         Assert.Equal(stranded.ImplementationRevisions.Length, recovered.ImplementationRevisions.Length);   // nothing re-implemented or duplicated
         Assert.Equal(stranded.Verifications.Length, recovered.Verifications.Length);                       // and nothing re-verified
-        Assert.Single(harness.Factory.Runtime.Prompts);                                                    // the implementer was never involved
+        Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);                                            // the working agent was not involved again
     }
 }

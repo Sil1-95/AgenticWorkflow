@@ -38,7 +38,7 @@ internal sealed class ControllerCheck : IDoctorCheck
         var observed = await context.ObserveController(cancellationToken).ConfigureAwait(false);
 
         if (!observed.Reachable)
-            return [DoctorCheck.Fail("controller", observed.Problem ?? "no controller could be reached or started", "See controller\\controller.log in the state folder. 'aw ctl stop' then retry.")];
+            return [DoctorCheck.Fail("controller", observed.Problem ?? "no controller could be reached or started", "See controller\\controller.log in the state folder. Stop the controller ('aw ctl stop', run by the version that started it), then retry.")];
 
         var controller = observed.Controller;
         var runs = observed.Supervision?.ActiveRuns ?? 0;

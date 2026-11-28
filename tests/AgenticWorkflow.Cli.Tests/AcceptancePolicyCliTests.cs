@@ -203,7 +203,7 @@ public sealed class AcceptancePolicyCliTests
         harness.ResetOutput();
 
         // the project default flips to none after the run exists; the run keeps what it was created with
-        harness.Write("agenticworkflow.json", CliHarness.ValidConfig(acceptance: "none"));
+        harness.Write(ProjectControlFiles.ConfigPath, CliHarness.ValidConfig(acceptance: "none"));
 
         Assert.Equal(AcceptanceRequirement.HumanRequired, (await LoadAsync(harness, runId)).Acceptance);
         var task = await LoadAsync(harness, runId);

@@ -189,7 +189,7 @@ public sealed class DirectPathHardeningTests
     public async Task Operating_notes_cannot_make_an_unverified_task_complete()
     {
         var h = await DirectHarness.CreateAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing());
+        h.Runtime.Enqueue(h.LeavesUnfinished());
 
         var result = await h.RunAsync(h.Definition(maxTurns: 1) with { OperatingNotes = HostileNotes });
 

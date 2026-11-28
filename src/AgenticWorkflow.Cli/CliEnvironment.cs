@@ -14,4 +14,10 @@ internal static class CliEnvironment
     /// reading the console can notice it. Off by default; any other value (or none) means no signal outside the console. It never answers anything.
     /// </summary>
     public const string NotifyVariable = "AGENTICWORKFLOW_NOTIFY";
+
+    /// <summary>Herdr's own variable naming the core a process runs in; read only to tell which core a space named by a caller belongs to.</summary>
+    public const string HerdrSessionVariable = "HC_SESSION";
+
+    /// <summary>The name of Herdr's ordinary core, used when <see cref="HerdrSessionVariable"/> is unset.</summary>
+    public const string DefaultHerdrSession = "default";
 }

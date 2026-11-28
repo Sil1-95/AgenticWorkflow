@@ -21,7 +21,7 @@ session (step 8).
 
 ## 2. Install
 
-1. Download `AgenticWorkflow-0.1.0-win-x64.zip` and extract it anywhere (for example your Downloads folder).
+1. Download `AgenticWorkflow-<version>-win-x64.zip` and extract it anywhere (for example your Downloads folder).
 2. In PowerShell, from the extracted folder:
 
    ```powershell
@@ -77,22 +77,36 @@ Open Herdr (with a space open), press **Ctrl+Shift+P** and run **Open AgenticWor
 
 ## 4. Initialize a project
 
-In the cockpit, choose the project folder; if it has no configuration the cockpit offers **Set up this project**. Initialization writes `agenticworkflow.json` from choices you confirm: toolchain, a profile for each role,
-the verification checks, the writable and protected paths, and whether a final human ACCEPT is required. Nothing is guessed on your behalf, and an existing file is never overwritten.
+Open the cockpit in the project's Herdr space: it takes the project from the space ([herdr.md](herdr.md#the-project-and-its-tasks)), and if the project has no
+configuration offers **Set up AgenticWorkflow**. Setup writes `.aw\agenticworkflow.json` from choices you confirm: profiles, the default execution strategy and role profiles, toolchain, the
+verification checks, the writable and protected paths, and whether a final human ACCEPT is required. Nothing is guessed on your behalf, and setup never overwrites an existing file. Change it
+later with **Edit project configuration** ([herdr.md](herdr.md#set-up-or-edit-a-projects-configuration)). The form proposes one profile to start from, `claude-default` (Claude Code
+with its own model and reasoning), selected for the Primary: keep it, change it or replace it. It is saved in the file like any other.
 
 The toolchain is `dotnet`, `flutter` or `custom`. Use `custom` for any other environment (for example a Unity project): no build or test command is assumed, so the checks you enter are the
-whole verification ([configuration.md](configuration.md#toolchains)).
+whole verification ([configuration.md](configuration.md#toolchains)). If there is nothing to run yet, enter none and ACCEPT results yourself
+([no predefined checks](configuration.md#no-predefined-checks)).
 
-Prefer files? Copy [`examples/agenticworkflow.json`](../examples/agenticworkflow.json) into the repository root and edit it. [configuration.md](configuration.md) describes every setting.
+Prefer files? Copy [`examples/agenticworkflow.json`](../examples/agenticworkflow.json) to `.aw\agenticworkflow.json` in the repository and edit it; commit it with the project.
+[configuration.md](configuration.md) describes every setting.
+
+These are defaults: each task records the settings it starts with. Tasks and the text you give them are [stored on your computer](configuration.md#what-is-stored-locally), so keep secrets out
+of them.
+
+**Trust the project's commands.** Reading the configuration runs nothing. Its verification checks, and the commands it lets agents run without asking, take effect only once you have
+reviewed and trusted them on this machine, and until then no task starts. Use **Review and trust configured commands** in the cockpit, or `aw project trust-commands` in a terminal. A change
+to those commands needs a new review ([configuration.md](configuration.md#trusting-a-projects-commands)).
 
 ```powershell
-aw show --workspace <repo>        # validates the configuration and prerequisites; starts nothing
+aw show --workspace <repo>                     # validates the configuration and prerequisites; starts nothing
 aw project inspect --workspace <repo>
+aw project trust-commands --workspace <repo>   # shows the commands and asks you to type 'yes'
 ```
 
 ## 5. Create profiles
 
-A profile names a harness, a model and a reasoning level; a role is bound to a profile explicitly. Define them under `profiles` (the cockpit's Initialize form does this for you):
+A profile names a harness and, optionally, a model and a reasoning level; a role is bound to a profile explicitly. Only the profiles defined under `profiles` exist (the cockpit's project
+configuration form writes them for you):
 
 ```json
 "profiles": {
@@ -101,13 +115,18 @@ A profile names a harness, a model and a reasoning level; a role is bound to a p
 }
 ```
 
+`roles` selects a default profile for each role: `primary` (required), `worker`, `reviewer` and `prover`. The Primary receives the task and normally does the work; a Worker starts only if
+execution is delegated to it, so selecting one costs nothing until then. Whether delegation is allowed, forbidden or required is the project's `executionStrategy`
+([concepts.md](concepts.md#execution-strategy)); to have a strong model direct and a smaller or local one always implement, select both and set `delegate_execution`.
+
 `provider/model-id` is a placeholder: use an exact entry from `pi --offline --list-models`. Leaving `model` or `reasoning` out means the harness's own setting, and the cockpit says so
 (`native default`). See [configuration.md](configuration.md#profiles-and-role-bindings), [claude-code.md](claude-code.md) and [pi.md](pi.md).
 
 ## 6. Start a task
 
-In the cockpit, **New task**: choose the project, describe the objective, and pick a profile for each role the task needs. Every profile is shown as
-`profile id → harness → model | native default → reasoning | native default`. The task starts and the agent works in a Herdr session.
+In the cockpit, **New task**: check the project, describe the objective, and check the **Execution strategy** and the profiles of the **Primary**, **Worker**, **Reviewer** and **Prover**. The
+project's defaults are preselected; what you change applies to this task only. Only the Primary is sure to run: the others start when the task has a job for them
+([herdr.md](herdr.md#new-task)). The task's agents work in a tab of the space, where you can watch them.
 
 From a terminal the equivalent is `aw run "<objective>"` (see [cli.md](cli.md)).
 
@@ -119,16 +138,17 @@ When the workflow needs you, the task shows a **gate** in the cockpit. Read what
 |---|---|
 | CLARIFY (the agent asked a question) | answer |
 | WHAT / HOW (a proposed requirement or strategy) | approve, request changes, abort |
-| ACCEPT (verified work awaits your decision) | accept, request changes, abort |
+| ACCEPT (the result awaits your decision) | accept, request changes, abort |
 
 An approval applies to exactly what you were shown; if the proposal changed meanwhile, the cockpit refuses the decision and refreshes. Typed text is never an approval.
 
 ## 8. Answer the agent's own prompts
 
-Claude Code or Pi may itself need you: a permission, a "trust this folder", a login. That is a **native prompt**, not a workflow gate. The task card shows it, and **Open the agent's session** opens
-the agent's own Herdr session where you answer it. AgenticWorkflow never answers it for you. The run continues when the agent does.
+Claude Code or Pi may itself need you: a permission, a "trust this folder", a login. That is a **native prompt**, not a workflow gate. The task card shows it, and **Go to agent** takes you to the
+agent's pane, where you answer it. AgenticWorkflow never answers it for you. The run continues when the agent does.
 
-If something fails, the task shows why and offers only the recovery actions that are legal (Continue, Bind a profile, or Abort); see [herdr.md](herdr.md#recovery).
+If something fails, the task shows why and offers only the recovery actions that are legal (Resume workflow, choose or change a role's profile, or Abort); see
+[herdr.md](herdr.md#recovery).
 
 ## Troubleshooting
 
@@ -140,4 +160,5 @@ If something fails, the task shows why and offers only the recovery actions that
 | No "Open AgenticWorkflow" in the palette | Open a space in Herdr first, and check `aw doctor` reports the cockpit as installed. |
 | Cockpit says the controller cannot start | Run `aw ctl health` in a terminal to see the reason. |
 | `aw show` reports the project is not ready | It lists every problem in the configuration or prerequisites. |
+| A task is refused because the project's commands are not trusted | Review and trust them (step 4). A change to the checks or to the commands agents may run needs a new review. |
 | `install.ps1` refuses to continue | Something is still supervising tasks, or a program is using the installed files. Its message says which; finish or abort the tasks (`aw abort <run-id>`), close terminals running `aw`, and run it again. |

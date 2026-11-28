@@ -395,24 +395,6 @@ public sealed class AcceptGateCliTests
     }
 
     [Fact]
-    public async Task Request_changes_refuses_before_recording_anything_when_the_configuration_changed()
-    {
-        var (harness, runId, gateId) = await AwaitingAsync();
-        using var _ = harness;
-        harness.Write("agenticworkflow.json", CliHarness.ValidConfig(maxTurns: 9));
-        var sequenceBefore = (await LoadAsync(harness, runId)).LastSequence;
-
-        var exit = await harness.RunAsync("request-changes", runId.ToString(), "--gate", gateId.ToString(), "--feedback", "More.");
-
-        Assert.Equal(2, exit);
-        Assert.Contains("changed since this run started", harness.Error.ToString());
-        var task = await LoadAsync(harness, runId);
-        Assert.Equal(sequenceBefore, task.LastSequence);
-        Assert.Equal(gateId, task.PendingGate!.Id);
-        Assert.Equal(1, harness.Factory.Created);
-    }
-
-    [Fact]
     public async Task Request_changes_of_a_stale_or_unknown_gate_is_refused()
     {
         var (harness, runId, _) = await AwaitingAsync();

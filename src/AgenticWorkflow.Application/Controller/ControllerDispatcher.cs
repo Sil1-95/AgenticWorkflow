@@ -6,8 +6,11 @@ namespace AgenticWorkflow.Application.Controller;
 /// <summary>What the controller knows about tasks, as the controller's operations need it. The host implements it over its own storage; the controller code never sees events or files.</summary>
 public interface ITaskCatalog
 {
-    /// <summary>The most recent <paramref name="limit"/> tasks, newest first, and how many there are in all. A task that cannot be read is listed as unreadable, not left out.</summary>
-    Task<TaskListing> ListAsync(int limit, CancellationToken cancellationToken);
+    /// <summary>
+    /// The most recent <paramref name="limit"/> tasks, newest first, and how many there are in all; of one project when <paramref name="workspace"/> names it. A task
+    /// that cannot be read is listed as unreadable, not left out; one that does not say where it belongs is in no project's list.
+    /// </summary>
+    Task<TaskListing> ListAsync(int limit, string? workspace, CancellationToken cancellationToken);
 
     /// <summary>One task's read model, or why it cannot be given. It never throws for a task that is missing or damaged.</summary>
     Task<TaskReadOutcome> ReadAsync(TaskId taskId, CancellationToken cancellationToken);
@@ -136,7 +139,10 @@ public sealed class ControllerDispatcher(
         if (limit is < 1 or > ControllerProtocol.MaxListLimit)
             return ControllerReply.Failure(ControllerErrorCodes.InvalidArgument, $"'limit' must be from 1 to {ControllerProtocol.MaxListLimit}.");
 
-        var listing = await catalog.ListAsync(limit, cancellationToken).ConfigureAwait(false);
+        if (request.Workspace is { } workspace && !WorkflowRequestValidator.IsAbsolutePath(workspace))
+            return ControllerReply.Failure(ControllerErrorCodes.InvalidArgument, $"'workspace' must be an absolute path of at most {WorkflowRequestValidator.MaxPathLength} characters.");
+
+        var listing = await catalog.ListAsync(limit, request.Workspace, cancellationToken).ConfigureAwait(false);
 
         return ControllerReply.Success(new TaskListResult { Total = listing.Total, Tasks = listing.Tasks });
     }

@@ -2,10 +2,10 @@ using System.Text.Json.Serialization;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Serialization;
 
-// Version-1 payload shapes. These are the persistence contract, independent of the Core types. Ids are GUID
+// Payload shapes. These are the persistence contract, independent of the Core types. Ids are GUID
 // strings, instants use Timestamps, enums use explicit stable names. `required` members must be present;
 // optional ones are nullable. Unknown members are rejected when reading (see EventCodec).
-// To change a shape, add a new version of the DTO and a new decoder; never edit a published version in place.
+// A changed shape is a new payload version (the number after a DTO's name).
 
 internal sealed class SemanticRevisionDto
 {
@@ -84,10 +84,9 @@ internal sealed class RoleBindingDto
     [JsonPropertyName("bound_at")]
     public required string BoundAt { get; init; }
 
-    /// <summary>How the profile is launched. Omitted when the binding has none, which is how every binding recorded before execution configuration existed reads.</summary>
+    /// <summary>How the profile is launched.</summary>
     [JsonPropertyName("execution")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionConfigurationDto? Execution { get; init; }
+    public required ExecutionConfigurationDto Execution { get; init; }
 }
 
 internal sealed class ExecutionConfigurationDto
@@ -155,64 +154,8 @@ internal sealed class PolicyDecisionDto
     public string? ImplementationRevisionId { get; init; }
 }
 
-internal sealed class TaskCreatedV1
-{
-    [JsonPropertyName("intent")]
-    public required string Intent { get; init; }
-
-    [JsonPropertyName("completion_boundary")]
-    public required string CompletionBoundary { get; init; }
-
-    [JsonPropertyName("initial_semantic_revision")]
-    public required SemanticRevisionDto InitialSemanticRevision { get; init; }
-}
-
-/// <summary>
-/// <c>task_created</c> at payload version 2: version 1 plus the task's acceptance requirement. Version 1 rows have no such member and are read as
-/// the human-required semantics every task had before it existed.
-/// </summary>
-internal sealed class TaskCreatedV2
-{
-    [JsonPropertyName("intent")]
-    public required string Intent { get; init; }
-
-    [JsonPropertyName("completion_boundary")]
-    public required string CompletionBoundary { get; init; }
-
-    [JsonPropertyName("initial_semantic_revision")]
-    public required SemanticRevisionDto InitialSemanticRevision { get; init; }
-
-    [JsonPropertyName("acceptance")]
-    public required string Acceptance { get; init; }
-}
-
-/// <summary>
-/// <c>task_created</c> at payload version 3: version 2 plus the human's per-run requirement that the WHAT be approved before implementation. It is written
-/// only for a task that carries that requirement; every other task is still written as version 2, byte for byte as before.
-/// </summary>
-internal sealed class TaskCreatedV3
-{
-    [JsonPropertyName("intent")]
-    public required string Intent { get; init; }
-
-    [JsonPropertyName("completion_boundary")]
-    public required string CompletionBoundary { get; init; }
-
-    [JsonPropertyName("initial_semantic_revision")]
-    public required SemanticRevisionDto InitialSemanticRevision { get; init; }
-
-    [JsonPropertyName("acceptance")]
-    public required string Acceptance { get; init; }
-
-    [JsonPropertyName("what_required")]
-    public required bool WhatRequired { get; init; }
-}
-
-/// <summary>
-/// <c>task_created</c> at payload version 4: version 3 plus the human's per-run requirement that the HOW (implementation strategy) be approved before
-/// implementation. It is written only for a task that carries that requirement; every other task keeps its version-2 or version-3 payload byte for byte.
-/// </summary>
-internal sealed class TaskCreatedV4
+/// <summary><c>task_created</c>: the task, what the human required of it and its execution strategy. Every member is always written.</summary>
+internal sealed class TaskCreatedV8
 {
     [JsonPropertyName("intent")]
     public required string Intent { get; init; }
@@ -231,6 +174,16 @@ internal sealed class TaskCreatedV4
 
     [JsonPropertyName("how_required")]
     public required bool HowRequired { get; init; }
+
+    [JsonPropertyName("review_required")]
+    public required bool ReviewRequired { get; init; }
+
+    [JsonPropertyName("prove_required")]
+    public required bool ProveRequired { get; init; }
+
+    /// <summary>"adaptive", "primary_only" or "delegate_execution".</summary>
+    [JsonPropertyName("execution_strategy")]
+    public required string ExecutionStrategy { get; init; }
 }
 
 internal sealed class WorkflowStateChangedV1
@@ -257,10 +210,73 @@ internal sealed class ImplementationRevisionRecordedV1
     public required ImplementationRevisionDto Revision { get; init; }
 }
 
+// ---- no_change_reported, payload version 1 ----------------------------------------------------------------------------
+
+internal sealed class NoChangeDispositionDto
+{
+    /// <summary>"already_satisfied" or "no_project_change_required".</summary>
+    [JsonPropertyName("category")]
+    public required string Category { get; init; }
+
+    [JsonPropertyName("rationale")]
+    public required string Rationale { get; init; }
+
+    [JsonPropertyName("evidence")]
+    public required string Evidence { get; init; }
+
+    [JsonPropertyName("turn")]
+    public required int Turn { get; init; }
+
+    [JsonPropertyName("primary_profile")]
+    public required string PrimaryProfile { get; init; }
+
+    [JsonPropertyName("primary_session")]
+    public required string PrimarySession { get; init; }
+
+    [JsonPropertyName("semantic_revision_id")]
+    public required string SemanticRevisionId { get; init; }
+
+    [JsonPropertyName("implementation_revision_id")]
+    public required string ImplementationRevisionId { get; init; }
+}
+
+internal sealed class NoChangeReportedV1
+{
+    [JsonPropertyName("disposition")]
+    public required NoChangeDispositionDto Disposition { get; init; }
+
+    [JsonPropertyName("revision")]
+    public required ImplementationRevisionDto Revision { get; init; }
+}
+
 internal sealed class RoleBoundV1
 {
     [JsonPropertyName("binding")]
     public required RoleBindingDto Binding { get; init; }
+}
+
+internal sealed class RoleReboundV1
+{
+    [JsonPropertyName("binding")]
+    public required RoleBindingDto Binding { get; init; }
+
+    [JsonPropertyName("previous_profile")]
+    public required string PreviousProfile { get; init; }
+
+    [JsonPropertyName("origin")]
+    public required string Origin { get; init; }
+}
+
+internal sealed class RoleMaterializedV1
+{
+    [JsonPropertyName("role")]
+    public required string Role { get; init; }
+
+    [JsonPropertyName("profile")]
+    public required string Profile { get; init; }
+
+    [JsonPropertyName("session")]
+    public required string Session { get; init; }
 }
 
 internal sealed class AuthorityEnvelopeChangedV1
@@ -281,50 +297,7 @@ internal sealed class PolicyDecisionRecordedV1
     public required PolicyDecisionDto Decision { get; init; }
 }
 
-internal sealed class VerificationCheckResultDto
-{
-    [JsonPropertyName("check_id")]
-    public required string CheckId { get; init; }
-
-    [JsonPropertyName("outcome")]
-    public required string Outcome { get; init; }
-
-    [JsonPropertyName("summary")]
-    public required string Summary { get; init; }
-
-    [JsonPropertyName("exit_code")]
-    public int? ExitCode { get; init; }
-}
-
-internal sealed class VerificationRunDto
-{
-    [JsonPropertyName("id")]
-    public required string Id { get; init; }
-
-    [JsonPropertyName("task_id")]
-    public required string TaskId { get; init; }
-
-    [JsonPropertyName("implementation_revision_id")]
-    public required string ImplementationRevisionId { get; init; }
-
-    [JsonPropertyName("outcome")]
-    public required string Outcome { get; init; }
-
-    [JsonPropertyName("checks")]
-    public required IReadOnlyList<VerificationCheckResultDto> Checks { get; init; }
-
-    [JsonPropertyName("timestamp")]
-    public required string Timestamp { get; init; }
-}
-
-internal sealed class VerificationRecordedV1
-{
-    [JsonPropertyName("run")]
-    public required VerificationRunDto Run { get; init; }
-}
-
-// ---- verification_recorded, payload version 2 ------------------------------------------------------------------
-// Adds per-check provenance. Version 1 (above) is untouched and still decodes: every v1 check is ControllerExecuted.
+// ---- verification_recorded, payload version 3 ------------------------------------------------------------------
 
 internal sealed class AgentObservationDto
 {
@@ -343,59 +316,6 @@ internal sealed class AgentObservationDto
     [JsonPropertyName("state_fingerprint")]
     public required string StateFingerprint { get; init; }
 }
-
-internal sealed class VerificationCheckResultV2Dto
-{
-    [JsonPropertyName("check_id")]
-    public required string CheckId { get; init; }
-
-    [JsonPropertyName("outcome")]
-    public required string Outcome { get; init; }
-
-    [JsonPropertyName("summary")]
-    public required string Summary { get; init; }
-
-    [JsonPropertyName("exit_code")]
-    public int? ExitCode { get; init; }
-
-    /// <summary><c>controller_executed</c> or <c>agent_observed</c>; required so that provenance is never implicit.</summary>
-    [JsonPropertyName("source")]
-    public required string Source { get; init; }
-
-    /// <summary>Present exactly when <see cref="Source"/> is <c>agent_observed</c>.</summary>
-    [JsonPropertyName("observation")]
-    public AgentObservationDto? Observation { get; init; }
-}
-
-internal sealed class VerificationRunV2Dto
-{
-    [JsonPropertyName("id")]
-    public required string Id { get; init; }
-
-    [JsonPropertyName("task_id")]
-    public required string TaskId { get; init; }
-
-    [JsonPropertyName("implementation_revision_id")]
-    public required string ImplementationRevisionId { get; init; }
-
-    [JsonPropertyName("outcome")]
-    public required string Outcome { get; init; }
-
-    [JsonPropertyName("checks")]
-    public required IReadOnlyList<VerificationCheckResultV2Dto> Checks { get; init; }
-
-    [JsonPropertyName("timestamp")]
-    public required string Timestamp { get; init; }
-}
-
-internal sealed class VerificationRecordedV2
-{
-    [JsonPropertyName("run")]
-    public required VerificationRunV2Dto Run { get; init; }
-}
-
-// ---- verification_recorded, payload version 3 (verification observability) ---------------------------------------------
-// Adds the bounded reason the controller reused the runtime's record of a check or ran it itself. Versions 1 and 2 are untouched and still decode.
 
 internal sealed class VerificationCheckResultV3Dto
 {
@@ -638,34 +558,6 @@ internal sealed class ReclassificationRecordedV1
     public required SemanticRevisionDto Revision { get; init; }
 }
 
-/// <summary>
-/// <c>task_created</c> at payload version 5: version 4 plus the human's per-run requirement that the verified implementation be independently reviewed. It is
-/// written only for a task that carries that requirement; every other task keeps its earlier payload byte for byte.
-/// </summary>
-internal sealed class TaskCreatedV5
-{
-    [JsonPropertyName("intent")]
-    public required string Intent { get; init; }
-
-    [JsonPropertyName("completion_boundary")]
-    public required string CompletionBoundary { get; init; }
-
-    [JsonPropertyName("initial_semantic_revision")]
-    public required SemanticRevisionDto InitialSemanticRevision { get; init; }
-
-    [JsonPropertyName("acceptance")]
-    public required string Acceptance { get; init; }
-
-    [JsonPropertyName("what_required")]
-    public required bool WhatRequired { get; init; }
-
-    [JsonPropertyName("how_required")]
-    public required bool HowRequired { get; init; }
-
-    [JsonPropertyName("review_required")]
-    public required bool ReviewRequired { get; init; }
-}
-
 // ---- review_requested / review_recorded, payload version 1 ------------------------------------------------------------
 
 internal sealed class ReviewRequestDto
@@ -690,6 +582,65 @@ internal sealed class ReviewRequestedV1
 {
     [JsonPropertyName("request")]
     public required ReviewRequestDto Request { get; init; }
+}
+
+// ---- execution_delegated, payload version 1 ---------------------------------------------------------------------------
+
+internal sealed class ExecutionDelegationDto
+{
+    [JsonPropertyName("semantic_revision_id")]
+    public required string SemanticRevisionId { get; init; }
+
+    [JsonPropertyName("primary_profile")]
+    public required string PrimaryProfile { get; init; }
+
+    [JsonPropertyName("worker_profile")]
+    public required string WorkerProfile { get; init; }
+
+    /// <summary>"adaptive" or "user_forced".</summary>
+    [JsonPropertyName("origin")]
+    public required string Origin { get; init; }
+
+    [JsonPropertyName("reason_category")]
+    public required string ReasonCategory { get; init; }
+
+    [JsonPropertyName("rationale")]
+    public required string Rationale { get; init; }
+
+    [JsonPropertyName("brief")]
+    public required string Brief { get; init; }
+
+    [JsonPropertyName("turn")]
+    public required int Turn { get; init; }
+
+    [JsonPropertyName("primary_session")]
+    public string? PrimarySession { get; init; }
+}
+
+internal sealed class ExecutionDelegatedV1
+{
+    [JsonPropertyName("delegation")]
+    public required ExecutionDelegationDto Delegation { get; init; }
+}
+
+// ---- execution_returned, payload version 1 ----------------------------------------------------------------------------
+
+internal sealed class ExecutionHandbackDto
+{
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+
+    [JsonPropertyName("turn")]
+    public required int Turn { get; init; }
+
+    [JsonPropertyName("worker_session")]
+    public string? WorkerSession { get; init; }
+}
+
+internal sealed class ExecutionReturnedV1
+{
+    [JsonPropertyName("handback")]
+    public required ExecutionHandbackDto Handback { get; init; }
 }
 
 internal sealed class ReviewFindingDto
@@ -740,8 +691,8 @@ internal sealed class ReviewDto
     [JsonPropertyName("reviewer_session")]
     public required string ReviewerSession { get; init; }
 
-    [JsonPropertyName("implementer_session")]
-    public required string ImplementerSession { get; init; }
+    [JsonPropertyName("working_agent_session")]
+    public required string WorkingAgentSession { get; init; }
 
     [JsonPropertyName("semantic_revision_id")]
     public required string SemanticRevisionId { get; init; }
@@ -772,37 +723,6 @@ internal sealed class ReviewRecordedV1
 {
     [JsonPropertyName("review")]
     public required ReviewDto Review { get; init; }
-}
-
-/// <summary>
-/// <c>task_created</c> at payload version 6: version 5 plus the human's per-run requirement that the work be formally proved. It is written only for a task that
-/// carries that requirement; every other task keeps its earlier payload byte for byte.
-/// </summary>
-internal sealed class TaskCreatedV6
-{
-    [JsonPropertyName("intent")]
-    public required string Intent { get; init; }
-
-    [JsonPropertyName("completion_boundary")]
-    public required string CompletionBoundary { get; init; }
-
-    [JsonPropertyName("initial_semantic_revision")]
-    public required SemanticRevisionDto InitialSemanticRevision { get; init; }
-
-    [JsonPropertyName("acceptance")]
-    public required string Acceptance { get; init; }
-
-    [JsonPropertyName("what_required")]
-    public required bool WhatRequired { get; init; }
-
-    [JsonPropertyName("how_required")]
-    public required bool HowRequired { get; init; }
-
-    [JsonPropertyName("review_required")]
-    public required bool ReviewRequired { get; init; }
-
-    [JsonPropertyName("prove_required")]
-    public required bool ProveRequired { get; init; }
 }
 
 // ---- proof_contract_recorded / proof_recorded, payload version 1 ------------------------------------------------------
@@ -906,8 +826,8 @@ internal sealed class ProofDto
     [JsonPropertyName("prover_session")]
     public required string ProverSession { get; init; }
 
-    [JsonPropertyName("implementer_session")]
-    public required string ImplementerSession { get; init; }
+    [JsonPropertyName("working_agent_session")]
+    public required string WorkingAgentSession { get; init; }
 
     [JsonPropertyName("semantic_revision_id")]
     public required string SemanticRevisionId { get; init; }

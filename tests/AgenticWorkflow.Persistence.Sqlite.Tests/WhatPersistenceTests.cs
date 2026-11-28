@@ -19,7 +19,7 @@ public sealed class WhatPersistenceTests : IDisposable
     /// <summary>1 TaskCreated (maybe forced), 2 GateOpened (what).</summary>
     private static TaskStream Proposing(bool required = false)
     {
-        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, required);
+        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, required, strategy: ExecutionStrategy.PrimaryOnly);
         stream.OpenWhatGate(new GateId(Guid.NewGuid()), Proposal(), At(1));
         return stream;
     }
@@ -44,7 +44,6 @@ public sealed class WhatPersistenceTests : IDisposable
         stream.ApproveWhat(stream.State.PendingGate!.Id, At(2));
         await SeedAsync(stream);
 
-        Assert.Equal(3, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
         Assert.Contains("\"what_required\":true", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
 
         var opened = _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 2");
@@ -57,15 +56,6 @@ public sealed class WhatPersistenceTests : IDisposable
 
         Assert.Contains("\"action\":\"approve\"", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 3"));
         Assert.Contains("human_what_approval", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 4"));
-    }
-
-    [Fact]
-    public async Task A_task_that_does_not_force_the_stage_is_stored_exactly_as_before_M5B()
-    {
-        await SeedAsync(TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired));
-
-        Assert.Equal(2, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
-        Assert.DoesNotContain("what_required", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
     }
 
     [Fact]

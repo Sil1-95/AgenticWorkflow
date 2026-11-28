@@ -90,6 +90,38 @@ public sealed record AgentReviewRequestSignal(string Reason)
     public const string ToolName = "request_review";
 }
 
+/// <summary>
+/// The Primary deliberately delegated execution to a Worker: <see cref="Brief"/> is what the Worker is asked to do; <see cref="Category"/> and
+/// <see cref="Rationale"/> say why a separate session is worth it (required where the Primary chooses to delegate, absent where the person required it). Bounded
+/// and validated by Core when it is recorded. It approves nothing: it is refused while a required stage is unapproved. It ends the Primary's turn.
+/// </summary>
+public sealed record AgentDelegationSignal(string Brief, DelegationReasonCategory? Category = null, string? Rationale = null)
+{
+    /// <summary>The name of the capability as the Primary sees it: a tool of exactly this name taking a <c>brief</c> and, when asked, its reason.</summary>
+    public const string ToolName = "delegate_execution";
+}
+
+/// <summary>
+/// The Worker handed its delegation back to the Primary: it cannot complete the work as bounded, and nothing about the task's meaning changed (new evidence is
+/// reported as such instead). It ends the Worker's turn.
+/// </summary>
+public sealed record AgentHandbackSignal(string Reason)
+{
+    /// <summary>The name of the capability as the Worker sees it: a tool of exactly this name taking a <c>reason</c>.</summary>
+    public const string ToolName = "return_execution";
+}
+
+/// <summary>
+/// The Primary concluded that the task needs no project change: the outcome already holds, or the task rightly modifies nothing. <see cref="Evidence"/> is what it
+/// observed. The only way an unchanged workspace counts as the task's result; it claims nothing about verification and ends the Primary's turn. Bounded by Core
+/// when it is recorded (<c>NoChangeDisposition</c>).
+/// </summary>
+public sealed record AgentNoChangeSignal(NoChangeCategory Category, string Rationale, string Evidence)
+{
+    /// <summary>The name of the capability as the Primary sees it: a tool of exactly this name taking a <c>category</c>, a <c>rationale</c> and <c>evidence</c>.</summary>
+    public const string ToolName = "report_no_change";
+}
+
 /// <summary>One finding of a submitted review, exactly as the reviewer wrote it. Bounded and validated by Core when the report is built.</summary>
 public sealed record AgentReviewFinding(string Title, string Evidence, string Impact, string Recommendation, string? Location);
 
@@ -149,6 +181,27 @@ public interface IAgentSignalSource
 {
     /// <summary>True when this runtime can receive workflow signals from sessions it launches for <paramref name="profile"/>.</summary>
     bool CanSignal(ProfileId profile);
+
+    /// <summary>
+    /// The same for sessions launched for <paramref name="purpose"/>: one profile may be launched differently for each (a Primary, a Worker, a reviewer and a prover are offered
+    /// different capabilities). A runtime that launches every purpose alike answers as for the profile.
+    /// </summary>
+    bool CanSignal(ProfileId profile, AgentSessionPurpose purpose) => CanSignal(profile);
+
+    /// <summary>
+    /// The execution delegations the Primary raised in <paramref name="turn"/> of <paramref name="session"/>, under the same identity rules as
+    /// <see cref="CollectClarificationsAsync"/>. A runtime that has no such signal reports none.
+    /// </summary>
+    Task<IReadOnlyList<AgentDelegationSignal>> CollectDelegationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentDelegationSignal>>([]);
+
+    /// <summary>The no-change conclusions the Primary raised in <paramref name="turn"/> of <paramref name="session"/>, under the same identity rules.</summary>
+    Task<IReadOnlyList<AgentNoChangeSignal>> CollectNoChangeReportsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentNoChangeSignal>>([]);
+
+    /// <summary>The handbacks the Worker raised in <paramref name="turn"/> of <paramref name="session"/>, under the same identity rules.</summary>
+    Task<IReadOnlyList<AgentHandbackSignal>> CollectHandbacksAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentHandbackSignal>>([]);
 
     /// <summary>
     /// The clarification signals the agent raised in <paramref name="turn"/> of <paramref name="session"/>, in the order they arrived. Normally zero or one: the

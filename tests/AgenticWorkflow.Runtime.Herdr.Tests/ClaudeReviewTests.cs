@@ -8,7 +8,7 @@ namespace AgenticWorkflow.Runtime.Herdr.Tests;
 
 /// <summary>
 /// The Claude Code translation of the independent REVIEW, offline: the typed <c>submit_review</c> tool and its closed, bounded schema, the hook that records the report and
-/// stops the reviewer's turn, the additive <c>request_review</c> that never stops the implementer's, the reviewer's read-only launch policy, and the per-purpose launch
+/// stops the reviewer's turn, the additive <c>request_review</c> that never stops the working session's, the reviewer's read-only launch policy, and the per-purpose launch
 /// configuration. No Claude, no Herdr, no model.
 /// </summary>
 public sealed class ClaudeReviewTests : IDisposable
@@ -118,14 +118,14 @@ public sealed class ClaudeReviewTests : IDisposable
     }
 
     [Fact]
-    public void The_implementer_is_offered_the_request_but_never_the_review_and_the_reviewer_never_the_request()
+    public void The_Primary_is_offered_the_request_but_never_the_review_and_the_reviewer_never_the_request()
     {
         const string list = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
         string[] Names(JsonDocument d) => d.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToArray();
 
-        using var implementer = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.ReviewRequest);
-        Assert.Contains(AgentReviewRequestSignal.ToolName, Names(implementer));
-        Assert.DoesNotContain(AgentReviewSubmission.ToolName, Names(implementer));
+        using var primary = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.ReviewRequest);
+        Assert.Contains(AgentReviewRequestSignal.ToolName, Names(primary));
+        Assert.DoesNotContain(AgentReviewSubmission.ToolName, Names(primary));
 
         using var reviewer = Reply(list, ClaudeClarificationServer.Tools.Review);
         Assert.DoesNotContain(AgentReviewRequestSignal.ToolName, Names(reviewer));
@@ -313,10 +313,10 @@ public sealed class ClaudeReviewTests : IDisposable
         Assert.Equal(string.Empty, malformed);
         Assert.Empty(reviewer.CollectReviewSubmissions(0, null));
 
-        using var implementer = Channel(request: true, review: false);
-        var (_, notOffered) = await RunHook(implementer, Payload(implementer.SessionId, Pass(), id: "toolu_2"));
+        using var primary = Channel(request: true, review: false);
+        var (_, notOffered) = await RunHook(primary, Payload(primary.SessionId, Pass(), id: "toolu_2"));
         Assert.Equal(string.Empty, notOffered);
-        Assert.Empty(implementer.CollectReviewSubmissions(0, null));
+        Assert.Empty(primary.CollectReviewSubmissions(0, null));
     }
 
     // ---- read-only launch and per-purpose configuration ----------------------------------------------------------------------------
@@ -324,30 +324,30 @@ public sealed class ClaudeReviewTests : IDisposable
     [Fact]
     public void The_reviewer_policy_denies_every_file_editing_tool_and_never_runs_in_the_edit_accepting_mode()
     {
-        var implementer = new ClaudeCodeToolPolicy();
-        var reviewer = implementer.ForReviewer();
+        var primary = new ClaudeCodeToolPolicy();
+        var reviewer = primary.ForReviewer();
 
-        Assert.Equal("acceptEdits", implementer.PermissionMode);
+        Assert.Equal("acceptEdits", primary.PermissionMode);
         Assert.Equal("default", reviewer.PermissionMode);
         foreach (var tool in new[] { "Edit", "Write", "MultiEdit", "NotebookEdit" })
         {
             Assert.Contains(tool, reviewer.DeniedTools);
-            Assert.DoesNotContain(tool, implementer.DeniedTools);   // the implementer's own policy is untouched
+            Assert.DoesNotContain(tool, primary.DeniedTools);   // the working policy is untouched
         }
 
-        Assert.All(implementer.DeniedTools, tool => Assert.Contains(tool, reviewer.DeniedTools));   // every baseline denial stays
-        Assert.Equal(implementer.AllowedTools, reviewer.AllowedTools);                              // the same read-only inspection and toolchain checks
+        Assert.All(primary.DeniedTools, tool => Assert.Contains(tool, reviewer.DeniedTools));   // every baseline denial stays
+        Assert.Equal(primary.AllowedTools, reviewer.AllowedTools);                              // the same read-only inspection and toolchain checks
     }
 
     [Fact]
-    public void The_reviewer_launch_is_a_separate_purpose_with_the_edit_tools_on_its_deny_list_and_the_implementers_launch_is_unchanged()
+    public void The_reviewer_launch_is_a_separate_purpose_with_the_edit_tools_on_its_deny_list_and_the_Primarys_launch_is_unchanged()
     {
         var policy = new ClaudeCodeToolPolicy();
 
-        var implementer = ClaudeCodeLaunch.Profile(Profile, policy);
+        var primary = ClaudeCodeLaunch.Profile(Profile, policy);
         var reviewer = ClaudeCodeLaunch.Profile(Profile, policy.ForReviewer(), purpose: AgentSessionPurpose.Review);
 
-        Assert.Equal(AgentSessionPurpose.Implementation, implementer.Purpose);
+        Assert.Equal(AgentSessionPurpose.Primary, primary.Purpose);
         Assert.Equal(AgentSessionPurpose.Review, reviewer.Purpose);
         Assert.Equal(Profile, reviewer.Profile);   // the same profile, when the project bound it explicitly, is still a different launch
 
@@ -356,8 +356,8 @@ public sealed class ClaudeReviewTests : IDisposable
         Assert.Contains("Write", denied);
         Assert.Equal("default", reviewer.Argv[reviewer.Argv.ToList().IndexOf("--permission-mode") + 1]);
 
-        var implementerDenied = implementer.Argv.SkipWhile(a => a != "--disallowedTools").Skip(1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
-        Assert.DoesNotContain("Edit", implementerDenied);
-        Assert.Equal("acceptEdits", implementer.Argv[implementer.Argv.ToList().IndexOf("--permission-mode") + 1]);
+        var primaryDenied = primary.Argv.SkipWhile(a => a != "--disallowedTools").Skip(1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
+        Assert.DoesNotContain("Edit", primaryDenied);
+        Assert.Equal("acceptEdits", primary.Argv[primary.Argv.ToList().IndexOf("--permission-mode") + 1]);
     }
 }

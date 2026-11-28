@@ -71,8 +71,8 @@ public sealed record PendingContinuation(PendingHumanInput Input, string Blocked
 }
 
 /// <summary>
-/// The one definition of "a human-requested continuation that is blocked and can be retried" (extended with the answer to a CLARIFY question as a
-/// second producer of the same kind of pending work), shared by whoever records the block, whoever recognizes it and whoever retries it.
+/// The one definition of "work that is blocked by a runtime failure and can be retried" (human input, a due review or proof, an agent's reclassification, or the
+/// original task of a first attempt), shared by whoever records the block, whoever recognizes it and whoever retries it.
 /// <para>
 /// A human decision (REQUEST CHANGES, or the ANSWER to a question) is a semantic event and is recorded exactly once, together with its semantic revision. Executing the work it asks for is
 /// operational: when that cannot proceed because the runtime failed, the workflow is BLOCKED (progress cannot currently continue), not RUNNING (nobody is
@@ -90,13 +90,21 @@ public static class RecoverableContinuation
 
     private const int CauseLimit = 240;
 
+    /// <summary>
+    /// What the reason says when what was interrupted is the task as given rather than a change made since: the only pending work the history alone cannot show, so
+    /// the block has to state it. Part of the persisted history: do not change it.
+    /// </summary>
+    private const string OriginalTaskStatement = "The task as given remains current";
+
     /// <summary>The reason recorded with the RUNNING to BLOCKED transition. <paramref name="phase"/> and <paramref name="cause"/> are bounded, single-line text.</summary>
-    public static string BlockedReason(string phase, string cause, bool sessionConfirmedStopped)
+    /// <param name="originalTask">True when what is pending is the task as given (a first attempt), not a semantic change made since.</param>
+    public static string BlockedReason(string phase, string cause, bool sessionConfirmedStopped, bool originalTask = false)
         => $"{BlockedReasonPrefix} (while {BoundedText.Line(phase, 60)}): {BoundedText.Line(cause, CauseLimit)} "
-           + "The semantic change remains current and the work may be continued with 'aw continue'; the agent may already have changed the workspace."
+           + (originalTask ? OriginalTaskStatement : "The semantic change remains current")
+           + " and the work may be continued with 'aw continue'; the agent may already have changed the workspace."
            + (sessionConfirmedStopped ? string.Empty : " The agent session could not be confirmed stopped.");
 
-    /// <summary>The pending work of a task that is BLOCKED because a human-requested continuation failed, or null when the task is in no such state.</summary>
+    /// <summary>The pending work of a task that is BLOCKED because a runtime failure interrupted work that can be retried, or null when the task is in no such state.</summary>
     public static PendingContinuation? Find(WorkflowTask task)
     {
         ArgumentNullException.ThrowIfNull(task);
@@ -104,7 +112,10 @@ public static class RecoverableContinuation
         if (task.WorkflowState != WorkflowState.Blocked || !task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal))
             return null;
 
-        return PendingHumanInput.Find(task) is { } input ? new PendingContinuation(input, task.StateReason) : null;
+        var input = PendingHumanInput.Find(task)
+                    ?? (task.StateReason.Contains(OriginalTaskStatement, StringComparison.Ordinal) ? PendingHumanInput.FindOriginalTask(task) : null);
+
+        return input is null ? null : new PendingContinuation(input, task.StateReason);
     }
 
     /// <summary>
@@ -142,7 +153,7 @@ public static class RecoverableContinuation
 
         return new ContinuationRefusedException(
             ContinuationRefusal.NotRecoverable,
-            $"Run {task.Id} is BLOCKED, but not by a failed continuation of human input (requested changes or an answer), which is the only thing 'aw continue' recovers. Reason: {task.StateReason}");
+            $"Run {task.Id} is BLOCKED, but not by a runtime failure that interrupted work 'aw continue' can retry. Reason: {task.StateReason}");
     }
 }
 
@@ -173,6 +184,7 @@ public sealed class ContinuationRecoveryService
         HumanInputKind.ReviewFindings => "repair of the independent review's findings",
         HumanInputKind.ProvePending => "formal proof",
         HumanInputKind.ProofFindings => "repair of the formal proof's findings",
+        HumanInputKind.OriginalTask => "original task",
         _ => "human-requested changes",
     };
 

@@ -13,13 +13,18 @@ namespace AgenticWorkflow.Execution.Local;
 /// <item>every untracked, non-ignored file,</item>
 /// </list>
 /// each with a SHA-256 of its <em>content</em> (or <c>deleted</c>). Ignored files (build output, caches) are
-/// deliberately excluded: they are not part of the implementation. File times, the index state and permission bits
-/// are not read, so touching a file without changing it does not change the fingerprint, and changing a single byte
-/// of any included file does.
+/// deliberately excluded: they are not part of the implementation. The exception is the product's own control files
+/// (<see cref="ProjectControlFiles"/>): what is in the reserved folder is observed even when ignored. File times, the
+/// index state and permission bits are not read, so touching a file without changing it does not change the fingerprint,
+/// and changing a single byte of any included file does.
 /// <para>
 /// Read-only: only <c>rev-parse</c>, <c>diff</c> and <c>ls-files</c> run, with <c>--no-optional-locks</c> and
 /// <c>GIT_OPTIONAL_LOCKS=0</c>, so nothing is written to <c>.git</c> (no index refresh, no lock file). Never calls
 /// <c>git add</c>, <c>stash</c>, <c>checkout</c>, <c>reset</c> or <c>commit</c>.
+/// </para>
+/// <para>
+/// A file the product itself changed for a person (<see cref="IAuthorizedFileChanges"/>) is reported as it was before that change;
+/// <see cref="ImplementationState.OnDiskFingerprint"/> is always the fingerprint of exactly what is there.
 /// </para>
 /// </summary>
 public sealed class GitImplementationStateProvider : IImplementationStateProvider
@@ -30,15 +35,23 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
     private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(60);
     private const int MaxGitOutputChars = 8_000_000;
 
-    private readonly string _git;
+    /// <summary>The reserved folder as a Git pathspec, matched without regard to case as Windows resolves it.</summary>
+    private const string ControlFilesPathspec = ":(icase)" + ProjectControlFiles.ReservedDirectory;
 
-    public GitImplementationStateProvider(string gitExecutable = "git")
+    private readonly string _git;
+    private readonly IAuthorizedFileChanges? _authorizedChanges;
+
+    public GitImplementationStateProvider(string gitExecutable = "git", IAuthorizedFileChanges? authorizedChanges = null)
     {
         if (string.IsNullOrWhiteSpace(gitExecutable))
             throw new ArgumentException("A git executable is required.", nameof(gitExecutable));
 
         _git = gitExecutable;
+        _authorizedChanges = authorizedChanges;
     }
+
+    /// <summary>The digest a capture gives a file holding <paramref name="content"/>.</summary>
+    public static string ContentDigest(ReadOnlySpan<byte> content) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(content));
 
     public async Task<ImplementationState> CaptureAsync(string workspacePath, CancellationToken cancellationToken = default)
     {
@@ -47,6 +60,9 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
             throw new DirectoryNotFoundException($"Workspace '{root}' does not exist.");
 
         await EnsureRepositoryRootAsync(root, cancellationToken).ConfigureAwait(false);
+
+        // Read before and after the digests: a change being saved meanwhile is then recognised whichever content the capture sees.
+        var recordedBefore = _authorizedChanges?.Find(root);
 
         var head = await ReadHeadAsync(root, cancellationToken).ConfigureAwait(false);
 
@@ -67,6 +83,10 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
         foreach (var path in await ListAsync(root, ["ls-files", "--others", "--exclude-standard", "-z"], cancellationToken).ConfigureAwait(false))
             changed.Add(path);
 
+        // The product's own control files are observed even where the project's ignore rules would hide them: no agent may change them unnoticed.
+        foreach (var path in await ListAsync(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ControlFilesPathspec], cancellationToken).ConfigureAwait(false))
+            changed.Add(path);
+
         if (changed.Count > MaxChangedPaths)
             throw new InvalidOperationException($"The workspace has {changed.Count} changed paths; more than {MaxChangedPaths} is not a lightweight direct task.");
 
@@ -74,10 +94,51 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
         foreach (var path in changed)
             digests[path] = await DigestAsync(root, path, cancellationToken).ConfigureAwait(false);
 
+        var onDisk = Fingerprint(head, digests);
+
+        if (_authorizedChanges is not null)
+            await LeaveOutAuthorizedChangeAsync(root, head, digests, [_authorizedChanges.Find(root), recordedBefore], cancellationToken).ConfigureAwait(false);
+
         return new ImplementationState(
             new ImplementationFingerprint(Fingerprint(head, digests)),
             head,
-            digests);
+            digests)
+        {
+            OnDiskFingerprint = new ImplementationFingerprint(onDisk),
+        };
+    }
+
+    /// <summary>Puts a file back to what it was before the product changed it, in the capture only, while it holds exactly what the product wrote.</summary>
+    private static async Task LeaveOutAuthorizedChangeAsync(
+        string root,
+        string head,
+        SortedDictionary<string, string> digests,
+        IReadOnlyList<AuthorizedFileChange?> recorded,
+        CancellationToken cancellationToken)
+    {
+        foreach (var change in recorded.OfType<AuthorizedFileChange>().Where(c => string.Equals(c.BaseIdentity, head, StringComparison.Ordinal)))
+        {
+            if (change.TransientPath is { } transient)
+                Remove(digests, transient);
+
+            var current = await DigestAsync(root, change.RelativePath, cancellationToken).ConfigureAwait(false);
+
+            if (!change.AcceptedDigests.Contains(current, StringComparer.Ordinal))
+                continue;
+
+            Remove(digests, change.RelativePath);
+
+            if (change.AnchorDigest is { } anchor)
+                digests[change.RelativePath] = anchor;
+
+            return;
+        }
+    }
+
+    private static void Remove(SortedDictionary<string, string> digests, string path)
+    {
+        foreach (var key in digests.Keys.Where(k => string.Equals(k, path, StringComparison.OrdinalIgnoreCase)).ToList())
+            digests.Remove(key);
     }
 
     internal static string Fingerprint(string head, IReadOnlyDictionary<string, string> digests)
@@ -123,12 +184,18 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
         return result.StdOut;
     }
 
+    /// <summary>
+    /// Only observes: no index lock, and no file-system monitor. A repository's own settings may name a program as that monitor, which Git would then start merely
+    /// to list the working tree.
+    /// </summary>
+    private static readonly string[] RepositoryNeutralOptions = ["-c", "core.fsmonitor=false", "--no-optional-locks"];
+
     private async Task<ProcessResult> RunRawAsync(string root, string[] arguments, CancellationToken cancellationToken)
     {
         var result = await ProcessExecutor.RunAsync(
             new ProcessSpec(
                 _git,
-                ["--no-optional-locks", .. arguments],
+                [.. RepositoryNeutralOptions, .. arguments],
                 root,
                 GitTimeout,
                 GitEnvironment,

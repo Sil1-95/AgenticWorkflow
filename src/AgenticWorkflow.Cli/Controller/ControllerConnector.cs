@@ -32,8 +32,8 @@ internal sealed record ControllerConnectorOptions
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>How long to keep looking for another controller after one that this client started has left because it lost the instance lock.</summary>
-    public TimeSpan RelaunchAfter { get; init; } = TimeSpan.FromSeconds(1);
+    /// <summary>How long a client waits for a controller that accepted a stop to give up the state root. Longer than a stopping controller's grace periods together.</summary>
+    public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>The client could not obtain a healthy, compatible controller. <see cref="Code"/> is a <see cref="ControllerErrorCodes"/> value.</summary>
@@ -43,7 +43,9 @@ internal sealed class ControllerUnavailableException(string code, string message
 }
 
 /// <summary>
-/// The client side of the automatic lifecycle: attach to the controller if a healthy one answers, otherwise start one and wait, boundedly, until it answers a handshake.
+/// The client side of the automatic lifecycle: attach to the controller if a healthy one answers, otherwise start one and wait, boundedly, until it answers a handshake;
+/// and, after a stop was accepted, wait until the controller that is leaving owns nothing any more. Who owns the state root is whoever holds its instance lock: a
+/// controller is started only while nobody does, so a command never competes with one that is still starting or still leaving.
 /// <para>
 /// Exactly one controller results from any number of simultaneous clients. Every client that finds none competes for the start-up gate, a lock only one can hold; the
 /// holder launches the controller and the others keep trying to attach until it is ready. The gate is a courtesy that avoids a stampede of processes; the guarantee
@@ -104,14 +106,17 @@ internal sealed class ControllerConnector(
 
             var launches = 0;
             IStartedController? process = null;
-            DateTime? deferredSince = null;
 
             try
             {
                 while (true)
                 {
-                    if (process is null)
+                    // A controller launched beside an owner could only leave again, so an owner is waited for: until it answers, or until it lets go.
+                    if (process is null && !IsOwned())
                     {
+                        if (launches >= MaxLaunches)
+                            throw Unavailable($"No controller became ready; see '{paths.Log}'.");
+
                         process = launcher.Launch(stateRoot);
                         launches++;
                     }
@@ -119,28 +124,18 @@ internal sealed class ControllerConnector(
                     if (await TryAttachAsync(cancellationToken).ConfigureAwait(false) is { } ready)
                         return ready;
 
-                    if (process.HasExited)
+                    if (process is { HasExited: true })
                     {
                         if (process.ExitCode is not 0)
                             throw Unavailable($"The controller exited while starting (exit {process.ExitCode}); see '{paths.Log}'.");
 
-                        // A controller that exits successfully lost the instance lock: another controller is starting, or is stopping and has not yet let go. Give that one a
-                        // moment to answer; if none does, start again (a few times at most).
-                        deferredSince ??= DateTime.UtcNow;
-
-                        if (DateTime.UtcNow - deferredSince > _options.RelaunchAfter)
-                        {
-                            if (launches >= MaxLaunches)
-                                throw Unavailable($"No controller became ready; see '{paths.Log}'.");
-
-                            process.Dispose();
-                            process = null;
-                            deferredSince = null;
-                        }
+                        // A controller that exits successfully lost the instance lock to another one, which is now the owner to wait for.
+                        process.Dispose();
+                        process = null;
                     }
 
                     if (DateTime.UtcNow > deadline)
-                        throw Unavailable($"The controller did not become ready within {_options.StartTimeout.TotalSeconds:0} seconds; see '{paths.Log}'.");
+                        throw Unavailable($"No controller became ready within {_options.StartTimeout.TotalSeconds:0} seconds; see '{paths.Log}'.");
 
                     await Task.Delay(_options.PollInterval, cancellationToken).ConfigureAwait(false);
                 }
@@ -153,6 +148,50 @@ internal sealed class ControllerConnector(
         finally
         {
             gate?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Waits, boundedly, until the controller <paramref name="leaving"/> no longer owns the state root, after which it can accept and own nothing: its instance lock
+    /// is free, or another controller (which can only have started afterwards) answers. False when it still owns it after <see cref="ControllerConnectorOptions.StopTimeout"/>.
+    /// </summary>
+    public async Task<bool> WaitUntilReleasedAsync(Guid leaving, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + _options.StopTimeout;
+
+        while (IsOwned())
+        {
+            if (await IsReplacedAsync(leaving, cancellationToken).ConfigureAwait(false))
+                return true;
+
+            if (DateTime.UtcNow > deadline)
+                return false;
+
+            await Task.Delay(_options.PollInterval, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether some controller holds the instance lock of the state root. Looking takes a free lock for an instant.</summary>
+    private bool IsOwned()
+    {
+        using var free = ControllerFileLock.TryAcquire(paths.InstanceLock);
+
+        return free is null;
+    }
+
+    private async Task<bool> IsReplacedAsync(Guid leaving, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var session = await TryAttachAsync(cancellationToken).ConfigureAwait(false);
+
+            return session is not null && session.Controller.InstanceId != leaving;
+        }
+        catch (ControllerUnavailableException)
+        {
+            return false;   // nothing that answered proves the leaving controller gone
         }
     }
 
@@ -183,9 +222,14 @@ internal sealed class ControllerConnector(
         }
         catch (ControllerHandshakeRefusedException e)
         {
+            var code = e.Welcome.Error?.Code ?? ControllerErrorCodes.IncompatibleProtocol;
+
+            // The controller's own words name the versions of both sides, so for a version mismatch they are not repeated beside this client's.
+            var refusal = code == ControllerErrorCodes.IncompatibleProtocol ? "The controller refused the connection" : e.Message;
+
             throw new ControllerUnavailableException(
-                e.Welcome.Error?.Code ?? ControllerErrorCodes.IncompatibleProtocol,
-                $"{e.Message} (this client speaks protocol {ControllerProtocol.MinimumVersion}..{ControllerProtocol.Version}; the controller speaks {e.Welcome.ServerMinimumProtocolVersion}..{e.Welcome.ServerMaximumProtocolVersion}). Stop the running controller ('aw ctl stop') and retry.",
+                code,
+                $"{refusal} (this client speaks protocol {ControllerProtocol.MinimumVersion}..{ControllerProtocol.Version}; the controller speaks {e.Welcome.ServerMinimumProtocolVersion}..{e.Welcome.ServerMaximumProtocolVersion}). This 'aw' cannot use or stop that controller: stop it with the 'aw' that started it ('aw ctl stop'), or end its process, then retry.",
                 e);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

@@ -152,7 +152,7 @@ public sealed class ReclassificationCliTests
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
         Assert.Equal(GateStatus.Invalidated, task.StatusOf(task.Gates.First(g => g.Id == v1)));
         Assert.Equal(GateStatus.Approved, task.StatusOf(task.Gates.First(g => g.Id == v2)));
-        Assert.True(task.HasCurrentPassingVerification);
+        Assert.True(task.HasCurrentJudgeableVerification);
         Assert.Equal(task.CurrentSemanticRevisionId, task.CurrentImplementationRevision!.SemanticRevisionId);
         Assert.Null(task.ActiveReclassification);
 

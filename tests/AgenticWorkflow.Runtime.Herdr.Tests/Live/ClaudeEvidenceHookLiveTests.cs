@@ -24,7 +24,7 @@ namespace AgenticWorkflow.Runtime.Herdr.Tests.Live;
 [Trait("Category", "LiveClaudeEvidence")]
 public sealed class ClaudeEvidenceHookLiveTests(ITestOutputHelper output)
 {
-    private static readonly ProfileId Profile = new("claude-code-local");
+    private static readonly ProfileId Profile = new("claude-default");
 
     [LiveFact(LiveFactAttribute.ClaudeEvidenceVariable)]
     public async Task Session_scoped_hooks_record_real_tool_events_without_touching_any_settings_and_at_a_measured_cost()

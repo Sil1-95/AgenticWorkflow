@@ -51,14 +51,26 @@ internal static class ClaudeEvidenceFormat
     /// <summary>The independent reviewer submitted its structured report: written by the hook for the review tool, never for anything else.</summary>
     public const string KindReview = "review_submission";
 
-    /// <summary>The implementer submitted its structured Proof Contract: written by the hook for the contract tool, never for anything else. It never stops the turn.</summary>
+    /// <summary>The working agent submitted its structured Proof Contract: written by the hook for the contract tool, never for anything else. It never stops the turn.</summary>
     public const string KindProveRequest = "prove_request";
 
     /// <summary>The independent prover submitted its structured proof: written by the hook for the proof tool, never for anything else.</summary>
     public const string KindProof = "proof_submission";
 
+    /// <summary>The Primary delegated execution to a Worker: written by the hook for the delegation tool, never for anything else.</summary>
+    public const string KindDelegation = "delegation";
+
+    /// <summary>The Worker handed its delegation back: written by the hook for the handback tool, never for anything else.</summary>
+    public const string KindHandback = "handback";
+
+    /// <summary>The Primary concluded that no project change is required: written by the hook for the no-change tool, never for anything else.</summary>
+    public const string KindNoChange = "no_change_report";
+
     /// <summary>The MCP server name Claude Code is given for the clarification tool; with the tool name it forms <see cref="ClarificationToolFullName"/>.</summary>
     public const string ServerName = "aw";
+
+    /// <summary>How the harness names every tool of that server: the workflow's own tools.</summary>
+    public const string ToolPrefix = "mcp__" + ServerName + "__";
 
     /// <summary>The tool as the harness names it (<c>mcp__&lt;server&gt;__&lt;tool&gt;</c>): what the hook matcher and the session's allow rule refer to.</summary>
     public const string ClarificationToolFullName = "mcp__" + ServerName + "__" + AgentClarificationSignal.ToolName;
@@ -83,6 +95,15 @@ internal static class ClaudeEvidenceFormat
 
     /// <summary>The proof-report tool as the harness names it: what the hook matcher and the session's allow rule refer to.</summary>
     public const string ProofToolFullName = "mcp__" + ServerName + "__" + AgentProofSubmission.ToolName;
+
+    /// <summary>The delegation tool as the harness names it: what the hook matcher and the session's allow rule refer to.</summary>
+    public const string DelegationToolFullName = "mcp__" + ServerName + "__" + AgentDelegationSignal.ToolName;
+
+    /// <summary>The handback tool as the harness names it: what the hook matcher and the session's allow rule refer to.</summary>
+    public const string HandbackToolFullName = "mcp__" + ServerName + "__" + AgentHandbackSignal.ToolName;
+
+    /// <summary>The no-change tool as the harness names it: what the hook matcher and the session's allow rule refer to.</summary>
+    public const string NoChangeToolFullName = ToolPrefix + AgentNoChangeSignal.ToolName;
 
     public const string McpConfigFile = "mcp.json";
 
@@ -168,6 +189,22 @@ internal sealed class ChannelConfig
     [JsonPropertyName("prove")]
     public bool Prove { get; init; }
 
+    /// <summary>True when the session is a Primary that was given the delegation tool; only then does the hook record (and stop the turn for) a delegation.</summary>
+    [JsonPropertyName("delegation")]
+    public bool Delegation { get; init; }
+
+    /// <summary>True when a delegation of this session must state its concrete reason (the Primary chooses it; the person did not require it).</summary>
+    [JsonPropertyName("delegation_reason")]
+    public bool DelegationReason { get; init; }
+
+    /// <summary>True when the session is a Worker that was given the handback tool; only then does the hook record (and stop the turn for) a handback.</summary>
+    [JsonPropertyName("handback")]
+    public bool Handback { get; init; }
+
+    /// <summary>True when the session is a Primary that was given the no-change tool; only then does the hook record (and stop the turn for) such a conclusion.</summary>
+    [JsonPropertyName("no_change")]
+    public bool NoChange { get; init; }
+
     [JsonPropertyName("candidates")]
     public required IReadOnlyList<ChannelCandidate> Candidates { get; init; }
 }
@@ -226,6 +263,20 @@ internal sealed class RawWhat
 
     [JsonPropertyName("rationale")]
     public required string Rationale { get; init; }
+}
+
+/// <summary>A no-change conclusion as the hook recorded it (already validated against Core's bounds).</summary>
+internal sealed class RawNoChange
+{
+    /// <summary>"already_satisfied" or "no_project_change_required".</summary>
+    [JsonPropertyName("category")]
+    public required string Category { get; init; }
+
+    [JsonPropertyName("rationale")]
+    public required string Rationale { get; init; }
+
+    [JsonPropertyName("evidence")]
+    public required string Evidence { get; init; }
 }
 
 /// <summary>The fields of a reclassification report as the hook recorded them.</summary>
@@ -431,6 +482,14 @@ internal sealed class RawEvent
     [JsonPropertyName("reason")]
     public string? Reason { get; init; }
 
+    /// <summary>The brief of a <see cref="ClaudeEvidenceFormat.KindDelegation"/> record, as the agent gave it (already bounded by the hook).</summary>
+    [JsonPropertyName("brief")]
+    public string? Brief { get; init; }
+
+    /// <summary>The reason category of a delegation record, as its wire name; null when the delegation did not state one. Its rationale is <see cref="Reason"/>.</summary>
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
     /// <summary>The proposal of a <see cref="ClaudeEvidenceFormat.KindWhat"/> record, as the agent gave it (already bounded by the hook).</summary>
     [JsonPropertyName("what")]
     public RawWhat? What { get; init; }
@@ -447,13 +506,17 @@ internal sealed class RawEvent
     [JsonPropertyName("review")]
     public RawReview? Review { get; init; }
 
-    /// <summary>The contract of a <see cref="ClaudeEvidenceFormat.KindProveRequest"/> record, as the implementer gave it (already bounded by the hook).</summary>
+    /// <summary>The contract of a <see cref="ClaudeEvidenceFormat.KindProveRequest"/> record, as the working agent gave it (already bounded by the hook).</summary>
     [JsonPropertyName("proof_contract")]
     public RawProofContract? ProofContract { get; init; }
 
     /// <summary>The proof of a <see cref="ClaudeEvidenceFormat.KindProof"/> record, as the prover gave it (already bounded by the hook).</summary>
     [JsonPropertyName("proof")]
     public RawProof? Proof { get; init; }
+
+    /// <summary>The conclusion of a <see cref="ClaudeEvidenceFormat.KindNoChange"/> record, as the Primary gave it (already bounded by the hook).</summary>
+    [JsonPropertyName("no_change")]
+    public RawNoChange? NoChange { get; init; }
 
     /// <summary>How long the handler itself ran for this event (excludes process start-up), for overhead measurement.</summary>
     [JsonPropertyName("handler_ms")]

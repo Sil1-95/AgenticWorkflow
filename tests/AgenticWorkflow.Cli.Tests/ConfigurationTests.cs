@@ -1,4 +1,10 @@
+using AgenticWorkflow.Application.Direct;
+using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Cli.Configuration;
+using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Runtime.Herdr;
 
 namespace AgenticWorkflow.Cli.Tests;
@@ -7,9 +13,9 @@ public sealed class ConfigurationTests
 {
     private const string Valid = """
         {
-          "version": 1,
-          "role": "root",
-          "profile": "claude-code-local",
+          "version": 2,
+          "roles": { "primary": "claude-default" },
+          "profiles": { "claude-default": { "harness": "claude-code" } },
           "toolchain": "flutter",
           "maxTurns": 4,
           "verification": [
@@ -25,13 +31,107 @@ public sealed class ConfigurationTests
     private static IReadOnlyList<string> Problems(string json)
         => Assert.Throws<ConfigurationException>(() => ProjectConfigParser.Parse(json)).Problems;
 
+    private const string TwoMoreProfiles = """
+        "strong": { "harness": "claude-code" }, "small": { "harness": "pi" },
+        """;
+
+    private static string WithRoles(string roles, string extra = "")
+        => Valid
+            .Replace("\"roles\": { \"primary\": \"claude-default\" },", $"\"roles\": {roles},")
+            .Replace("\"profiles\": { ", $"\"profiles\": {{ {TwoMoreProfiles} ")
+            .Replace("\"version\": 2,", $"\"version\": 2, {extra}");
+
+    // ---- role selections and the execution strategy -----------------------------------------------------------------------
+
+    [Fact]
+    public void Each_role_selects_a_profile_of_its_own_and_the_strategy_defaults_to_adaptive()
+    {
+        var config = ProjectConfigParser.Parse(WithRoles("""{ "primary": "strong", "worker": "small", "reviewer": "claude-default", "prover": "small" }"""));
+
+        Assert.Equal(new RoleDefaults("strong", "small", "claude-default", "small"), config.Roles);
+        Assert.Equal(ExecutionStrategy.Adaptive, config.ExecutionStrategy);
+    }
+
+    [Theory]
+    [InlineData("adaptive", ExecutionStrategy.Adaptive)]
+    [InlineData("primary_only", ExecutionStrategy.PrimaryOnly)]
+    [InlineData("delegate_execution", ExecutionStrategy.DelegateExecution)]
+    public void The_execution_strategy_is_stated_never_derived_from_the_profiles(string word, ExecutionStrategy expected)
+    {
+        var config = ProjectConfigParser.Parse(WithRoles("""{ "primary": "strong", "worker": "strong" }""", $"\"executionStrategy\": \"{word}\","));
+
+        Assert.Equal(expected, config.ExecutionStrategy);
+    }
+
+    [Fact]
+    public void An_unknown_execution_strategy_is_refused()
+        => Assert.Contains(
+            Problems(WithRoles("""{ "primary": "strong" }""", "\"executionStrategy\": \"swarm\",")),
+            p => p.StartsWith("'executionStrategy' must be one of", StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData("""{ "worker": "small" }""", "primary")]
+    [InlineData("""{ "primary": "ghost" }""", "Primary profile 'ghost' is not defined")]
+    [InlineData("""{ "primary": "strong", "worker": "ghost" }""", "Worker profile 'ghost' is not defined")]
+    [InlineData("""{ "primary": "strong", "lead": "small" }""", "lead")]
+    public void Role_selections_are_strict_and_nothing_stands_in_for_a_missing_profile(string roles, string problem)
+        => Assert.Contains(Problems(WithRoles(roles)), p => p.Contains(problem, StringComparison.Ordinal));
+
+    [Fact]
+    public void The_name_root_is_not_a_role_and_never_selects_the_Primary()
+    {
+        var problems = Problems(WithRoles("""{ "root": "strong" }"""));
+
+        Assert.Contains("'roles.root' is not a recognised setting.", problems);
+        Assert.Contains("'roles.primary' is required.", problems);
+    }
+
+    [Theory]
+    [InlineData("\"role\": \"primary\",", "role")]
+    [InlineData("\"profile\": \"strong\",", "profile")]
+    [InlineData("\"reviewerProfile\": \"strong\",", "reviewerProfile")]
+    public void A_role_is_selected_only_under_roles(string member, string name)
+        => Assert.Contains($"'{name}' is not a recognised setting.", Problems(WithRoles("""{ "primary": "strong" }""", member)));
+
+    [Fact]
+    public void A_version_1_file_is_refused_for_its_version_and_nothing_in_it_is_translated()
+    {
+        const string versionOne = """
+            {
+              "version": 1,
+              "role": "root",
+              "profile": "claude-default",
+              "toolchain": "flutter",
+              "verification": [ { "id": "analyze", "executable": "flutter", "arguments": ["analyze"] } ],
+              "scope": { "writable": ["lib/**"] }
+            }
+            """;
+
+        Assert.Equal(["Configuration version 1 is not supported; this build reads version 2 only."], Problems(versionOne));
+    }
+
+    [Fact]
+    public void Changing_a_role_selection_or_the_default_strategy_does_not_change_what_a_recorded_run_may_do()
+    {
+        using var harness = new CliHarness(WithRoles("""{ "primary": "strong" }"""));
+        var run = new TaskId(Guid.NewGuid());
+        byte[] Recorded() => RunSettingsFile.Serialize(run, ProjectResolver.Resolve(harness.Workspace, harness.Workspace).Settings);
+
+        var before = Recorded();
+        File.WriteAllText(
+            ProjectConfigLocation.Of(harness.Workspace),
+            WithRoles("""{ "primary": "small", "worker": "strong" }""", "\"executionStrategy\": \"delegate_execution\","));
+
+        Assert.Equal(before, Recorded());
+    }
+
     [Fact]
     public void A_valid_configuration_loads_with_every_setting()
     {
         var config = ProjectConfigParser.Parse(Valid);
 
-        Assert.Equal("root", config.Role);
-        Assert.Equal("claude-code-local", config.Profile);
+        Assert.Equal(new RoleDefaults("claude-default"), config.Roles);
+        Assert.Equal(ExecutionStrategy.Adaptive, config.ExecutionStrategy);
         Assert.Equal("flutter", config.Toolchain);
         Assert.Equal(4, config.MaxTurns);
         Assert.Equal(["analyze", "tests"], config.Verification.Select(c => c.Id));
@@ -50,19 +150,20 @@ public sealed class ConfigurationTests
             ProjectConfigParser.Parse(Valid.Replace("\"maxTurns\": 4,", string.Empty)).MaxTurns);
 
     [Theory]
-    [InlineData("\"version\": 2")]
+    [InlineData("\"version\": 1")]
+    [InlineData("\"version\": 3")]
     [InlineData("\"version\": 0")]
-    [InlineData("\"version\": \"1\"")]
+    [InlineData("\"version\": \"2\"")]
     public void An_unsupported_version_is_rejected(string replacement)
     {
-        var problems = Problems(Valid.Replace("\"version\": 1", replacement));
+        var problems = Problems(Valid.Replace("\"version\": 2", replacement));
 
         Assert.Contains(problems, p => p.Contains("version", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
     public void An_unknown_member_is_rejected_not_ignored()
-        => Assert.Contains("'colour' is not a recognised setting.", Problems(Valid.Replace("\"version\": 1,", "\"version\": 1, \"colour\": \"red\",")));
+        => Assert.Contains("'colour' is not a recognised setting.", Problems(Valid.Replace("\"version\": 2,", "\"version\": 2, \"colour\": \"red\",")));
 
     [Fact]
     public void An_unknown_member_inside_a_check_or_the_scope_is_rejected_with_its_path()
@@ -76,11 +177,10 @@ public sealed class ConfigurationTests
 
     [Fact]
     public void A_duplicate_member_is_rejected_rather_than_silently_resolved()
-        => Assert.Contains(Problems(Valid.Replace("\"role\": \"root\",", "\"role\": \"root\", \"role\": \"other\",")), p => p.Contains("'role' appears more than once"));
+        => Assert.Contains(Problems(Valid.Replace("\"maxTurns\": 4,", "\"maxTurns\": 4, \"maxTurns\": 5,")), p => p.Contains("'maxTurns' appears more than once"));
 
     [Theory]
-    [InlineData("role")]
-    [InlineData("profile")]
+    [InlineData("roles")]
     [InlineData("toolchain")]
     [InlineData("verification")]
     [InlineData("scope")]
@@ -96,10 +196,9 @@ public sealed class ConfigurationTests
     [Fact]
     public void Every_problem_is_reported_in_one_pass()
     {
-        var problems = Problems("""{ "version": 1, "extra": 1 }""");
+        var problems = Problems("""{ "version": 2, "extra": 1 }""");
 
-        Assert.Contains("'role' is required.", problems);
-        Assert.Contains("'profile' is required.", problems);
+        Assert.Contains("'roles' is required.", problems);
         Assert.Contains("'toolchain' is required.", problems);
         Assert.Contains("'verification' is required.", problems);
         Assert.Contains("'scope' is required.", problems);
@@ -162,14 +261,8 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
-    public void Role_and_profile_are_explicit_and_an_unavailable_profile_is_an_error_not_a_substitution()
-    {
-        var unknownProfile = Problems(Valid.Replace("claude-code-local", "codex-local"));
-        var otherRole = Problems(Valid.Replace("\"role\": \"root\"", "\"role\": \"reviewer\""));
-
-        Assert.Contains(unknownProfile, p => p.Contains("'codex-local' is not defined") && p.Contains("no fallback"));
-        Assert.Contains(otherRole, p => p.Contains("'reviewer' is not supported"));
-    }
+    public void A_selected_profile_that_is_unavailable_is_an_error_not_a_substitution()
+        => Assert.Contains(Problems(Valid.Replace("\"primary\": \"claude-default\"", "\"primary\": \"codex-local\"")), p => p.Contains("'codex-local' is not defined") && p.Contains("no fallback"));
 
     [Theory]
     [InlineData("""["bash -c x"]""")]
@@ -182,8 +275,8 @@ public sealed class ConfigurationTests
         => Assert.NotEmpty(Problems(Valid.Replace("""["dart format"]""", commands)));
 
     [Theory]
-    [InlineData("{ \"version\": 1, }")]
-    [InlineData("{ \"version\": 1 /* no comments */ }")]
+    [InlineData("{ \"version\": 2, }")]
+    [InlineData("{ \"version\": 2 /* no comments */ }")]
     [InlineData("not json")]
     [InlineData("[]")]
     [InlineData("")]
@@ -197,19 +290,20 @@ public sealed class ConfigurationTests
     {
         using var harness = new CliHarness(CliHarness.ValidConfig(toolchain: "flutter"));
 
-        var project = ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
+        var project = ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
 
-        Assert.Equal("claude-code-local", project.ProfileId.Value);
-        Assert.Equal("root", project.RoleId.Value);
+        Assert.Equal("claude-default", project.Defaults.Primary.Id.Value);
+        Assert.Null(project.Defaults.Worker);
         Assert.Equal(["src/"], project.Scope.AllowedPaths);
-        Assert.Equal(["src/locked.txt"], project.Scope.ProtectedPaths);
+        Assert.Equal(["src/locked.txt", .. ProjectControlFiles.ProtectedPaths], project.Scope.ProtectedPaths);
         Assert.Equal("symbol_present", Assert.Single(project.Checks).Id.Value);
         Assert.Equal("git", project.Checks[0].Executable);
         Assert.Equal(64, project.ConfigSha256.Length);
 
-        var definition = project.ToDefinition("do it");
-        Assert.Equal(project.ProfileId, definition.ExecutionProfile);
-        Assert.Equal(project.RoleId, definition.RootRole);
+        var selections = RoleBindingResolver.SelectForStart(project, new Dictionary<RoleId, ProfileId>(), project.Config.ExecutionStrategy, requireReview: false, requireProve: false);
+        var definition = project.Settings.ToDefinition("do it", [.. selections.Select(s => s.Binding)]);
+        Assert.Equal(project.Defaults.Primary.Id, definition.PrimaryProfile);
+        Assert.Null(definition.WorkerProfile);
     }
 
     [Fact]
@@ -219,7 +313,7 @@ public sealed class ConfigurationTests
         {
             using var harness = new CliHarness(CliHarness.ValidConfig(toolchain: toolchain));
 
-            Assert.Equal("claude-code-local", ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace).ProfileId.Value);
+            Assert.Equal("claude-default", ProjectResolver.Resolve(harness.Workspace, harness.Workspace).Defaults.Primary.Id.Value);
         }
     }
 
@@ -228,7 +322,7 @@ public sealed class ConfigurationTests
     {
         using var harness = new CliHarness(CliHarness.ValidConfig(toolchain: "flutter", extra: "\"allowCommands\": [\"dart format\"],"));
 
-        var policy = ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace).ToolPolicy;
+        var policy = ProjectResolver.Resolve(harness.Workspace, harness.Workspace).Settings.ToolPolicy;
 
         Assert.Contains("Bash(flutter analyze:*)", policy.AllowedTools);
         Assert.Contains("Bash(dart format:*)", policy.AllowedTools);
@@ -236,6 +330,28 @@ public sealed class ConfigurationTests
         Assert.All(ClaudeCodeToolPolicy.BaselineDeniedTools, denied => Assert.Contains(denied, policy.DeniedTools));
         Assert.Contains("Bash(git commit:*)", policy.DeniedTools);
         Assert.DoesNotContain(policy.AllowedTools, tool => tool.Contains("git commit") || tool.Contains("git push"));
+    }
+
+    [Theory]
+    [InlineData("flutter")]
+    [InlineData("dotnet")]
+    [InlineData("custom")]
+    public void Every_toolchain_pre_approves_read_only_git_and_tells_the_agent_that_every_other_git_command_is_refused(string toolchain)
+    {
+        var project = Toolchain.Find(toolchain)!;
+
+        Assert.All(ClaudeCodeToolPolicy.ReadOnlyGitTools, rule => Assert.Contains(rule, project.AllowedTools));
+        Assert.Contains("Git is for inspection only", project.OperatingNotes);
+        Assert.Contains("every other Git command, including `git -C <dir>` and `git --no-pager`, is refused.", project.OperatingNotes);
+    }
+
+    [Fact]
+    public void A_project_cannot_pre_approve_a_prohibited_git_command()
+    {
+        var problems = Problems(Valid.Replace("""["dart format"]""", """["git commit", "git push"]"""));
+
+        Assert.Contains(problems, p => p.Contains("git commit"));
+        Assert.Contains(problems, p => p.Contains("git push"));
     }
 
     [Fact]
@@ -249,7 +365,7 @@ public sealed class ConfigurationTests
         Assert.NotNull(directory);
         var config = ProjectConfigParser.Parse(File.ReadAllText(Path.Combine(directory.FullName, "examples", "agenticworkflow.json")));
 
-        var claude = Assert.Single(config.DefinedProfiles, p => p.Id == config.Profile);
+        var claude = Assert.Single(config.DefinedProfiles, p => p.Id == config.Roles.Primary);
         Assert.Equal("claude-code", claude.Harness);
         Assert.NotNull(claude.Model);
         Assert.NotNull(claude.Reasoning);
@@ -267,8 +383,8 @@ public sealed class ConfigurationTests
     {
         using var harness = new CliHarness(CliHarness.ValidConfig(toolchain: "custom", extra: "\"allowCommands\": [\"make verify\"], \"operatingNotes\": \"Run make verify once.\","));
 
-        var project = ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
-        var policy = project.ToolPolicy;
+        var project = ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
+        var policy = project.Settings.ToolPolicy;
 
         Assert.Equal("custom", project.Toolchain.Id);
         Assert.Equal([.. ClaudeCodeToolPolicy.ReadOnlyGitTools, "Bash(make verify:*)"], policy.AllowedTools);
@@ -277,19 +393,46 @@ public sealed class ConfigurationTests
         Assert.All(ClaudeCodeToolPolicy.BaselineDeniedTools, denied => Assert.Contains(denied, policy.DeniedTools));
         Assert.DoesNotContain("dotnet", project.Toolchain.OperatingNotes, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("flutter", project.Toolchain.OperatingNotes, StringComparison.OrdinalIgnoreCase);
-        Assert.EndsWith("Run make verify once.", project.OperatingNotes, StringComparison.Ordinal);
+        Assert.EndsWith("Run make verify once.", project.Settings.OperatingNotes, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void A_custom_toolchain_still_needs_explicit_verification_and_a_bounded_scope()
+    public void A_custom_toolchain_still_needs_a_stated_verification_list_and_bounded_commands()
     {
         var custom = Valid.Replace("\"flutter\"", "\"custom\"");
-        var noChecks = Problems(System.Text.RegularExpressions.Regex.Replace(custom, @"""verification"": \[.*?\],\s*""scope""", "\"verification\": [], \"scope\"", System.Text.RegularExpressions.RegexOptions.Singleline));
+        var missing = Problems(WithoutVerification(custom, string.Empty));
         var interpreter = Problems(custom.Replace("""["dart format"]""", """["bash -c x"]"""));
 
-        Assert.Contains(noChecks, p => p.Contains("'verification' must list at least one check"));
+        Assert.Contains(missing, p => p.Contains("verification"));
         Assert.Contains(interpreter, p => p.Contains("starts other programs") || p.Contains("must be words"));
     }
+
+    [Fact]
+    public void A_custom_toolchain_may_start_with_no_check_when_a_person_accepts_every_result()
+    {
+        var custom = WithoutVerification(Valid.Replace("\"flutter\"", "\"custom\""), "\"verification\": [],");
+        var judged = custom.Replace("\"version\": 2,", "\"version\": 2, \"acceptance\": \"human\",");
+
+        var config = ProjectConfigParser.Parse(judged);
+        var unjudged = Problems(custom);
+
+        Assert.Empty(config.Verification);
+        Assert.Contains(unjudged, p => p.Contains("'acceptance' must be 'human'"));
+    }
+
+    [Theory]
+    [InlineData("flutter")]
+    [InlineData("dotnet")]
+    public void A_toolchain_with_conventional_checks_still_needs_at_least_one(string toolchain)
+    {
+        var json = WithoutVerification(Valid.Replace("\"flutter\"", $"\"{toolchain}\""), "\"verification\": [],")
+            .Replace("\"version\": 2,", "\"version\": 2, \"acceptance\": \"human\",");
+
+        Assert.Contains(Problems(json), p => p.Contains("'verification' must list at least one check"));
+    }
+
+    private static string WithoutVerification(string json, string replacement)
+        => System.Text.RegularExpressions.Regex.Replace(json, @"""verification"": \[.*?\],\s*(?=""scope"")", replacement, System.Text.RegularExpressions.RegexOptions.Singleline);
 
     [Theory]
     [InlineData("Custom")]
@@ -314,14 +457,20 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
-    public void The_default_claude_tool_policy_is_exactly_what_it_was_before_the_cli()
+    public void The_default_claude_tool_policy_is_what_it_was_before_the_cli_plus_the_refusal_of_the_workflow_s_own_command_line()
     {
         var policy = new ClaudeCodeToolPolicy();
 
         Assert.Equal(
-            ["Bash(dotnet test:*)", "Bash(dotnet build:*)", "Bash(git grep:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git ls-files:*)", "Bash(git log:*)", "Bash(git show:*)"],
+            [
+                "Bash(dotnet test:*)", "Bash(dotnet build:*)",
+                "Bash(git grep:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git ls-files:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git rev-parse:*)", "Bash(git blame:*)",
+                "PowerShell(git grep:*)", "PowerShell(git diff:*)", "PowerShell(git status:*)", "PowerShell(git ls-files:*)", "PowerShell(git log:*)", "PowerShell(git show:*)",
+                "PowerShell(git rev-parse:*)", "PowerShell(git blame:*)",
+            ],
             policy.AllowedTools);
-        Assert.Equal(25, policy.DeniedTools.Count);
+        Assert.Equal(70, policy.DeniedTools.Count);
+        Assert.All(ClaudeCodeToolPolicy.WorkflowCliDeniedTools, rule => Assert.Contains(rule, policy.DeniedTools));
         Assert.Equal("Bash(git add:*)", policy.DeniedTools[0]);
         Assert.Equal("WebSearch", policy.DeniedTools[^1]);
     }
@@ -343,9 +492,9 @@ public sealed class ConfigurationTests
         using var harness = new CliHarness(json);
 
         if (fails)
-            Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace));
+            Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(harness.Workspace, harness.Workspace));
         else
-            ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
+            ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
     }
 
     [Fact]
@@ -353,7 +502,7 @@ public sealed class ConfigurationTests
     {
         using var everywhere = new CliHarness(CliHarness.ValidConfig().Replace("\"src/**\"", "\"**\""));
 
-        Assert.Empty(ProjectResolver.Resolve(everywhere.Workspace, null, everywhere.Workspace).Scope.AllowedPaths);
+        Assert.Empty(ProjectResolver.Resolve(everywhere.Workspace, everywhere.Workspace).Scope.AllowedPaths);
     }
 
     [Fact]
@@ -361,25 +510,13 @@ public sealed class ConfigurationTests
     {
         using var harness = new CliHarness();
 
-        var e = Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace));
+        var e = Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(harness.Workspace, harness.Workspace));
 
         Assert.Contains("No project configuration", e.Problems[0]);
-        Assert.False(File.Exists(Path.Combine(harness.Workspace, ProjectResolver.DefaultConfigFileName)));
+        Assert.False(File.Exists(ProjectConfigLocation.Of(harness.Workspace)));
     }
 
     [Fact]
     public void A_missing_workspace_fails_clearly()
-        => Assert.Contains("does not exist", Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), null, Path.GetTempPath())).Problems[0]);
-
-    [Fact]
-    public void An_explicit_config_path_may_live_outside_the_workspace()
-    {
-        using var harness = new CliHarness();
-        var elsewhere = Path.Combine(harness.Home, "elsewhere.json");
-        File.WriteAllText(elsewhere, CliHarness.ValidConfig());
-
-        var project = ProjectResolver.Resolve(harness.Workspace, elsewhere, harness.Workspace);
-
-        Assert.Equal(elsewhere, project.ConfigPath);
-    }
+        => Assert.Contains("does not exist", Assert.Throws<ConfigurationException>(() => ProjectResolver.Resolve(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), Path.GetTempPath())).Problems[0]);
 }

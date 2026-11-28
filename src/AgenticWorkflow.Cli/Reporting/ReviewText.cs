@@ -25,9 +25,9 @@ internal static class ReviewText
     {
         ReviewStatus.PassedCurrent => "PASS (current)",
         ReviewStatus.PassedStale => "PASS (STALE: the task changed since; historical, it cannot complete the run)",
-        ReviewStatus.ChangesRequired => "CHANGES REQUIRED (the implementer has not answered the findings yet)",
-        ReviewStatus.ChangesRequiredStale => "CHANGES REQUIRED (STALE: the task changed since; a fresh review is due once the work is verified)",
-        _ => task.IsReviewDue ? "none yet (due now: the implementation is verified)" : "none yet (due once the implementation is verified)",
+        ReviewStatus.ChangesRequired => "CHANGES REQUIRED (the working agent has not answered the findings yet)",
+        ReviewStatus.ChangesRequiredStale => "CHANGES REQUIRED (STALE: the task changed since; a fresh review is due after verification)",
+        _ => task.IsReviewDue ? "none yet (due now)" : "none yet (due after verification)",
     };
 
     /// <summary>The header lines of <c>aw status</c> that describe the requirement and the reviewer.</summary>
@@ -47,7 +47,7 @@ internal static class ReviewText
 
         text.AppendLine(task.RoleBindings.TryGetValue(WellKnownRoles.Reviewer, out var binding)
             ? $"Reviewer: profile '{binding.Profile.Id}' (explicitly bound; a fresh conversation for every review)"
-            : "Reviewer: NOT BOUND (no reviewerProfile; the implementer's profile is never used instead)");
+            : "Reviewer: NOT BOUND (no reviewer profile selected; no other role's profile is ever used instead)");
 
         text.AppendLine($"Review: {State(task)}");
 
@@ -68,7 +68,7 @@ internal static class ReviewText
         var cost = $"{Format.Duration(TimeSpan.FromMilliseconds(review.ReviewerMilliseconds))}, {review.ReviewerCommandCount} reviewer command(s){(review.ConfiguredCheckRerun ? ", a configured check was re-run" : ", no configured check re-run")}";
 
         text.AppendLine($"  Review round {review.Round}: {verdict} ({currency})");
-        text.AppendLine($"    reviewer conversation {Short(review.ReviewerSession)}, independent of the implementer's {Short(review.ImplementerSession)}; report {Short(review.ReportHash, 12)}; {cost}");
+        text.AppendLine($"    reviewer conversation {Short(review.ReviewerSession)}, independent of the working conversation {Short(review.WorkingAgentSession)}; report {Short(review.ReportHash, 12)}; {cost}");
         text.AppendLine($"    summary: {Format.Bounded(review.Report.Summary, SummaryLimit)}");
 
         var number = 1;
@@ -95,11 +95,11 @@ internal static class ReviewText
             ReviewStatus.PassedCurrent => task.Acceptance == AcceptanceRequirement.HumanRequired
                 ? "the review passed; the ACCEPT gate is next (REVIEW is never ACCEPT: you still decide)"
                 : "the review passed; the controller completes the run",
-            ReviewStatus.ChangesRequired => "the ORIGINAL implementer repairs the findings (resumed with the findings only), the repair is verified again, then a NEW fresh reviewer reviews",
-            ReviewStatus.PassedStale or ReviewStatus.ChangesRequiredStale => "re-verify the current implementation, then a NEW fresh reviewer reviews it",
+            ReviewStatus.ChangesRequired => "the ORIGINAL working conversation repairs the findings (resumed with the findings only), verification runs on the repair, then a NEW fresh reviewer reviews",
+            ReviewStatus.PassedStale or ReviewStatus.ChangesRequiredStale => "verification runs on the current implementation again, then a NEW fresh reviewer reviews it",
             _ => task.IsReviewDue
-                ? "a fresh independent reviewer reviews the verified implementation"
-                : "implement and verify first, then a fresh independent reviewer reviews",
+                ? "a fresh independent reviewer reviews the current implementation"
+                : "implementation and verification come first, then a fresh independent reviewer reviews",
         };
     }
 

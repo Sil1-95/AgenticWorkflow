@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
 namespace AgenticWorkflow.Runtime.Herdr.Tests;
 
@@ -36,6 +37,9 @@ internal sealed class FakeHerdrCore : IHerdrTransportFactory, IHerdrServerContro
 
     /// <summary>Test code to run on a freshly launched terminal (for example to make it exit at startup, as a failed resume does). Runs before the status is reported.</summary>
     public Action<FakeTerminal>? OnLaunch { get; set; }
+
+    /// <summary>False: the harness never runs the session's hooks, as when a setting or a policy turns them off.</summary>
+    public bool RunsStartHooks { get; set; } = true;
 
     /// <summary>Initial status a freshly launched terminal reports (null: reports nothing).</summary>
     public string? StatusAtLaunch { get; set; } = "idle";
@@ -140,6 +144,9 @@ internal sealed class FakeHerdrCore : IHerdrTransportFactory, IHerdrServerContro
             case "terminal.send":
                 return Send(parameters);
 
+            case "terminal.list":
+                return List(parameters);
+
             case "terminal.read":
                 return new { text = Terminal(parameters).Output, complete = true, how = "screen" };
 
@@ -189,12 +196,29 @@ internal sealed class FakeHerdrCore : IHerdrTransportFactory, IHerdrServerContro
         lock (_gate)
             Terminals[address] = terminal;
 
+        if (RunsStartHooks)
+            RunStartHooks(argv);
+
         OnLaunch?.Invoke(terminal);
 
         if (StatusAtLaunch is not null && terminal.Live)
             terminal.Report(StatusAtLaunch, StatusKindAtLaunch, null);
 
         return terminal.ToJson();
+    }
+
+    /// <summary>What Claude Code does with a session's own settings file when it starts: it runs the start hook named there, which leaves its mark in the channel.</summary>
+    private static void RunStartHooks(string[] argv)
+    {
+        var option = Array.IndexOf(argv, "--settings");
+
+        if (option < 0 || !File.Exists(argv[option + 1]))
+            return;
+
+        using var settings = JsonDocument.Parse(File.ReadAllText(argv[option + 1]));
+
+        if (settings.RootElement.GetProperty("hooks").TryGetProperty("SessionStart", out _))
+            HooksStartedHook.Run(Path.GetDirectoryName(argv[option + 1])!);
     }
 
     private object Send(JsonElement parameters)
@@ -217,6 +241,22 @@ internal sealed class FakeHerdrCore : IHerdrTransportFactory, IHerdrServerContro
             terminal.Report("working", null, null);
 
         return new { turn, status = terminal.Status, started = true };
+    }
+
+    /// <summary>The terminals that carry every label asked for, finished ones included, as the core reports them.</summary>
+    private object List(JsonElement parameters)
+    {
+        var wanted = parameters.TryGetProperty("labels", out var labels)
+            ? labels.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
+            : [];
+
+        return new
+        {
+            terminals = TerminalSnapshot()
+                .Where(t => wanted.All(w => t.Labels.TryGetValue(w.Key, out var value) && value == w.Value))
+                .Select(t => t.ToJson())
+                .ToArray(),
+        };
     }
 
     private FakeTerminal Terminal(JsonElement parameters)
@@ -349,6 +389,9 @@ internal sealed class FakeTerminal(
 {
     public string Address { get; } = address;
 
+    /// <summary>The terminal's program. A test changes it to play Herdr putting another program (a shell) where the launched one was.</summary>
+    public int ProcessId { get; set; } = 1000 + int.Parse(address[1..], System.Globalization.CultureInfo.InvariantCulture);
+
     public string? Name { get; } = name;
 
     public Dictionary<string, string> Labels { get; } = labels;
@@ -412,6 +455,7 @@ internal sealed class FakeTerminal(
         state = Live ? "live" : "finished",
         exit_code = ExitCode,
         reason = Reason,
+        pid = ProcessId,
         turn = Turn,
         labels = Labels,
         status = Status is null ? null : new { app = "claude-code", state = Status, kind = StatusKind, msg = StatusMessage },

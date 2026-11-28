@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using AgenticWorkflow.Execution.Local;
 
 namespace AgenticWorkflow.Cli.Controller;
 
@@ -35,6 +36,7 @@ internal sealed class ProcessControllerLauncher : IControllerLauncher
         start.ArgumentList.Add("serve");
         start.ArgumentList.Add("--background");
         start.Environment[CliEnvironment.HomeVariable] = stateRoot;
+        ProgramSearch.Restore(start.Environment);   // the controller settles this for itself, and its checks get the person's own setting
 
         Directory.CreateDirectory(stateRoot);
 

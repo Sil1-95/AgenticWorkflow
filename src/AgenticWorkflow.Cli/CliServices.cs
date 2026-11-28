@@ -3,6 +3,8 @@ using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.Runtime;
+using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Execution.Local;
 
@@ -25,6 +27,9 @@ internal sealed class CliServices
     /// <summary>True when both input and output are a terminal: only then is a person assumed to be attending without being told so (<c>--interactive</c>).</summary>
     public required bool IsTerminal { get; init; }
 
+    /// <summary>True for work the controller runs: what is written to <see cref="Error"/> then goes into its log, which holds no text of a task, an agent or a path.</summary>
+    public bool IsSupervised { get; init; }
+
     public required string CurrentDirectory { get; init; }
 
     public required Func<string, string?> GetEnvironmentVariable { get; init; }
@@ -34,6 +39,9 @@ internal sealed class CliServices
     public required IAgentRuntimeFactory RuntimeFactory { get; init; }
 
     public required IVerificationRunner Verifier { get; init; }
+
+    /// <summary>A person's local trust in the commands a project defines; nothing of a project runs or is approved for an agent without it.</summary>
+    public required ICommandTrust CommandTrust { get; init; }
 
     public required IImplementationStateProvider Workspace { get; init; }
 
@@ -50,18 +58,20 @@ internal sealed class CliServices
     /// <summary>
     /// The same services for work the controller runs on nobody's console: nothing is written to a terminal (the run's report is its durable state, which clients read), warnings go
     /// to <paramref name="error"/>, no person is assumed to be at a terminal, and the runtime factory and the working directory (where a relative path of a request is resolved)
-    /// may be replaced.
+    /// may be replaced. Each call is one operation of the controller, so it asks the installed harnesses afresh (<see cref="IAgentRuntimeFactory.ForOperation"/>).
     /// </summary>
     public CliServices ForSupervision(TextWriter error, string? currentDirectory = null, IAgentRuntimeFactory? runtimeFactory = null) => new()
     {
         Out = TextWriter.Null,
         Error = error,
         IsTerminal = false,
+        IsSupervised = true,
         CurrentDirectory = currentDirectory ?? CurrentDirectory,
         GetEnvironmentVariable = GetEnvironmentVariable,
         LocalApplicationData = LocalApplicationData,
-        RuntimeFactory = runtimeFactory ?? RuntimeFactory,
+        RuntimeFactory = runtimeFactory ?? RuntimeFactory.ForOperation(),
         Verifier = Verifier,
+        CommandTrust = CommandTrust,
         Workspace = Workspace,
         Clock = Clock,
         Ids = Ids,
@@ -69,23 +79,38 @@ internal sealed class CliServices
         ControllerLauncher = ControllerLauncher,
     };
 
+    /// <summary>What a warning may say about a failure: its message at a terminal, and only its type under supervision, because a message can carry a path or a task's text.</summary>
+    public string Describe(Exception failure) => IsSupervised ? failure.GetType().Name : failure.Message;
+
+    /// <summary>
+    /// How a workspace is observed: Git's working tree, where a configuration change a person saved through <c>aw project update</c> is not part of any task's work
+    /// (<see cref="ProjectConfigLedger"/>).
+    /// </summary>
+    public static IImplementationStateProvider WorkspaceState(Func<string, string?> getEnvironmentVariable, string localApplicationData)
+        => new GitImplementationStateProvider(authorizedChanges: ProjectConfigLedger.For(getEnvironmentVariable, localApplicationData));
+
     public static CliServices Production()
     {
         var environment = new Func<string, string?>(Environment.GetEnvironmentVariable);
+        var localApplicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var clock = new SystemClock();
+
+        var streams = StandardStreams.Open();
 
         return new CliServices
         {
-            Out = Console.Out,
-            Error = Console.Error,
-            Input = Console.In,
+            Out = streams.Out,
+            Error = streams.Error,
+            Input = streams.Input,
             IsTerminal = !Console.IsInputRedirected && !Console.IsOutputRedirected,
             CurrentDirectory = Directory.GetCurrentDirectory(),
             GetEnvironmentVariable = environment,
-            LocalApplicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LocalApplicationData = localApplicationData,
             RuntimeFactory = new HerdrAgentRuntimeFactory(AppContext.BaseDirectory, new ExecutableLocator(environment)),
             Verifier = new LocalVerificationRunner(),
-            Workspace = new GitImplementationStateProvider(),
-            Clock = new SystemClock(),
+            CommandTrust = new LocalCommandTrust(() => RunStore.ResolveRoot(environment, localApplicationData), clock),
+            Workspace = WorkspaceState(environment, localApplicationData),
+            Clock = clock,
             Ids = new GuidIdSource(),
             Notifier = HumanAttentionNotifiers.Select(environment),
         };

@@ -35,7 +35,7 @@ public sealed class TaskLifecycleTests
     [InlineData(WorkflowState.Failed)]
     public void Running_may_move_to_every_other_state(WorkflowState target)
     {
-        var stream = NewLegacyTask();   // structure test: only a legacy history may complete by a plain state change
+        var stream = CompletableTask();
 
         stream.ChangeWorkflowState(target, "because", At(1));
 
@@ -61,7 +61,7 @@ public sealed class TaskLifecycleTests
     [InlineData(WorkflowState.Failed)]
     public void Terminal_states_are_final_for_every_further_transition(WorkflowState terminal)
     {
-        var stream = NewLegacyTask();
+        var stream = CompletableTask();
         stream.ChangeWorkflowState(terminal, "done", At(1));
         var eventCount = stream.Events.Count;
 
@@ -87,7 +87,7 @@ public sealed class TaskLifecycleTests
         Assert.Throws<TaskTerminatedException>(
             () => stream.RecordImplementationRevision(new ImplementationFingerprint("x"), At(2)));
         Assert.Throws<TaskTerminatedException>(
-            () => stream.BindRole(Role("r"), Profile("p"), At(2)));
+            () => stream.BindRole(Role("r"), Profile("p"), At(2), Launch));
         Assert.Throws<TaskTerminatedException>(
             () => stream.ChangeAuthority(AuthorityEnvelope.Empty, "late", At(2)));
         Assert.Throws<TaskTerminatedException>(
@@ -137,9 +137,9 @@ public sealed class TaskLifecycleTests
     public void Completion_boundary_is_independent_of_workflow_state_and_extensible()
     {
         var custom = new CompletionBoundary("staging_deploy");
-        var stream = AsLegacy(TaskStream.Create(TaskOne, "Ship it", custom, T0, new SequentialIdSource(), AcceptanceRequirement.HumanRequired));
+        var stream = TaskStream.Create(TaskOne, "Ship it", custom, T0, new SequentialIdSource());
 
-        stream.ChangeWorkflowState(WorkflowState.Completed, "done", At(1));
+        stream.ChangeWorkflowState(WorkflowState.Cancelled, "done", At(1));
 
         Assert.Equal(custom, stream.State.CompletionBoundary);
         Assert.NotEqual(CompletionBoundary.Deployment, stream.State.CompletionBoundary);

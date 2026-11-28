@@ -4,7 +4,7 @@ namespace AgenticWorkflow.Core.Events;
 
 /// <summary>
 /// One immutable entry of a task's append-only history. <see cref="Sequence"/> is 1-based and gapless within a
-/// task. The envelope is the unit a future persistence layer stores; Core never touches storage.
+/// task. The envelope is the unit the persistence layer stores; Core never touches storage.
 /// </summary>
 public sealed record EventEnvelope
 {

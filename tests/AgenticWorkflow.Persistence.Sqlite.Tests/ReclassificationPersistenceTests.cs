@@ -88,7 +88,7 @@ public sealed class ReclassificationPersistenceTests : IDisposable
         var replayed = (await LoadAndReplayAsync(await _db.OpenStoreAsync(), TaskOne)).State;
 
         Assert.Equal(resumed.State, replayed);
-        Assert.True(replayed.HasCurrentPassingVerification);
+        Assert.True(replayed.HasCurrentJudgeableVerification);
         Assert.Null(replayed.ActiveReclassification);
     }
 

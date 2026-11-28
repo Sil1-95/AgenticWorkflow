@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Core.Revisions;
@@ -12,9 +13,10 @@ namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 /// it writes one small record into the controller-owned channel and nothing else. It always exits 0, so it can never approve, deny, block or alter a
 /// tool, replace its output, or add anything to the model's context.
 /// <para>
-/// The one exception to "prints nothing" is the clarification tool: when the session was given it and the agent of THIS session calls it with a
-/// well-formed question, the handler records the question and prints the harness's structured "stop this turn" answer
-/// (<c>{"continue":false}</c>), so the agent stops where it asked instead of working on. It still decides no permission and alters no tool result.
+/// The one exception to "prints nothing" is a workflow tool that ends the turn (a question, a proposal, a report): when the session was given it and the agent
+/// of THIS session calls it with a well-formed value, the handler records it and prints the harness's structured "stop this turn" answer
+/// (<c>{"continue":false}</c>), so the agent stops where it asked instead of working on. It still decides no permission and alters no tool result; refusing a
+/// tool before it runs is the separate <see cref="ToolGuardHook"/>.
 /// </para>
 /// <para>
 /// Cost: a record per command-tool event and one per tool batch. The only expensive work is capturing the implementation
@@ -38,6 +40,14 @@ public static class ClaudeHookHandler
     private const string StopTurnForProof = "{\"continue\":false,\"stopReason\":\"The prover submitted its proof; AgenticWorkflow recorded it.\"}";
 
     private const string StopTurnForHow = "{\"continue\":false,\"stopReason\":\"The agent proposed a HOW; AgenticWorkflow recorded it.\"}";
+
+    private const string StopTurnForDelegation = "{\"continue\":false,\"stopReason\":\"The Primary asked to delegate execution; the AgenticWorkflow controller decides what happens next.\"}";
+
+    private const string StopTurnForHandback = "{\"continue\":false,\"stopReason\":\"The Worker handed the delegated work back; AgenticWorkflow recorded it.\"}";
+
+    private const string StopTurnForNoChange = "{\"continue\":false,\"stopReason\":\"The agent concluded that no project change is required; AgenticWorkflow recorded it.\"}";
+
+    private const string StopTurnForContract = "{\"continue\":false,\"stopReason\":\"The agent submitted its Proof Contract; the AgenticWorkflow controller records it and continues.\"}";
 
     /// <returns>Always 0: the handler must never fail a tool.</returns>
     public static async Task<int> RunAsync(
@@ -82,8 +92,17 @@ public static class ClaudeHookHandler
                 await (stdout ?? Console.Out).WriteLineAsync(StopTurnForReview).ConfigureAwait(false);
             else if (record.Kind == ClaudeEvidenceFormat.KindProof)
                 await (stdout ?? Console.Out).WriteLineAsync(StopTurnForProof).ConfigureAwait(false);
+            else if (record.Kind == ClaudeEvidenceFormat.KindDelegation)
+                await (stdout ?? Console.Out).WriteLineAsync(StopTurnForDelegation).ConfigureAwait(false);
+            else if (record.Kind == ClaudeEvidenceFormat.KindHandback)
+                await (stdout ?? Console.Out).WriteLineAsync(StopTurnForHandback).ConfigureAwait(false);
+            else if (record.Kind == ClaudeEvidenceFormat.KindNoChange)
+                await (stdout ?? Console.Out).WriteLineAsync(StopTurnForNoChange).ConfigureAwait(false);
+            else if (record.Kind == ClaudeEvidenceFormat.KindProveRequest && ImplementationLock.IsSet(directory))
+                await (stdout ?? Console.Out).WriteLineAsync(StopTurnForContract).ConfigureAwait(false);
 
-            // A review REQUEST and a Proof Contract are deliberately not here: they are additive and the agent keeps working.
+            // A review REQUEST is deliberately not here, nor a Proof Contract of an unlocked session: they are additive and the agent keeps working. A locked session
+            // can do nothing more until the controller has recorded its contract.
         }
         catch (Exception)
         {
@@ -139,6 +158,9 @@ public static class ClaudeHookHandler
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.ReviewToolFullName => ReviewRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.ProveRequestToolFullName => ProveRequestRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.ProofToolFullName => ProofRecord(config, root, clock),
+                "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.DelegationToolFullName => DelegationRecord(config, root, clock),
+                "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.HandbackToolFullName => HandbackRecord(config, root, clock),
+                "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.NoChangeToolFullName => NoChangeRecord(config, root, clock),
                 "PostToolUse" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolSuccess, clock),
                 "PostToolUseFailure" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolFailure, clock),
                 "PostToolBatch" => await BatchRecordAsync(config, root, state, clock, cancellationToken).ConfigureAwait(false),
@@ -311,6 +333,83 @@ public static class ClaudeHookHandler
     }
 
     /// <summary>
+    /// The record of the Primary's delegation: written only for a session that was given the tool, by the session that owns the channel, and only for a well-formed,
+    /// bounded delegation. Anything else becomes a problem record, which the controller never reads as a delegation and which does not stop the turn.
+    /// </summary>
+    private static RawEvent DelegationRecord(ChannelConfig config, JsonElement root, Stopwatch clock)
+    {
+        if (!config.Delegation)
+            return Problem(config, "unexpected_delegation: this session was not given the delegation tool", clock);
+
+        if (!root.TryGetProperty("tool_input", out var input) || !ClaudeClarificationServer.TryReadDelegation(input, config.DelegationReason, out var delegation, out _))
+            return Problem(config, $"malformed_delegation: {Truncate(root.TryGetProperty("tool_input", out _) ? "invalid tool input" : "no tool input", 80)}", clock);
+
+        return new RawEvent
+        {
+            RunId = config.RunId,
+            Kind = ClaudeEvidenceFormat.KindDelegation,
+            AtTicks = DateTime.UtcNow.Ticks,
+            SessionId = config.SessionId,
+            PromptId = Text(root, "prompt_id"),
+            AgentId = Text(root, "agent_id"),
+            ToolUseId = Text(root, "tool_use_id"),
+            ToolName = ClaudeEvidenceFormat.DelegationToolFullName,
+            Brief = delegation.Brief,
+            Category = delegation.Category is { } category ? DelegationReasonNames.Of(category) : null,
+            Reason = delegation.Rationale,
+            HandlerMs = clock.ElapsedMilliseconds,
+        };
+    }
+
+    /// <summary>The record of the Worker's handback, under the same rules as a delegation.</summary>
+    private static RawEvent HandbackRecord(ChannelConfig config, JsonElement root, Stopwatch clock)
+    {
+        if (!config.Handback)
+            return Problem(config, "unexpected_handback: this session was not given the handback tool", clock);
+
+        if (!root.TryGetProperty("tool_input", out var input) || !ClaudeClarificationServer.TryReadHandback(input, out var reason, out _))
+            return Problem(config, $"malformed_handback: {Truncate(root.TryGetProperty("tool_input", out _) ? "invalid tool input" : "no tool input", 80)}", clock);
+
+        return new RawEvent
+        {
+            RunId = config.RunId,
+            Kind = ClaudeEvidenceFormat.KindHandback,
+            AtTicks = DateTime.UtcNow.Ticks,
+            SessionId = config.SessionId,
+            PromptId = Text(root, "prompt_id"),
+            AgentId = Text(root, "agent_id"),
+            ToolUseId = Text(root, "tool_use_id"),
+            ToolName = ClaudeEvidenceFormat.HandbackToolFullName,
+            Reason = reason,
+            HandlerMs = clock.ElapsedMilliseconds,
+        };
+    }
+
+    /// <summary>The record of the Primary's no-change conclusion, under the same rules as a delegation.</summary>
+    private static RawEvent NoChangeRecord(ChannelConfig config, JsonElement root, Stopwatch clock)
+    {
+        if (!config.NoChange)
+            return Problem(config, "unexpected_no_change: this session was not given the no-change tool", clock);
+
+        if (!root.TryGetProperty("tool_input", out var input) || !ClaudeClarificationServer.TryReadNoChange(input, out var report, out _))
+            return Problem(config, $"malformed_no_change: {Truncate(root.TryGetProperty("tool_input", out _) ? "invalid tool input" : "no tool input", 80)}", clock);
+
+        return new RawEvent
+        {
+            RunId = config.RunId,
+            Kind = ClaudeEvidenceFormat.KindNoChange,
+            AtTicks = DateTime.UtcNow.Ticks,
+            SessionId = config.SessionId,
+            PromptId = Text(root, "prompt_id"),
+            AgentId = Text(root, "agent_id"),
+            ToolUseId = Text(root, "tool_use_id"),
+            ToolName = ClaudeEvidenceFormat.NoChangeToolFullName,
+            NoChange = new RawNoChange { Category = NoChangeText.CategoryName(report.Category), Rationale = report.Rationale, Evidence = report.Evidence },
+            HandlerMs = clock.ElapsedMilliseconds,
+        };
+    }
+
+    /// <summary>
     /// The record of the independent reviewer's report: written only for a session that was given the review tool, by the session that owns the channel, and only
     /// for a well-formed report within the bounds Core enforces. Anything else becomes a problem record, which the controller never reads as a report and which does not
     /// stop the turn (so the reviewer can correct it).
@@ -345,8 +444,8 @@ public static class ClaudeHookHandler
     }
 
     /// <summary>
-    /// The record of the implementer's Proof Contract: written only for a session that was given the tool, by the session that owns the channel, and only for a
-    /// well-formed contract within the bounds Core enforces. Anything else becomes a problem record. It never stops the turn.
+    /// The record of the working agent's Proof Contract: written only for a session that was given the tool, by the session that owns the channel, and only for a
+    /// well-formed contract within the bounds Core enforces. Anything else becomes a problem record. It stops the turn only of a locked session.
     /// </summary>
     private static RawEvent ProveRequestRecord(ChannelConfig config, JsonElement root, Stopwatch clock)
     {

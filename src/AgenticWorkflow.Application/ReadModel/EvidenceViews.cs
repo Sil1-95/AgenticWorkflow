@@ -14,7 +14,7 @@ public sealed record ReviewView
     /// <summary>True when the requirement asks nothing more: not required, or a current review passed.</summary>
     public required bool IsSatisfied { get; init; }
 
-    /// <summary>The profile the reviewer role is bound to; null when it is unbound (the implementer's profile is never used instead).</summary>
+    /// <summary>The profile the reviewer role is bound to; null when it is unbound (the working agent's profile is never used instead).</summary>
     public required string? ReviewerProfile { get; init; }
 
     /// <summary>The agent's own requests for a review, oldest first.</summary>
@@ -61,10 +61,10 @@ public sealed record ReviewRoundView
 
     public required string ReviewerProfile { get; init; }
 
-    /// <summary>The reviewer's own native conversation: never the implementer's, never an earlier reviewer's.</summary>
+    /// <summary>The reviewer's own native conversation: never the working agent's, never an earlier reviewer's.</summary>
     public required string ReviewerSession { get; init; }
 
-    public required string ImplementerSession { get; init; }
+    public required string WorkingAgentSession { get; init; }
 
     public required int SemanticOrdinal { get; init; }
 
@@ -104,7 +104,7 @@ public sealed record ProofView
     /// <summary>True when a fresh prover is due now.</summary>
     public required bool IsDue { get; init; }
 
-    /// <summary>True when PROVE is required and the implementer owes a Proof Contract for the current semantic revision.</summary>
+    /// <summary>True when PROVE is required and the working agent owes a Proof Contract for the current semantic revision.</summary>
     public required bool IsContractMissing { get; init; }
 
     /// <summary>True when the requirement asks nothing more: not required, or a current proof passed.</summary>
@@ -184,10 +184,10 @@ public sealed record ProofRoundView
 
     public required string ProverProfile { get; init; }
 
-    /// <summary>The prover's own native conversation: never the implementer's, never a reviewer's, never an earlier prover's.</summary>
+    /// <summary>The prover's own native conversation: never the working agent's, never a reviewer's, never an earlier prover's.</summary>
     public required string ProverSession { get; init; }
 
-    public required string ImplementerSession { get; init; }
+    public required string WorkingAgentSession { get; init; }
 
     public required int SemanticOrdinal { get; init; }
 

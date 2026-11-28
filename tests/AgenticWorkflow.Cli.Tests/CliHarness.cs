@@ -5,6 +5,8 @@ using AgenticWorkflow.Cli;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.Runtime;
+using AgenticWorkflow.Cli.State;
+using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Execution.Local;
@@ -12,13 +14,33 @@ using AgenticWorkflow.Execution.Local;
 namespace AgenticWorkflow.Cli.Tests;
 
 /// <summary>A scripted <see cref="IAgentRuntime"/>: what each turn does to the workspace and how it ends is decided by the test. No model, no Herdr.</summary>
-internal sealed class ScriptedRuntime : IAgentRuntime
+internal sealed class ScriptedRuntime : IAgentRuntime, IImplementationGuard
 {
+    private readonly HashSet<AgentSessionId> _locked = [];
+
+    /// <summary>For every working agent's prompt, in order, whether its session was locked against changes. A scripted turn reads it to stand for a harness that refuses edits.</summary>
+    public List<bool> LockedPrompts { get; } = [];
+
+    /// <summary>True while the working agent's last prompt was sent to a locked session.</summary>
+    public bool IsLocked => LockedPrompts.Count > 0 && LockedPrompts[^1];
+
+    public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose) => true;
+
+    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    {
+        if (locked)
+            _locked.Add(session);
+        else
+            _locked.Remove(session);
+
+        return Task.CompletedTask;
+    }
+
     public List<AgentSessionRequest> StartRequests { get; } = [];
 
     public List<string> Prompts { get; } = [];
 
-    /// <summary>What was sent to the independent reviewer sessions, in order; the implementer's prompts stay in <see cref="Prompts"/>.</summary>
+    /// <summary>What was sent to the independent reviewer sessions, in order; the working agent's prompts stay in <see cref="Prompts"/>.</summary>
     public List<string> ReviewerPrompts { get; } = [];
 
     /// <summary>Called for each turn of an independent reviewer session, with the workspace path. It is where a test makes the reviewer touch the workspace or fail.</summary>
@@ -35,8 +57,14 @@ internal sealed class ScriptedRuntime : IAgentRuntime
     /// <summary>Called for turn 1, 2, ... with the workspace path. Return the turn's outcome.</summary>
     public Func<int, string, CancellationToken, Task<AgentTurnOutcome>> Turn { get; set; } = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
 
+    /// <summary>The workspace of a runtime that has only resumed sessions, as one continuing a run recorded elsewhere does.</summary>
+    public string? ResumedWorkspace { get; set; }
+
     /// <summary>When set, starting the session fails like a runtime that never became ready.</summary>
     public Exception? StartFailure { get; set; }
+
+    /// <summary>Why the session asked for cannot be launched, or null: a profile whose harness cannot be run. Such a session never starts and is not counted.</summary>
+    public Func<AgentSessionRequest, string?>? LaunchProblem { get; set; }
 
     /// <summary>Called while a session starts, with the request: where a test plays a harness that needs a person before it is ready (it may use <see cref="AgentSessionRequest.StartupInteractions"/>).</summary>
     public Func<AgentSessionRequest, CancellationToken, Task>? OnStart { get; set; }
@@ -45,7 +73,10 @@ internal sealed class ScriptedRuntime : IAgentRuntime
     private int _reviewers;
     private int _provers;
 
-    /// <summary>The scripted id of a reviewer session; an implementer session is always <c>scripted-1</c>.</summary>
+    /// <summary>The id of a Worker's session. Its prompts and turns are the working agents' (<see cref="Prompts"/>, <see cref="Turn"/>).</summary>
+    public const string WorkerSession = "scripted-worker";
+
+    /// <summary>The scripted id of a reviewer session; the Primary's session is always <c>scripted-1</c>.</summary>
     public static bool IsReviewer(AgentSessionId session) => session.Value.StartsWith(ReviewerSessionPrefix, StringComparison.Ordinal);
 
     public const string ReviewerSessionPrefix = "scripted-review-";
@@ -65,6 +96,9 @@ internal sealed class ScriptedRuntime : IAgentRuntime
 
     public async Task<AgentSessionId> StartSessionAsync(AgentSessionRequest request, CancellationToken cancellationToken = default)
     {
+        if (LaunchProblem?.Invoke(request) is { } problem)
+            throw new AgentRuntimeException(problem);
+
         StartRequests.Add(request);
 
         if (StartFailure is { } failure)
@@ -77,6 +111,7 @@ internal sealed class ScriptedRuntime : IAgentRuntime
         {
             AgentSessionPurpose.Review => $"{ReviewerSessionPrefix}{++_reviewers}",
             AgentSessionPurpose.Prove => $"{ProverSessionPrefix}{++_provers}",
+            AgentSessionPurpose.Worker => WorkerSession,
             _ => "scripted-1",
         });
     }
@@ -85,11 +120,14 @@ internal sealed class ScriptedRuntime : IAgentRuntime
     {
         (IsReviewer(session) ? ReviewerPrompts : IsProver(session) ? ProverPrompts : Prompts).Add(prompt);
 
+        if (!IsReviewer(session) && !IsProver(session))
+            LockedPrompts.Add(_locked.Contains(session));
+
         return Task.FromResult(new AgentTurnNumber(++_turns));
     }
 
     public Task<AgentTurnOutcome> WaitForTurnAsync(AgentSessionId session, AgentTurnNumber turn, TimeSpan timeout, CancellationToken cancellationToken = default)
-        => (IsReviewer(session) ? ReviewerTurn : IsProver(session) ? ProverTurn : Turn)(turn.Value, StartRequests[0].WorkspacePath, cancellationToken);
+        => (IsReviewer(session) ? ReviewerTurn : IsProver(session) ? ProverTurn : Turn)(turn.Value, StartRequests.FirstOrDefault()?.WorkspacePath ?? ResumedWorkspace!, cancellationToken);
 
     public Task StopSessionAsync(AgentSessionId session, CancellationToken cancellationToken = default)
     {
@@ -107,6 +145,10 @@ internal sealed class ScriptedConversations(ScriptedRuntime runtime) : IAgentCon
     public const string RuntimeKind = "scripted";
 
     public const string FirstReference = "scripted-conversation-1";
+
+    public const string WorkerReference = "scripted-worker-conversation";
+
+    private readonly Dictionary<AgentSessionId, AgentConversationRef> _resumed = [];
 
     public List<(AgentSessionRequest Request, AgentConversationRef Conversation)> Resumes { get; } = [];
 
@@ -131,16 +173,28 @@ internal sealed class ScriptedConversations(ScriptedRuntime runtime) : IAgentCon
             return new AgentConversationRef(prover.Profile, RuntimeKind, $"scripted-conversation-of-{session.Value}");
         }
 
-        return runtime.StartRequests.Count == 0 ? null : new AgentConversationRef(runtime.StartRequests[0].Profile, RuntimeKind, FirstReference);
+        // a resumed session is the conversation it was attached to
+        if (_resumed.TryGetValue(session, out var resumed))
+            return resumed;
+
+        if (session.Value == ScriptedRuntime.WorkerSession)
+            return new AgentConversationRef(runtime.StartRequests.First(r => r.Purpose == AgentSessionPurpose.Worker).Profile, RuntimeKind, WorkerReference);
+
+        var start = runtime.StartRequests.FirstOrDefault(r => r.Purpose == AgentSessionPurpose.Primary);
+        return start is null ? null : new AgentConversationRef(start.Profile, RuntimeKind, FirstReference);
     }
 
     public Task<AgentSessionId> ResumeSessionAsync(AgentSessionRequest request, AgentConversationRef conversation, CancellationToken cancellationToken = default)
     {
         Resumes.Add((request, conversation));
+        runtime.ResumedWorkspace ??= request.WorkspacePath;
 
-        return ResumeFailure is { } failure
-            ? Task.FromException<AgentSessionId>(failure)
-            : Task.FromResult(new AgentSessionId("scripted-resumed"));
+        if (ResumeFailure is { } failure)
+            return Task.FromException<AgentSessionId>(failure);
+
+        var session = new AgentSessionId(request.Purpose == AgentSessionPurpose.Worker ? "scripted-worker-resumed" : "scripted-resumed");
+        _resumed[session] = conversation;
+        return Task.FromResult(session);
     }
 }
 
@@ -184,7 +238,7 @@ internal sealed class ScriptedSignals : IAgentSignalSource
     public Task<IReadOnlyList<AgentReviewSubmission>> CollectReviewSubmissionsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AgentReviewSubmission>>(ReviewByCall.TryGetValue(++_reviewCollected, out var submission) ? [submission] : []);
 
-    /// <summary>The review request the agent raised in the n-th implementer turn collected (1-based across the run's processes), if any.</summary>
+    /// <summary>The review request the agent raised in the n-th working agent turn collected (1-based across the run's processes), if any.</summary>
     public Dictionary<int, AgentReviewRequestSignal> ReviewRequestByTurn { get; } = [];
 
     private int _reviewRequestCollected;
@@ -192,7 +246,7 @@ internal sealed class ScriptedSignals : IAgentSignalSource
     public Task<IReadOnlyList<AgentReviewRequestSignal>> CollectReviewRequestsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AgentReviewRequestSignal>>(ReviewRequestByTurn.TryGetValue(++_reviewRequestCollected, out var signal) ? [signal] : []);
 
-    /// <summary>The Proof Contract the agent submitted in the n-th implementer turn collected (1-based across the run's processes), if any.</summary>
+    /// <summary>The Proof Contract the agent submitted in the n-th working agent turn collected (1-based across the run's processes), if any.</summary>
     public Dictionary<int, AgentProveRequestSignal> ProveRequestByTurn { get; } = [];
 
     private int _proveRequestCollected;
@@ -209,6 +263,30 @@ internal sealed class ScriptedSignals : IAgentSignalSource
         => Task.FromResult<IReadOnlyList<AgentProofSubmission>>(ProofByCall.TryGetValue(++_proofCollected, out var submission) ? [submission] : []);
 
     public bool CanSignal(ProfileId profile) => true;
+
+    /// <summary>The delegation the Primary raised in the n-th Primary turn collected (1-based across the run's processes), if any.</summary>
+    public Dictionary<int, AgentDelegationSignal> DelegationByTurn { get; } = [];
+
+    private int _delegationCollected;
+
+    public Task<IReadOnlyList<AgentDelegationSignal>> CollectDelegationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentDelegationSignal>>(DelegationByTurn.TryGetValue(++_delegationCollected, out var signal) ? [signal] : []);
+
+    /// <summary>The handback the Worker raised in the n-th Worker turn collected (1-based across the run's processes), if any.</summary>
+    public Dictionary<int, AgentHandbackSignal> HandbackByTurn { get; } = [];
+
+    private int _handbackCollected;
+
+    public Task<IReadOnlyList<AgentHandbackSignal>> CollectHandbacksAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentHandbackSignal>>(HandbackByTurn.TryGetValue(++_handbackCollected, out var signal) ? [signal] : []);
+
+    /// <summary>The no-change conclusion the Primary raised in the n-th Primary turn collected (1-based across the run's processes), if any.</summary>
+    public Dictionary<int, AgentNoChangeSignal> NoChangeByTurn { get; } = [];
+
+    private int _noChangeCollected;
+
+    public Task<IReadOnlyList<AgentNoChangeSignal>> CollectNoChangeReportsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AgentNoChangeSignal>>(NoChangeByTurn.TryGetValue(++_noChangeCollected, out var signal) ? [signal] : []);
 
     public Task<IReadOnlyList<AgentWhatSignal>> CollectWhatProposalsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AgentWhatSignal>>(WhatByTurn.TryGetValue(++_whatCollected, out var signal) ? [signal] : []);
@@ -232,7 +310,8 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
 
     public int Disposed { get; private set; }
 
-    public List<ResolvedProject> Projects { get; } = [];
+    /// <summary>The execution settings each host was created with, one entry per host created: the run's recorded ones.</summary>
+    public List<RunSettings> Settings { get; } = [];
 
     /// <summary>Prerequisites to report; empty means everything is present.</summary>
     public List<Prerequisite> Unmet { get; } = [];
@@ -253,8 +332,21 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
         return Task.FromResult(OrphanStopSucceeds);
     }
 
-    public IReadOnlyList<Prerequisite> CheckPrerequisites(ResolvedProject project)
-        => Unmet.Count > 0 ? Unmet : [new Prerequisite("scripted runtime", "in-memory", null)];
+    /// <summary>Harnesses whose program is missing, with what is reported about each; a check that does not ask about one never sees it.</summary>
+    public Dictionary<string, string> MissingHarnesses { get; } = [];
+
+    /// <summary>Profiles whose harness cannot honour them, with what is wrong: refused when checked, and when a session of one is wanted.</summary>
+    public Dictionary<string, string> UnlaunchableProfiles { get; } = [];
+
+    public IReadOnlyList<Prerequisite> CheckPrerequisites(IReadOnlyCollection<string> harnesses)
+    {
+        if (Unmet.Count > 0)
+            return Unmet;
+
+        var missing = harnesses.Where(MissingHarnesses.ContainsKey).Select(h => new Prerequisite(h, null, MissingHarnesses[h])).ToList();
+
+        return missing.Count > 0 ? missing : [new Prerequisite("scripted runtime", "in-memory", null)];
+    }
 
     /// <summary>What each runtime was asked to launch, one entry per host created: the run's recorded bindings.</summary>
     public List<RunBindings> Launches { get; } = [];
@@ -262,18 +354,35 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
     /// <summary>What <see cref="ValidateExecution"/> reports for every execution configuration; empty means the scripted runtime honours anything its harness supports.</summary>
     public List<string> ExecutionProblems { get; } = [];
 
+    /// <summary>What <see cref="DescribeHarnesses"/> answers.</summary>
+    public IReadOnlyList<HarnessCapabilities> Catalogs { get; set; } = [];
+
+    public IReadOnlyList<HarnessCapabilities> DescribeHarnesses() => Catalogs;
+
     public IReadOnlyList<string> ValidateExecution(ProfileId profile, ExecutionConfiguration execution)
         => ExecutionProblems.Count > 0
             ? [.. ExecutionProblems]
+            : UnlaunchableProfiles.TryGetValue(profile.Value, out var problem) ? [problem]
             : Harnesses.IsSupported(execution.Harness) ? [] : [$"harness '{execution.Harness}' is not supported"];
 
-    public AgentRuntimeHost Create(ResolvedProject project, TaskId runId, RunBindings bindings)
-    {
-        Created++;
-        Projects.Add(project);
-        Launches.Add(bindings);
+    /// <summary>Where each host was asked to show its agents, one entry per host created; null is "in an isolated core".</summary>
+    public List<RunDisplayRecord?> Displays { get; } = [];
 
-        return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession);
+    /// <summary>When set, creating a host fails with this, as an unforeseen failure of the real runtime would.</summary>
+    public Exception? CreateFailure { get; set; }
+
+    public AgentRuntimeHost Create(RunSettings settings, TaskId runId, RunBindings bindings, RunDisplayRecord? display = null)
+    {
+        if (CreateFailure is { } failure)
+            throw failure;
+
+        Created++;
+        Settings.Add(settings);
+        Launches.Add(bindings);
+        Displays.Add(display);
+        Runtime.LaunchProblem = request => UnlaunchableProfiles.GetValueOrDefault(request.Profile.Value);
+
+        return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession, Runtime);
     }
 
     private sealed class Owner(ScriptedRuntimeFactory factory) : IAsyncDisposable
@@ -284,6 +393,18 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
             return ValueTask.CompletedTask;
         }
     }
+}
+
+/// <summary>Every project's commands are trusted already.</summary>
+internal sealed class TrustingCommandTrust : ICommandTrust
+{
+    public CommandTrustStatus StatusOf(string workspace, CommandPolicy policy) => new(policy.IsEmpty ? CommandTrustState.NotRequired : CommandTrustState.Trusted);
+
+    public void Approve(string workspace, CommandPolicy policy)
+    {
+    }
+
+    public int Revoke(string workspace) => 0;
 }
 
 /// <summary>
@@ -321,6 +442,52 @@ internal sealed class RecordingNotifier(Func<string> console) : IHumanAttentionN
 }
 
 /// <summary>
+/// The console of a test. The command under test writes it, from its background work too (a desktop notification's outcome), while the test or a test double may be
+/// reading it, so every access is serialized as the process console's own writer serializes writes: a plain <see cref="StringWriter"/> read during a write throws.
+/// </summary>
+internal sealed class TestConsole : StringWriter
+{
+    private readonly object _gate = new();
+
+    public override void Write(char value)
+    {
+        lock (_gate)
+            base.Write(value);
+    }
+
+    public override void Write(char[] buffer, int index, int count)
+    {
+        lock (_gate)
+            base.Write(buffer, index, count);
+    }
+
+    public override void Write(string? value)
+    {
+        lock (_gate)
+            base.Write(value);
+    }
+
+    public override void WriteLine(string? value)
+    {
+        lock (_gate)
+            base.WriteLine(value);
+    }
+
+    public override string ToString()
+    {
+        lock (_gate)
+            return base.ToString();
+    }
+
+    /// <summary>Forgets what was written so far.</summary>
+    public void Clear()
+    {
+        lock (_gate)
+            GetStringBuilder().Clear();
+    }
+}
+
+/// <summary>
 /// A real Git repository plus a disposable state home, wired into the real CLI composition with every part real except the agent runtime:
 /// real SQLite event stream, real Git implementation fingerprints, real <see cref="LocalVerificationRunner"/>, real command code.
 /// </summary>
@@ -352,16 +519,16 @@ internal sealed class CliHarness : IDisposable
         Git("commit", "-q", "-m", "initial");
 
         if (config is not null)
-            Write(ProjectResolver.DefaultConfigFileName, config);
+            Write(ProjectControlFiles.ConfigPath, config);
     }
 
     public string Workspace { get; }
 
     public string Home { get; }
 
-    public StringWriter Out { get; } = new();
+    public TestConsole Out { get; } = new();
 
-    public StringWriter Error { get; } = new();
+    public TestConsole Error { get; } = new();
 
     /// <summary>What the CLI reads as standard input (only <c>aw ctl send</c> reads it).</summary>
     public TextReader Input { get; set; } = TextReader.Null;
@@ -370,6 +537,20 @@ internal sealed class CliHarness : IDisposable
     public bool IsTerminal { get; set; }
 
     public ScriptedRuntimeFactory Factory { get; } = new();
+
+    /// <summary>The runtime factory composed instead of <see cref="Factory"/>, for a test about the factory itself.</summary>
+    public IAgentRuntimeFactory? RuntimeFactory { get; set; }
+
+    /// <summary>Whose commands are trusted. Most tests are about the work of a project the person trusted; <see cref="UseLocalCommandTrust"/> puts the real record in its place.</summary>
+    public ICommandTrust CommandTrust { get; private set; } = new TrustingCommandTrust();
+
+    /// <summary>The trust record the product keeps, in this harness's state home: nothing is trusted until a test trusts it.</summary>
+    public CliHarness UseLocalCommandTrust()
+    {
+        CommandTrust = new LocalCommandTrust(() => Home, new SystemClock());
+
+        return this;
+    }
 
     /// <summary>The desktop-notification seam: records instead of showing anything.</summary>
     public RecordingNotifier Notifier { get; }
@@ -380,17 +561,30 @@ internal sealed class CliHarness : IDisposable
     /// <summary>Environment seen by the CLI. <c>AGENTICWORKFLOW_HOME</c> points at the disposable home unless a test removes it.</summary>
     public Dictionary<string, string?> Environment { get; } = [];
 
+    /// <summary>The profile <see cref="ValidConfig"/> defines and selects for the Primary unless a test says otherwise.</summary>
+    public const string DefaultProfile = "claude-default";
+
+    private const string DefaultProfiles = """{ "claude-default": { "harness": "claude-code" } }""";
+
     /// <summary>
-    /// A valid project config. The acceptance policy is stated explicitly (default <c>human</c>: most CLI tests exercise the ACCEPT gate; the product default is
+    /// A valid project config. A Reviewer or Prover has a default only when one is named. The acceptance policy is stated explicitly (default <c>human</c>: most CLI tests exercise the ACCEPT gate; the product default is
     /// <c>none</c>, covered by <c>AcceptancePolicyCliTests</c>). Pass <c>null</c> to omit the member and get the product default.
     /// </summary>
-    public static string ValidConfig(string toolchain = "dotnet", string profile = "claude-code-local", int maxTurns = 3, string extra = "", string? acceptance = "human")
+    public static string ValidConfig(
+        string toolchain = "dotnet",
+        string profile = DefaultProfile,
+        int maxTurns = 3,
+        string extra = "",
+        string? acceptance = "human",
+        string? reviewer = null,
+        string? prover = null,
+        string profiles = DefaultProfiles)
         => $$"""
             {
-              "version": 1,
+              "version": 2,
               {{(acceptance is null ? string.Empty : $"\"acceptance\": \"{acceptance}\",")}}
-              "role": "root",
-              "profile": "{{profile}}",
+              "roles": {{Roles(profile, reviewer, prover)}},
+              "profiles": {{profiles}},
               "toolchain": "{{toolchain}}",
               "maxTurns": {{maxTurns}},
               {{extra}}
@@ -401,12 +595,24 @@ internal sealed class CliHarness : IDisposable
             }
             """;
 
+    private static string Roles(string primary, string? reviewer, string? prover)
+    {
+        var selected = new[] { ("primary", primary), ("reviewer", reviewer), ("prover", prover) }
+            .Where(role => role.Item2 is not null)
+            .Select(role => $"\"{role.Item1}\": \"{role.Item2}\"");
+
+        return $"{{ {string.Join(", ", selected)} }}";
+    }
+
     public CliServices Services(TextWriter? output = null, TextWriter? error = null)
     {
         Environment.TryAdd(CliEnvironment.HomeVariable, Home);
 
         // The optional timing diagnostic writes to stderr; a developer's own shell setting must not leak into tests that assert on it. A test can still set it.
         Environment.TryAdd(CliEnvironment.TimingVariable, null);
+
+        var environment = new Func<string, string?>(name => Environment.TryGetValue(name, out var value) ? value : System.Environment.GetEnvironmentVariable(name));
+        var localApplicationData = Path.Combine(_root, "localappdata");
 
         return new CliServices
         {
@@ -415,11 +621,12 @@ internal sealed class CliHarness : IDisposable
             Input = Input,
             IsTerminal = IsTerminal,
             CurrentDirectory = Workspace,
-            GetEnvironmentVariable = name => Environment.TryGetValue(name, out var value) ? value : System.Environment.GetEnvironmentVariable(name),
-            LocalApplicationData = Path.Combine(_root, "localappdata"),
-            RuntimeFactory = Factory,
+            GetEnvironmentVariable = environment,
+            LocalApplicationData = localApplicationData,
+            RuntimeFactory = RuntimeFactory ?? Factory,
             Verifier = new LocalVerificationRunner(),
-            Workspace = new GitImplementationStateProvider(),
+            CommandTrust = CommandTrust,
+            Workspace = CliServices.WorkspaceState(environment, localApplicationData),
             Clock = new SystemClock(),
             Ids = new GuidIdSource(),
             Notifier = Notifier,
@@ -479,8 +686,8 @@ internal sealed class CliHarness : IDisposable
     /// <summary>Forgets what was printed so far, as a new process would start with clean output.</summary>
     public void ResetOutput()
     {
-        Out.GetStringBuilder().Clear();
-        Error.GetStringBuilder().Clear();
+        Out.Clear();
+        Error.Clear();
     }
 
     public void Write(string relative, string content)

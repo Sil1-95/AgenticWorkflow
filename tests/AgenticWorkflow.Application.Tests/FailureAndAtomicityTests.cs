@@ -30,7 +30,7 @@ public sealed class FailureAndAtomicityTests
         await Assert.ThrowsAsync<TaskTerminatedException>(
             () => service.RecordImplementationRevisionAsync(closed.Snapshot, new ImplementationFingerprint("tree:x")));
         await Assert.ThrowsAsync<TaskTerminatedException>(
-            () => service.BindRoleAsync(closed.Snapshot, Fixture.Role("implementer"), Fixture.Profile("p")));
+            () => service.BindRoleAsync(closed.Snapshot, Fixture.Role("implementer"), Fixture.Profile("p"), Fixture.Launch));
         await Assert.ThrowsAsync<TaskTerminatedException>(
             () => service.ChangeAuthorityEnvelopeAsync(closed.Snapshot, Fixture.Envelope(["a"], []), "x"));
         await Assert.ThrowsAsync<TaskTerminatedException>(
@@ -55,7 +55,7 @@ public sealed class FailureAndAtomicityTests
             () => service.ChangeWorkflowStateAsync(created.Snapshot, WorkflowState.Running, "No-op."));
         // The profile lacks the role's required capability.
         await Assert.ThrowsAsync<RoleBindingException>(
-            () => service.BindRoleAsync(created.Snapshot, Fixture.Role("implementer", "code_edit"), Fixture.Profile("p")));
+            () => service.BindRoleAsync(created.Snapshot, Fixture.Role("implementer", "code_edit"), Fixture.Profile("p"), Fixture.Launch));
 
         Assert.Equal(appendsBefore, store.AppendCalls);
         Assert.Equal(historyBefore, store.History(Fixture.TaskOne));

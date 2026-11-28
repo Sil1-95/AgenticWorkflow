@@ -11,7 +11,7 @@ public sealed class RoleProfileTests
         var role = Role("implementer", "code_edit");
         var profile = Profile("p-impl", "code_edit", "repository_tools");
 
-        stream.BindRole(role, profile, At(1));
+        stream.BindRole(role, profile, At(1), Launch);
 
         var binding = stream.State.GetBinding(new RoleId("implementer"));
         Assert.Equal(role, binding.Role);
@@ -24,7 +24,7 @@ public sealed class RoleProfileTests
     public void Unbound_role_has_no_fallback()
     {
         var stream = NewTask();
-        stream.BindRole(Role("implementer"), Profile("p-impl"), At(1));
+        stream.BindRole(Role("implementer"), Profile("p-impl"), At(1), Launch);
 
         var ex = Assert.Throws<UnboundRoleException>(() => stream.State.GetBinding(new RoleId("reviewer")));
 
@@ -38,7 +38,7 @@ public sealed class RoleProfileTests
         var stream = NewTask();
 
         var ex = Assert.Throws<RoleBindingException>(
-            () => stream.BindRole(Role("implementer", "code_edit", "fresh_context"), Profile("p-ro", "code_edit", "read_only"), At(1)));
+            () => stream.BindRole(Role("implementer", "code_edit", "fresh_context"), Profile("p-ro", "code_edit", "read_only"), At(1), Launch));
 
         Assert.Contains("fresh_context", ex.Message);
         Assert.Empty(stream.State.RoleBindings);
@@ -49,22 +49,24 @@ public sealed class RoleProfileTests
     public void Rebinding_replaces_the_binding_and_keeps_the_earlier_one_in_history()
     {
         var stream = NewTask();
-        stream.BindRole(Role("reviewer", "fresh_context"), Profile("p-a", "fresh_context"), At(1));
+        stream.BindRole(Role("reviewer", "fresh_context"), Profile("p-a", "fresh_context"), At(1), Launch);
         stream.CreateSemanticRevision(SemanticChangeKind.StrategyChange, "stronger review", At(2));
 
-        stream.BindRole(Role("reviewer", "fresh_context"), Profile("p-b", "fresh_context", "semantic_reasoning"), At(3));
+        stream.RebindRole(Role("reviewer", "fresh_context"), Profile("p-b", "fresh_context", "semantic_reasoning"), BindingChangeOrigin.Human, At(3), Launch);
 
         Assert.Equal(new ProfileId("p-b"), stream.State.GetBinding(new RoleId("reviewer")).Profile.Id);
+        Assert.Equal(new ProfileId("p-a"), Assert.Single(stream.Events.Select(e => e.Payload).OfType<RoleBound>()).Binding.Profile.Id);
+        var rebound = Assert.IsType<RoleRebound>(stream.Events[^1].Payload);
         Assert.Equal(
-            [new ProfileId("p-a"), new ProfileId("p-b")],
-            stream.Events.Select(e => e.Payload).OfType<RoleBound>().Select(b => b.Binding.Profile.Id));
+            (new ProfileId("p-a"), new ProfileId("p-b"), BindingChangeOrigin.Human),
+            (rebound.PreviousProfile, rebound.Binding.Profile.Id, rebound.Origin));
     }
 
     [Fact]
     public void Replay_rejects_a_binding_made_under_a_stale_semantic_revision()
     {
         var stream = NewTask();
-        var stale = new RoleBinding(Role("r"), Profile("p"), stream.State.CurrentSemanticRevisionId);
+        var stale = new RoleBinding(Role("r"), Profile("p"), stream.State.CurrentSemanticRevisionId, Launch);
         stream.CreateSemanticRevision(SemanticChangeKind.RequirementChange, "moved on", At(1));
         var history = stream.Events.ToList();
         history.Add(new EventEnvelope(new EventId(Guid.NewGuid()), TaskOne, 3, At(2), new RoleBound(stale)));
@@ -88,7 +90,7 @@ public sealed class RoleProfileTests
     {
         var stream = NewTask();
 
-        stream.BindRole(Role("observer"), Profile("p-any"), At(1));
+        stream.BindRole(Role("observer"), Profile("p-any"), At(1), Launch);
 
         Assert.Single(stream.State.RoleBindings);
     }

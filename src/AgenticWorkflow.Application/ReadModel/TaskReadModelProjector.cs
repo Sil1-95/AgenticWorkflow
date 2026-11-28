@@ -47,6 +47,10 @@ public static partial class TaskReadModelProjector
             Gates = [.. task.Gates.Select(g => Gate(task, g))],
             PendingRequest = PendingRequest(task),
             Reclassifications = [.. task.Reclassifications.Select(r => Reclassification(task, r))],
+            ExecutionStrategy = task.ExecutionStrategy,
+            Executor = task.IsTerminal ? null : task.ActiveDelegation is null ? WellKnownRoles.Primary.Value : WellKnownRoles.Worker.Value,
+            Roles = Roles(task),
+            Delegations = [.. task.Delegations.Select(d => Delegation(task, d))],
             Review = Review(task),
             Proof = Proof(task),
             Completion = Completion(task),
@@ -60,7 +64,8 @@ public static partial class TaskReadModelProjector
 
     /// <summary>
     /// Where the workflow stands and why, from the same predicates the runner steps through, in the same order: an open gate; a required stage that is not approved;
-    /// the implementation; its verification; the proof contract the implementer owes; the review; the proof; and finally the ACCEPT or the controller's completion.
+    /// the proof contract the working agent owes before implementing; the implementation; its verification; the review; the proof; and finally the ACCEPT or the
+    /// controller's completion.
     /// </summary>
     internal static (WorkflowStage Stage, StageReason Reason) ActiveStage(WorkflowTask task)
     {
@@ -95,6 +100,14 @@ public static partial class TaskReadModelProjector
             return (isWhat ? WorkflowStage.What : WorkflowStage.How, reason);
         }
 
+        // Where PROVE is required the contract comes first: nothing is implemented, or delegated, until it exists.
+        if (task.IsProofContractMissing)
+            return (WorkflowStage.Prove, StageReason.ProofContractOwed);
+
+        // Where delegation is required nothing is implemented until the Primary delegates the current semantic revision.
+        if (!task.ExecutionStrategy.PrimaryMayExecute() && task.ActiveDelegation is null && !task.IsImplementationCurrent)
+            return (WorkflowStage.Implement, StageReason.ExecutionNotYetDelegated);
+
         if (!task.IsImplementationCurrent)
         {
             var actedOn = PendingHumanInput.Find(task) is { Kind: HumanInputKind.RequestedChanges or HumanInputKind.Clarification or HumanInputKind.WhatApproved or HumanInputKind.HowApproved };
@@ -107,12 +120,9 @@ public static partial class TaskReadModelProjector
         if (task.CurrentVerification is not { } verification)
             return (WorkflowStage.Verify, StageReason.AwaitingVerification);
 
-        if (verification.Outcome != VerificationOutcome.Passed)
+        if (!verification.AllowsJudgement(task.Acceptance))
             return (WorkflowStage.Implement, StageReason.VerificationFailed);
 
-        // The contract comes first so that a review is never spent on work that cannot then be proved (the runner's own order).
-        if (task.IsProofContractMissing)
-            return (WorkflowStage.Prove, StageReason.ProofContractOwed);
 
         if (!task.IsReviewSatisfied)
             return task.IsReviewDue ? (WorkflowStage.Review, StageReason.ReviewDue) : (WorkflowStage.Implement, StageReason.ReviewFindingsOwed);
@@ -130,7 +140,6 @@ public static partial class TaskReadModelProjector
     private static RequirementsView Requirements(WorkflowTask task) => new()
     {
         Acceptance = task.Acceptance,
-        PredatesAcceptanceRequirement = task.PredatesAcceptanceRequirement,
         What = new StageRequirementView
         {
             Origin = task.WhatRequired ? RequirementOrigin.Human : task.WhatEscalated || task.LatestWhatGate is not null ? RequirementOrigin.Agent : RequirementOrigin.None,
@@ -181,6 +190,16 @@ public static partial class TaskReadModelProjector
         CreatedAt = revision.CreatedAt,
         IsLatest = revision.Id == task.CurrentImplementationRevisionId,
         TargetsCurrentSemantics = revision.SemanticRevisionId == task.CurrentSemanticRevisionId,
+        NoChange = task.NoChangeFor(revision.Id) is { } noChange
+            ? new NoChangeView
+            {
+                Category = noChange.Category,
+                Rationale = noChange.Rationale,
+                Evidence = noChange.Evidence,
+                PrimaryProfile = noChange.PrimaryProfile.Value,
+                Turn = noChange.Turn,
+            }
+            : null,
     };
 
     private static VerificationView Verification(WorkflowTask task)
@@ -239,6 +258,40 @@ public static partial class TaskReadModelProjector
         IsActive = task.ActiveReclassification is { } active && active.Id == reclassification.Id,
     };
 
+    private static DelegationView Delegation(WorkflowTask task, ExecutionDelegation delegation) => new()
+    {
+        SemanticOrdinal = Ordinal(task, delegation.SemanticRevisionId),
+        PrimaryProfile = delegation.PrimaryProfile.Value,
+        WorkerProfile = delegation.WorkerProfile.Value,
+        Origin = delegation.Origin,
+        ReasonCategory = delegation.Category,
+        Reason = delegation.Rationale,
+        Brief = delegation.Brief,
+        Turn = delegation.Turn,
+        IsActive = ReferenceEquals(delegation, task.ActiveDelegation),
+        HandbackReason = delegation.Handback?.Reason,
+    };
+
+    private static IReadOnlyList<RoleView> Roles(WorkflowTask task)
+    {
+        RoleView View(RoleId role, RoleBinding? binding)
+            => new()
+            {
+                Role = role.Value,
+                Profile = binding?.Profile.Id.Value,
+                Materialized = task.HasMaterialized(role),
+                Session = task.LatestInstanceOf(role)?.Session,
+            };
+
+        return
+        [
+            View(WellKnownRoles.Primary, task.PrimaryBinding),
+            View(WellKnownRoles.Worker, task.WorkerBinding),
+            View(WellKnownRoles.Reviewer, task.RoleBindings.GetValueOrDefault(WellKnownRoles.Reviewer)),
+            View(WellKnownRoles.Prover, task.RoleBindings.GetValueOrDefault(WellKnownRoles.Prover)),
+        ];
+    }
+
     private static IReadOnlyList<RoleBindingView> Bindings(WorkflowTask task)
         => [.. task.RoleBindings.Values
             .OrderBy(b => b.Role.Id.Value, StringComparer.Ordinal)
@@ -252,9 +305,7 @@ public static partial class TaskReadModelProjector
                     Capabilities = [.. b.Profile.Capabilities.Select(c => c.Value).Order(StringComparer.Ordinal)],
                 },
                 BoundAtSemanticOrdinal = Ordinal(task, b.BoundAt),
-                Configuration = b.Execution is { } execution
-                    ? new ExecutionConfigurationView { Harness = execution.Harness, Model = execution.Model, Reasoning = execution.Reasoning, Fingerprint = execution.Fingerprint }
-                    : null,
+                Configuration = new ExecutionConfigurationView { Harness = b.Execution.Harness, Model = b.Execution.Model, Reasoning = b.Execution.Reasoning, Fingerprint = b.Execution.Fingerprint },
             })];
 
     /// <summary>The roles the task needs now without a binding. Derived from the same predicates the runner steps through; a terminal task needs nothing.</summary>
@@ -271,7 +322,14 @@ public static partial class TaskReadModelProjector
                 missing.Add(new MissingBindingView { Role = role.Id.Value, Reason = reason, RequiredCapabilities = [.. role.RequiredCapabilities.Select(c => c.Value).Order(StringComparer.Ordinal)] });
         }
 
-        Needs(DirectPathRoles.Root, "work_requires_root");
+        if (task.PrimaryBinding is null)
+            Needs(DirectPathRoles.Primary, "work_requires_primary");
+
+        // A Worker is needed only where execution is required to be delegated, or where the Primary chose to and none was selected.
+        if (!task.ExecutionStrategy.PrimaryMayExecute())
+            Needs(DirectPathRoles.Worker, "delegation_required");
+        else if (WorkerUnboundBlock.IsBlockedBy(task))
+            Needs(DirectPathRoles.Worker, "delegation_requested");
 
         if (task.IsReviewRequired && !task.IsReviewSatisfied)
             Needs(DirectPathRoles.Reviewer, "review_required");

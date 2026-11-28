@@ -3,7 +3,7 @@ using static AgenticWorkflow.Core.Tests.Fixture;
 
 namespace AgenticWorkflow.Core.Tests;
 
-/// <summary>The M4A ACCEPT gate: one current gate, bound to what was verified, decided once, and the only way (besides legacy replay) to a completed task.</summary>
+/// <summary>The M4A ACCEPT gate: one current gate, bound to what was verified, decided once, and the only way to complete a task that requires acceptance.</summary>
 public sealed class GateTests
 {
     private static VerificationCheckResult Pass(string id = "tests") => new(new VerificationCheckId(id), VerificationOutcome.Passed, "ok", 0);
@@ -376,16 +376,4 @@ public sealed class GateTests
         Assert.Throws<InvalidGateException>(() => TaskStream.Replay(forged, new GuidIdSource()));
     }
 
-    [Fact]
-    public void Legacy_histories_that_completed_without_a_gate_still_replay()
-    {
-        var stream = AsLegacy(Implemented());
-        Verify(stream, 2);
-        stream.ChangeWorkflowState(WorkflowState.Completed, "done (pre-M4A)", At(3));
-
-        var replayed = TaskStream.Replay(stream.Events, new GuidIdSource()).State;
-
-        Assert.Equal(WorkflowState.Completed, replayed.WorkflowState);
-        Assert.Empty(replayed.Gates);
-    }
 }

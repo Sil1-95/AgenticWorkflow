@@ -36,7 +36,7 @@ public sealed record OperationalView
     /// <summary>Where the agent waits for a person in its own interface, when the host recorded it.</summary>
     public required NativeInteractionView? NativeInteraction { get; init; }
 
-    /// <summary>Whether a native conversation of the agent is recorded for resuming. The reference itself is never exposed.</summary>
+    /// <summary>Whether a native conversation of the agent is recorded for resuming, and under which profile. The identifiers of the sessions that took part are reported with their roles and evidence.</summary>
     public required NativeConversationView? NativeConversation { get; init; }
 
     /// <summary>How the run's own process ended last, for context; the workflow facts are authoritative where it disagrees.</summary>

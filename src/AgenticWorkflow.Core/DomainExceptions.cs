@@ -125,7 +125,25 @@ public sealed class InvalidReclassificationException : DomainException
     }
 }
 
-/// <summary>A review request or review the history does not allow: not required, not over the current verified implementation, from the implementer's own conversation, a duplicate, malformed or tampered.</summary>
+/// <summary>A delegation or handback the history does not allow: a strategy that forbids it, nothing approved to execute, the wrong profiles, a second active one or none to hand back.</summary>
+public sealed class InvalidDelegationException : DomainException
+{
+    public InvalidDelegationException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>A no-change conclusion the history does not allow: not from the working Primary, delegated execution that is still active or never happened, or a workspace state that differs from the recorded implementation it would stand for.</summary>
+public sealed class InvalidNoChangeException : DomainException
+{
+    public InvalidNoChangeException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>A review request or review the history does not allow: not required, not over the current verified implementation, from the working conversation, a duplicate, malformed or tampered.</summary>
 public sealed class InvalidReviewException : DomainException
 {
     public InvalidReviewException(string message)
@@ -134,7 +152,7 @@ public sealed class InvalidReviewException : DomainException
     }
 }
 
-/// <summary>A Proof Contract or proof the history does not allow: not required, not over the current verified (and reviewed) implementation, from the implementer's or a reviewer's own conversation, a duplicate, an unresolvable evidence reference, malformed or tampered.</summary>
+/// <summary>A Proof Contract or proof the history does not allow: not required, not over the current verified (and reviewed) implementation, from the working agent's or a reviewer's own conversation, a duplicate, an unresolvable evidence reference, malformed or tampered.</summary>
 public sealed class InvalidProofException : DomainException
 {
     public InvalidProofException(string message)

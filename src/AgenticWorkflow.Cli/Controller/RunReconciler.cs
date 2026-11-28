@@ -75,9 +75,11 @@ internal enum ReconcileOutcome
 /// <list type="bullet">
 /// <item><description><b>Resumable</b>: RUNNING with human input (a decision, an answer, a recorded reclassification) still being worked on, whose baseline, project and conversation record can be trusted, and whose
 /// recorded agent host is confirmed gone. The stretch is resumed under the same rules as <c>aw continue</c>: no new decision, no new revision, no second agent.</description></item>
-/// <item><description><b>Recoverable but not now</b>: the same work, but resuming is not safe or possible this moment (an agent host that cannot be confirmed stopped, a missing prerequisite, a changed configuration, a stretch that keeps
+/// <item><description><b>Recoverable but not now</b>: the same work, but resuming is not safe or possible this moment (an agent host that cannot be confirmed stopped, a missing prerequisite, execution settings that cannot be trusted or recovered, a stretch that keeps
 /// dying). The run is recorded BLOCKED in exactly the way a failed continuation is, so <c>continue_task</c> (or <c>aw continue</c>) can retry it later.</description></item>
-/// <item><description><b>Ambiguous</b>: RUNNING with no human input pending (a first stretch), or with a baseline that cannot be used. Nothing durable says what the agent was asked to do or what it may have changed, so the run is
+/// <item><description><b>A first attempt</b>: RUNNING with no human input pending, and the workspace state the task started from kept. The agent may or may not have finished, which nothing durable says, so it is
+/// recorded BLOCKED as recoverable and never resumed on its own: only a person's <c>continue_task</c> retries the task as given.</description></item>
+/// <item><description><b>Ambiguous</b>: RUNNING with no usable baseline for the work. Nothing durable says what the agent may have changed, so the run is
 /// recorded BLOCKED with a reason that is not a recoverable one: it is for a person to abort or inspect. It is never restarted from a guess.</description></item>
 /// </list>
 /// Everything else (a run waiting for a person, ended, or held by another process) is left exactly as it is. Every write is one reasoned state change made over the state that was
@@ -160,7 +162,17 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
         var sessionsGone = await OrphanedSessions.ReapAsync(services.RuntimeFactory, store, runId, cancellationToken).ConfigureAwait(false);
 
         if (!RecoverableContinuation.IsWorkInProgress(task))
-            return await BlockAsync(runId, tasks, UnresumableReason, ReconcileOutcome.BlockedUnresumable, cancellationToken).ConfigureAwait(false);
+        {
+            if (!HasKeptOriginalWork(runId, task))
+                return await BlockAsync(runId, tasks, UnresumableReason, ReconcileOutcome.BlockedUnresumable, cancellationToken).ConfigureAwait(false);
+
+            return await BlockAsync(
+                runId,
+                tasks,
+                RecoverableContinuation.BlockedReason("controller interruption", "the controller that was working on this run ended, so it is not known whether the agent finished.", sessionsGone, originalTask: true),
+                ReconcileOutcome.BlockedRecoverable,
+                cancellationToken).ConfigureAwait(false);
+        }
 
         var attempts = record?.Attempts ?? 0;
 
@@ -184,7 +196,7 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
                 cancellationToken).ConfigureAwait(false);
         }
 
-        // The shared preparation, exactly as 'aw continue' applies it: the project, prerequisites, conversation record and baseline are all re-checked, and the run's lock is taken.
+        // The shared preparation, exactly as 'aw continue' applies it: the recorded settings, prerequisites, conversation record and baseline are all re-checked, and the run's lock is taken.
         PreparedStretch stretch;
 
         try
@@ -195,10 +207,10 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
         {
             return await BlockAsync(runId, tasks, UnresumableReason, ReconcileOutcome.BlockedUnresumable, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is ContinuationRefusedException or GateRefusedException or ConfigurationException or UsageException)
+        catch (Exception e) when (e is ContinuationRefusedException or GateRefusedException or ConfigurationException or RunStateException or UsageException)
         {
-            // Whatever refused (a stale configuration, a missing prerequisite, a run somebody else just took) is the person's to fix or to wait out; a refusal because the run is
-            // held now is not a reason to block it.
+            // Whatever refused (execution settings that cannot be trusted or recovered, a missing prerequisite, a run somebody else just took) is the person's to fix or to wait out;
+            // a refusal because the run is held now is not a reason to block it.
             if (e is UsageException)
                 return ReconcileOutcome.Untouched;
 
@@ -214,6 +226,11 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
 
         return ReconcileOutcome.Resumed;
     }
+
+    /// <summary>True when the task as given is the unfinished work and the workspace state it started from was kept, so a person can retry it with its scope judged.</summary>
+    private bool HasKeptOriginalWork(TaskId runId, WorkflowTask task)
+        => PendingHumanInput.FindOriginalTask(task) is { } original
+           && new ContinuationBaselineStore(store, services.Clock).Find(runId, original.BaselineKey).Baseline is not null;
 
     private Task<ReconcileOutcome> BlockAsync(TaskId runId, WorkflowTaskService tasks, string reason, ReconcileOutcome outcome, CancellationToken cancellationToken)
         => BlockAsync(runId, tasks, reason, outcome, WorkflowState.Running, cancellationToken);

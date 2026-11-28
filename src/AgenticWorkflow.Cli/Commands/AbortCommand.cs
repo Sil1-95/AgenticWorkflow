@@ -126,7 +126,7 @@ internal sealed class AbortCommand(CliServices services)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            services.Error.WriteLine($"warning: the run outcome could not be recorded ({e.Message}).");
+            services.Error.WriteLine($"warning: the run outcome could not be recorded ({services.Describe(e)}).");
         }
     }
 }

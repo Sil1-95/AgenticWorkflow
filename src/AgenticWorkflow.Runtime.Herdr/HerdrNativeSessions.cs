@@ -1,11 +1,12 @@
 namespace AgenticWorkflow.Runtime.Herdr;
 
-/// <summary>An agent terminal AgenticWorkflow started in one of its own isolated Herdr cores, as the core itself describes it right now.</summary>
-/// <param name="HostSession">The isolated core (<see cref="HerdrIsolatedCore.IsOwnSessionName"/>).</param>
+/// <summary>An agent terminal AgenticWorkflow started, in one of its own isolated Herdr cores or in a task tab of a person's core, as the core itself describes it right now.</summary>
+/// <param name="HostSession">The core (<c>HC_SESSION</c>) the terminal is on.</param>
 /// <param name="Terminal">The terminal's address in that core.</param>
 /// <param name="AgentState">The state the harness itself reported to Herdr (<c>working</c>, <c>idle</c>, <c>blocked</c>, ...), or null when it reported none.</param>
 /// <param name="AgentMessage">What the harness said about that state, when it said anything.</param>
-public sealed record NativeSessionInfo(string HostSession, string Terminal, string? AgentState, string? AgentMessage);
+/// <param name="Name">The terminal's name, which the core accepts in place of its address.</param>
+public sealed record NativeSessionInfo(string HostSession, string Terminal, string? AgentState, string? AgentMessage, string? Name = null);
 
 /// <summary>
 /// Finds the live agent terminals of one of AgenticWorkflow's own isolated cores, so a person can be taken to the agent's own session. Read-only: it lists, and it never sends,
@@ -32,7 +33,7 @@ public static class HerdrNativeSessions
                 var terminal = await client.GetAsync(summary.Address, cancellationToken).ConfigureAwait(false);
 
                 if (terminal.IsLive && terminal.Labels.ContainsKey("aw_runtime"))
-                    found.Add(new NativeSessionInfo(session, terminal.Address, terminal.Status?.State, terminal.Status?.Message));
+                    found.Add(new NativeSessionInfo(session, terminal.Address, terminal.Status?.State, terminal.Status?.Message, terminal.Name));
             }
 
             return found;

@@ -5,8 +5,8 @@ using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
 
 /// <summary>
-/// The independent REVIEW is stored as additive versioned payloads (<c>review_requested</c> v1, <c>review_recorded</c> v1, and <c>task_created</c> v5 only when the requirement was
-/// forced), so every earlier history replays byte for byte. A review replays in a fresh store to exactly the live state; no transcript is ever stored; and a damaged or forged
+/// The independent REVIEW is stored as versioned payloads (<c>review_requested</c> and <c>review_recorded</c>; a forced requirement is part of <c>task_created</c>).
+/// A review replays in a fresh store to exactly the live state; no transcript is ever stored; and a damaged or forged
 /// record (a report that does not hash, a review of another implementation, a duplicate) fails loudly instead of satisfying a requirement.
 /// </summary>
 public sealed class ReviewPersistenceTests : IDisposable
@@ -26,19 +26,19 @@ public sealed class ReviewPersistenceTests : IDisposable
     /// <summary>REVIEW forced; implemented and verified; CHANGES_REQUIRED, a repair, then PASS; completed. Both roles explicitly bound.</summary>
     private static TaskStream Reviewed(bool forced = true)
     {
-        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, false, forced);
-        stream.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", null, "repository_tools"), At(1));
+        var stream = TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, false, forced, strategy: ExecutionStrategy.PrimaryOnly);
+        stream.BindRole(Role("primary", "code_edit"), Profile("p-impl", null, "code_edit"), At(1), Launch);
+        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", null, "repository_tools"), At(1), Launch);
 
         if (!forced)
             stream.RequestReview(new ReviewRequestId(Guid.NewGuid()), "A subtle change to shared behaviour.", 1, "session-1", At(2));
 
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(3));
         Verify(stream, 4);
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), Changes(), new ProfileId("p-reviewer"), "reviewer-1", "implementer-1", 1500, 2, ["git diff", "git show HEAD"], false, At(5));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), Changes(), new ProfileId("p-reviewer"), "reviewer-1", "working-agent-1", 1500, 2, ["git diff", "git show HEAD"], false, At(5));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:2"), At(6));
         Verify(stream, 7);
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), Pass(), new ProfileId("p-reviewer"), "reviewer-2", "implementer-1", 900, 0, [], false, At(8));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), Pass(), new ProfileId("p-reviewer"), "reviewer-2", "working-agent-1", 900, 0, [], false, At(8));
         stream.CompleteVerified(At(9));
         return stream;
     }
@@ -57,7 +57,7 @@ public sealed class ReviewPersistenceTests : IDisposable
 
     private long LastReviewSequence() => _db.Scalar<long>("SELECT sequence FROM task_events WHERE event_kind = 'review_recorded' ORDER BY sequence DESC LIMIT 1");
 
-    // ---- stable, additive storage --------------------------------------------------------------------------------------------------------
+    // ---- stable storage --------------------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task The_events_are_stored_with_stable_kinds_versions_and_names()
@@ -68,28 +68,16 @@ public sealed class ReviewPersistenceTests : IDisposable
         Assert.Equal(2L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'review_recorded' AND payload_schema_version = 1"));
 
         var json = LastReviewPayload();
-        foreach (var name in new[] { "\"verdict\":\"pass\"", "\"report_hash\":\"", "\"reviewer_profile\":\"p-reviewer\"", "\"reviewer_session\":\"reviewer-2\"", "\"implementer_session\":\"implementer-1\"", "\"semantic_revision_id\":\"", "\"implementation_revision_id\":\"", "\"verification_run_id\":\"", "\"configured_check_rerun\":false" })
+        foreach (var name in new[] { "\"verdict\":\"pass\"", "\"report_hash\":\"", "\"reviewer_profile\":\"p-reviewer\"", "\"reviewer_session\":\"reviewer-2\"", "\"working_agent_session\":\"working-agent-1\"", "\"semantic_revision_id\":\"", "\"implementation_revision_id\":\"", "\"verification_run_id\":\"", "\"configured_check_rerun\":false" })
             Assert.Contains(name, json.Replace("\"verdict\":\"PASS\"", "\"verdict\":\"pass\""), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task A_forced_requirement_is_in_the_first_event_at_version_5_and_a_task_without_it_is_written_exactly_as_before()
+    public async Task A_forced_requirement_is_in_the_first_event()
     {
         await SeedAsync(Reviewed(forced: true));
-        Assert.Equal(5L, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1"));
-        Assert.Contains("review_required", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
 
-        using var other = new TempDatabase();
-        var plain = NewTask();
-        plain.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        plain.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(2));
-        Verify(plain, 3);
-        await PersistAsync(await other.OpenStoreAsync(), plain);
-
-        // no review member, no new version: an older history's bytes are untouched by M7
-        Assert.True(other.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 1") < 5);
-        Assert.DoesNotContain("review", other.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"), StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0L, other.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind LIKE 'review%'"));
+        Assert.Contains("\"review_required\":true", _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 1"));
     }
 
     // ---- replay ------------------------------------------------------------------------------------------------------------------------
@@ -124,7 +112,7 @@ public sealed class ReviewPersistenceTests : IDisposable
 
         Assert.Equal(new ProfileId("p-reviewer"), first.ReviewerProfile);
         Assert.Equal("reviewer-1", first.ReviewerSession);
-        Assert.Equal("implementer-1", first.ImplementerSession);
+        Assert.Equal("working-agent-1", first.WorkingAgentSession);
         Assert.Equal(1, first.Round);
         Assert.Equal(1500, first.ReviewerMilliseconds);
         Assert.Equal(2, first.ReviewerCommandCount);
@@ -198,11 +186,11 @@ public sealed class ReviewPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_forged_review_that_names_the_implementers_conversation_as_the_reviewer_fails_replay()
+    public async Task A_forged_review_that_names_the_working_agents_conversation_as_the_reviewer_fails_replay()
     {
         var stream = Reviewed();
         var store = await SeedAsync(stream);
-        Damage($"UPDATE task_events SET payload_json = json_set(payload_json, '$.review.reviewer_session', 'implementer-1') WHERE sequence = {LastReviewSequence()}");
+        Damage($"UPDATE task_events SET payload_json = json_set(payload_json, '$.review.reviewer_session', 'working-agent-1') WHERE sequence = {LastReviewSequence()}");
 
         await Assert.ThrowsAnyAsync<DomainException>(() => LoadAndReplayAsync(store, TaskOne));
     }
@@ -223,8 +211,8 @@ public sealed class ReviewPersistenceTests : IDisposable
     public async Task A_review_recorded_in_a_history_that_never_required_one_fails_replay()
     {
         var plain = NewTask();
-        plain.BindRole(Role("root", "code_edit"), Profile("p-impl", null, "code_edit"), At(1));
-        plain.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", null, "repository_tools"), At(1));
+        plain.BindRole(Role("primary", "code_edit"), Profile("p-impl", null, "code_edit"), At(1), Launch);
+        plain.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", null, "repository_tools"), At(1), Launch);
         plain.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(2));
         Verify(plain, 3);
 

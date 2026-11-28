@@ -3,6 +3,7 @@ using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Application.Controller;
@@ -38,17 +39,15 @@ public enum ProposalKind
 }
 
 /// <summary>Creates a task and starts its first stretch of work. The reply is accepted as soon as the task exists and the work is scheduled.</summary>
-public sealed record StartTaskRequest : ControllerRequest
+public sealed record StartTaskRequest : AgentWorkRequest
 {
     /// <summary>What the person wants done, in their own words.</summary>
     public required string Objective { get; init; }
 
-    /// <summary>The caller's absolute working directory: where a relative <see cref="Workspace"/> or <see cref="Config"/> is resolved, and where the project is discovered when neither is given.</summary>
+    /// <summary>The caller's absolute working directory: where a relative <see cref="Workspace"/> is resolved, and the workspace itself when none is given.</summary>
     public required string WorkingDirectory { get; init; }
 
     public string? Workspace { get; init; }
-
-    public string? Config { get; init; }
 
     /// <summary>Overrides the project's acceptance requirement; absent keeps the project's.</summary>
     public AcceptanceRequirement? Acceptance { get; init; }
@@ -61,8 +60,11 @@ public sealed record StartTaskRequest : ControllerRequest
 
     public bool RequireProve { get; init; }
 
+    /// <summary>How the task's execution may be composed; absent keeps the project's default.</summary>
+    public ExecutionStrategy? ExecutionStrategy { get; init; }
+
     /// <summary>
-    /// The profile each named role runs under, by role id (<c>root</c>, <c>reviewer</c>, <c>prover</c>) and profile id. A role named here uses exactly this profile; a role that is not named
+    /// The profile each named role runs under, by role id (<c>primary</c>, <c>worker</c>, <c>reviewer</c>, <c>prover</c>) and profile id. A role named here uses exactly this profile; a role that is not named
     /// uses the profile the project's configuration binds it to, if it binds one. The controller resolves every binding (the profile exists, its harness can run it, its model and reasoning
     /// are honoured) before it creates the task, records the resolved configuration with the task, and refuses the whole start if any of it fails. Nothing is ever picked because it is available.
     /// </summary>
@@ -72,22 +74,23 @@ public sealed record StartTaskRequest : ControllerRequest
 }
 
 /// <summary>
-/// Binds a role the task needs and has no binding for (see the read model's <c>missingBindings</c>) to a profile the project defines. The profile's resolved execution configuration
-/// is recorded with the binding. A role that is already bound to a different profile is refused (<see cref="ControllerErrorCodes.AlreadyBound"/>); binding it to the profile it already
-/// has changes nothing. Nothing is started by this request: the client continues the task afterwards (<see cref="ContinueTaskRequest"/>).
+/// A person's decision that one role of one task uses a profile the project defines. It binds a role the task lacks (see the read model's <c>missingBindings</c>), or replaces the
+/// binding of a role that never materialized (<c>roles[].materialized</c> false). The profile's resolved execution configuration is recorded with the binding. Replacing the binding
+/// of a materialized role (the Primary always is) is refused (<see cref="ControllerErrorCodes.AlreadyBound"/>); asking for the binding the role already has changes nothing.
+/// Nothing is started by this request: the client continues the task afterwards (<see cref="ContinueTaskRequest"/>).
 /// </summary>
 public sealed record BindRoleRequest : ControllerRequest
 {
     public required string TaskId { get; init; }
 
-    /// <summary>The role to bind: <c>root</c>, <c>reviewer</c> or <c>prover</c>.</summary>
+    /// <summary>The role to bind: <c>primary</c>, <c>worker</c>, <c>reviewer</c> or <c>prover</c>.</summary>
     public required string Role { get; init; }
 
     public required string Profile { get; init; }
 }
 
 /// <summary>Answers the agent's open CLARIFY question and continues the work. The answer is context for the agent, never an approval.</summary>
-public sealed record AnswerClarificationRequest : ControllerRequest
+public sealed record AnswerClarificationRequest : AgentWorkRequest
 {
     public required string TaskId { get; init; }
 
@@ -102,7 +105,7 @@ public sealed record AnswerClarificationRequest : ControllerRequest
 }
 
 /// <summary>Approves the open WHAT or HOW proposal exactly as shown, and continues the work. Nothing is implemented, verified or completed by approving.</summary>
-public sealed record ApproveProposalRequest : ControllerRequest
+public sealed record ApproveProposalRequest : AgentWorkRequest
 {
     public required ProposalKind Proposal { get; init; }
 
@@ -119,7 +122,7 @@ public sealed record ApproveProposalRequest : ControllerRequest
 }
 
 /// <summary>Sends back an open WHAT, HOW or ACCEPT gate with feedback, and continues the work under a new semantic revision.</summary>
-public sealed record RequestTaskChangesRequest : ControllerRequest
+public sealed record RequestTaskChangesRequest : AgentWorkRequest
 {
     public required DecisionGateKind Gate { get; init; }
 
@@ -164,7 +167,7 @@ public sealed record AbortTaskRequest : ControllerRequest
 }
 
 /// <summary>Retries work a person already asked for and that was interrupted: no new decision, no new revision. Only the states the controller can prove safe are accepted.</summary>
-public sealed record ContinueTaskRequest : ControllerRequest
+public sealed record ContinueTaskRequest : AgentWorkRequest
 {
     public required string TaskId { get; init; }
 
@@ -187,30 +190,32 @@ public sealed record WorkflowAcceptedResult : ControllerResult
 // ---- the validated form: what the controller's workflow acts on -------------------------------------------------------------------
 
 /// <summary>A workflow operation after its identifiers and text were validated. It is what <see cref="IControllerWorkflow"/> receives; no wire string reaches it.</summary>
-public abstract record WorkflowInstruction(string Operation);
+public abstract record WorkflowInstruction(string Operation)
+{
+    /// <summary>Where the work this operation starts is to be shown, when the request said so (<see cref="AgentWorkRequest.Display"/>).</summary>
+    public AgentDisplayTarget? Display { get; init; }
+}
 
 /// <summary>The roles that can be bound by name.</summary>
 public static class BindableRoles
 {
-    public static IReadOnlyList<string> All { get; } = [DirectPathRoles.RootRoleId.Value, DirectPathRoles.ReviewerRoleId.Value, DirectPathRoles.ProverRoleId.Value];
+    private static readonly Role[] Roles = [DirectPathRoles.Primary, DirectPathRoles.Worker, DirectPathRoles.Reviewer, DirectPathRoles.Prover];
 
-    public static Role? Find(string? role)
-        => role == DirectPathRoles.RootRoleId.Value ? DirectPathRoles.Root
-            : role == DirectPathRoles.ReviewerRoleId.Value ? DirectPathRoles.Reviewer
-            : role == DirectPathRoles.ProverRoleId.Value ? DirectPathRoles.Prover
-            : null;
+    public static IReadOnlyList<string> All { get; } = [.. Roles.Select(r => r.Id.Value)];
+
+    public static Role? Find(string? role) => Roles.FirstOrDefault(r => r.Id.Value == role);
 }
 
 public sealed record StartTaskInstruction(
     string Objective,
     string WorkingDirectory,
     string? Workspace,
-    string? Config,
     AcceptanceRequirement? Acceptance,
     bool RequireWhat,
     bool RequireHow,
     bool RequireReview,
     bool RequireProve,
+    ExecutionStrategy? ExecutionStrategy,
     TaskPresence Presence,
     IReadOnlyDictionary<RoleId, ProfileId> Bindings) : WorkflowInstruction(ControllerOperations.StartTask);
 

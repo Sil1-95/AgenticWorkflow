@@ -30,7 +30,7 @@ const modsDir = join(home, "mods");
 const target = join(modsDir, "agenticworkflow");
 const settingsDir = join(home, "agenticworkflow");
 
-const MOD_FILES = ["main.js", "ui.js", "driver.js", "mod.json", "lib"];
+const MOD_FILES = ["main.js", "ui.js", "driver.js", "mod.json", "lib", "screens"];
 
 function exists(path) {
   try {

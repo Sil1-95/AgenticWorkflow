@@ -41,7 +41,7 @@ public sealed class PiHarnessTests : IDisposable
 
     private AgentLaunchProfile PiProfile(string? model = Model, string? reasoning = "low", TimeSpan? reportTimeout = null, string? hook = null, bool readOnly = false)
     {
-        var profile = PiLaunch.Profile(Profile, Program, Options(hook), PiLaunch.DeniedCommandsOf(ClaudeCodeToolPolicy.BaselineDeniedTools), model: model, reasoning: reasoning, readOnly: readOnly);
+        var profile = PiLaunch.Profile(Profile, Program, Options(hook), model: model, reasoning: reasoning, readOnly: readOnly);
 
         if (reportTimeout is null)
             return profile;
@@ -51,7 +51,7 @@ public sealed class PiHarnessTests : IDisposable
             Profile,
             profile.Argv,
             profile.AgentApp,
-            profile.Evidence! with { Harness = new PiChannelHarness(Program.Length, model, reasoning, [], reportTimeout) },
+            profile.Evidence! with { Harness = new PiChannelHarness(Program.Length, model, reasoning, reportTimeout) },
             profile.Conversation);
     }
 
@@ -59,7 +59,7 @@ public sealed class PiHarnessTests : IDisposable
 
     [Fact]
     public void A_profile_that_chooses_neither_launches_the_bare_program()
-        => Assert.Equal(Program, PiLaunch.Profile(Profile, Program, Options(), []).Argv);
+        => Assert.Equal(Program, PiLaunch.Profile(Profile, Program, Options()).Argv);
 
     [Fact]
     public void A_model_and_a_reasoning_level_are_separate_arguments_after_the_program_and_nothing_else_is_added()
@@ -91,8 +91,8 @@ public sealed class PiHarnessTests : IDisposable
     [InlineData("  ")]
     public void A_value_that_is_a_flag_or_more_than_one_argument_is_refused_not_cleaned(string value)
     {
-        Assert.Throws<ArgumentException>(() => PiLaunch.Profile(Profile, Program, Options(), [], model: value));
-        Assert.Throws<ArgumentException>(() => PiLaunch.Profile(Profile, Program, Options(), [], reasoning: value));
+        Assert.Throws<ArgumentException>(() => PiLaunch.Profile(Profile, Program, Options(), model: value));
+        Assert.Throws<ArgumentException>(() => PiLaunch.Profile(Profile, Program, Options(), reasoning: value));
     }
 
     [Fact]
@@ -107,16 +107,24 @@ public sealed class PiHarnessTests : IDisposable
     }
 
     [Fact]
-    public void The_denied_commands_are_the_shell_prefixes_of_the_deny_rules_and_the_web_tools_have_no_pi_counterpart()
+    public void A_session_is_told_only_what_its_deny_rules_add_to_the_product_s_own_refusals()
     {
-        var commands = PiLaunch.DeniedCommandsOf(ClaudeCodeToolPolicy.BaselineDeniedTools);
+        Assert.Empty(ProhibitedCommands.AddedBy(ClaudeCodeToolPolicy.BaselineDeniedTools));
+        Assert.Empty(ProhibitedCommands.AddedBy(new ClaudeCodeToolPolicy().ForReviewer().DeniedTools));
+        Assert.Equal(
+            ["flutter pub", "dart pub"],
+            ProhibitedCommands.AddedBy([.. ClaudeCodeToolPolicy.BaselineDeniedTools, "Bash(flutter pub:*)", "Bash(dart pub:*)", "Bash(flutter pub:*)", "Write"]));
+    }
 
-        Assert.Contains("git commit", commands);
-        Assert.Contains("git push", commands);
-        Assert.Contains("curl", commands);
-        Assert.Contains("dotnet nuget", commands);
-        Assert.DoesNotContain(commands, c => c.Contains("WebFetch", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(commands.Distinct(), commands);
+    [Fact]
+    public void Every_prohibited_command_has_a_claude_deny_rule_in_each_shell_that_can_run_it()
+    {
+        var denied = ClaudeCodeToolPolicy.BaselineDeniedTools;
+
+        Assert.All(ProhibitedCommands.Programs, command => Assert.Contains($"Bash({command}:*)", denied));
+        Assert.All(ProhibitedCommands.Baseline, command => Assert.Contains($"PowerShell({command}:*)", denied));
+        Assert.Contains("WebFetch", denied);
+        Assert.Contains("WebSearch", denied);
     }
 
     // ---- native conversation -----------------------------------------------------------------------------------------------------
@@ -156,7 +164,7 @@ public sealed class PiHarnessTests : IDisposable
     // ---- the per-session extension ----------------------------------------------------------------------------------------------
 
     [Fact]
-    public void The_channel_is_the_embedded_extension_plus_a_bridge_naming_only_the_hook_the_channel_and_the_denied_commands()
+    public void The_channel_is_the_embedded_extension_plus_a_bridge_naming_only_the_hook_the_channel_and_how_to_ask_the_guard()
     {
         using var channel = ClaudeEvidenceChannel.TryCreate(PiProfile().Evidence!, _workspace, [], sessionId: null, true, true, true, true, true, false, true, false, out var failure)
             ?? throw new InvalidOperationException(failure);
@@ -169,8 +177,11 @@ public sealed class PiHarnessTests : IDisposable
         Assert.Equal(Path.GetFullPath(_hookExe), bridge.RootElement.GetProperty("hook").GetString());
         Assert.Equal(channel.Directory, bridge.RootElement.GetProperty("channel").GetString());
         Assert.True(bridge.RootElement.GetProperty("mcp").GetBoolean());
-        Assert.Contains("git commit", bridge.RootElement.GetProperty("deniedCommands").EnumerateArray().Select(c => c.GetString()));
-        Assert.Equal(["channel", "deniedCommands", "hook", "mcp"], bridge.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.Equal(["channel", "guard", "hook", "mcp"], bridge.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.DoesNotContain("git commit", extension);                                      // what is refused is the guard's to say, not the extension's
+        var guard = bridge.RootElement.GetProperty("guard");
+        Assert.Equal(["--guard"], guard.GetProperty("arguments").EnumerateArray().Select(a => a.GetString()!).ToArray());   // asked before every shell command
+        Assert.Equal(JsonValueKind.Null, guard.GetProperty("lockFile").ValueKind);          // this session cannot be locked
         Assert.False(channel.ObservesExecutions);
         Assert.Null(channel.McpConfigPath);
     }
@@ -188,8 +199,8 @@ public sealed class PiHarnessTests : IDisposable
 
     // ---- verification of what Pi started with ------------------------------------------------------------------------------------
 
-    private static void WriteReport(string directory, string? sessionId, string? model, string? thinking)
-        => File.WriteAllText(Path.Combine(directory, PiChannelHarness.LaunchReportFile), JsonSerializer.Serialize(new { sessionId, model, thinking }));
+    private static void WriteReport(string directory, string? sessionId, string? model, string? thinking, bool guard = true)
+        => File.WriteAllText(Path.Combine(directory, PiChannelHarness.LaunchReportFile), JsonSerializer.Serialize(new { sessionId, model, thinking, guard }));
 
     private async Task<string?> Verify(string? expectedModel, string? expectedReasoning, Action<string>? report, string session = "s-1")
     {
@@ -197,8 +208,12 @@ public sealed class PiHarnessTests : IDisposable
         Directory.CreateDirectory(directory);
         report?.Invoke(directory);
 
-        return await new PiChannelHarness(1, expectedModel, expectedReasoning, [], TimeSpan.FromMilliseconds(200)).VerifyStartedAsync(directory, session, CancellationToken.None);
+        return await new PiChannelHarness(1, expectedModel, expectedReasoning, TimeSpan.FromMilliseconds(200)).VerifyStartedAsync(directory, session, new ChannelOffers(), CancellationToken.None);
     }
+
+    [Fact]
+    public async Task A_launch_whose_guard_did_not_answer_is_refused()
+        => Assert.Contains("could not reach its guard", await Verify(null, null, dir => WriteReport(dir, "s-1", null, null, guard: false)));
 
     [Fact]
     public async Task A_launch_that_reports_exactly_what_was_asked_for_is_accepted()

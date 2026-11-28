@@ -5,15 +5,17 @@ using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Persistence.Sqlite;
 
 namespace AgenticWorkflow.Cli.Commands;
 
 /// <summary>
-/// <c>aw bind &lt;run-id&gt; --role &lt;role&gt; --profile &lt;profile&gt;</c>: binds a role the run needs (the reviewer or prover an agent asked for mid-run, shown by <c>aw status</c> as a missing
-/// binding) to a profile the project defines, and records the execution configuration the profile resolves to now. It starts nothing: the person continues the run afterwards
-/// (<c>aw continue</c>). It never chooses a profile and never replaces a binding: a role that already has a different binding is refused, one that already has this one is left as it is.
+/// <c>aw bind &lt;run-id&gt; --role &lt;role&gt; --profile &lt;profile&gt;</c>: binds a role of one task to a profile the project defines, and records the execution configuration the profile resolves to now.
+/// It adds a binding the task lacks, or replaces one while that role never materialized (<see cref="WorkflowTask.HasMaterialized"/>); once it has, the binding is immutable.
+/// It is a person's decision, recorded as one: it never chooses a profile, changes only this task and only the named role, and starts nothing (the person continues the run
+/// afterwards with <c>aw continue</c>). A role that already has exactly this binding is left as it is.
 /// </summary>
 internal sealed class BindCommand(CliServices services)
 {
@@ -26,9 +28,12 @@ internal sealed class BindCommand(CliServices services)
             var recorded = await RecordAsync(runId, request.Role, request.Profile, cancellationToken).ConfigureAwait(false);
 
             services.Out.WriteLine($"Run: {runId}");
+            var described = $"profile '{request.Profile}' ({RunCommand.Describe(recorded.Binding.Execution)})";
+            var replaced = recorded.Replaced is { } previous ? $", replacing profile '{previous.Profile.Id}' ({RunCommand.Describe(previous.Execution)}) for this task only" : string.Empty;
+
             services.Out.WriteLine(recorded.Changed
-                ? $"Role '{request.Role}' is now bound to profile '{request.Profile}' ({RunCommand.Describe(recorded.Binding.Execution)}). Nothing was started; continue the run with 'aw continue {runId}'."
-                : $"Role '{request.Role}' was already bound to profile '{request.Profile}' ({RunCommand.Describe(recorded.Binding.Execution)}). Nothing was changed.");
+                ? $"Role '{request.Role}' is now bound to {described}{replaced}. Nothing was started; continue the run with 'aw continue {runId}'."
+                : $"Role '{request.Role}' was already bound to {described}. Nothing was changed.");
 
             return ExitCodes.Success;
         }
@@ -55,9 +60,9 @@ internal sealed class BindCommand(CliServices services)
     }
 
     /// <summary>
-    /// Resolves <paramref name="profile"/> against the project the run was started under (refusing what the harness cannot honour), then records the binding, holding the run's lock so
-    /// that nobody is working on it meanwhile (a launched agent's configuration is fixed when it starts). Throws <see cref="BindingRefusedException"/> or <see cref="UsageException"/>;
-    /// nothing was recorded then.
+    /// Resolves <paramref name="profile"/> against the run's project as it is configured now (refusing what the harness cannot honour), then records the binding or its replacement,
+    /// holding the run's lock so that nobody is working on it meanwhile: no agent of the run exists while its roles change. Throws <see cref="BindingRefusedException"/> or
+    /// <see cref="UsageException"/>; nothing was recorded then.
     /// </summary>
     public async Task<BindOutcome> RecordAsync(TaskId runId, RoleId roleId, ProfileId profile, CancellationToken cancellationToken)
     {
@@ -74,24 +79,40 @@ internal sealed class BindCommand(CliServices services)
         if (snapshot.Task.IsTerminal)
             throw new UsageException($"Run {runId} is {Format.State(snapshot.Task.WorkflowState)}; a finished run's roles are not bound.");
 
-        var project = ContinuationPreflight.ResolveProject(services, store, runId);
-        var resolved = RoleBindingResolver.Resolve(project, role, profile, services.RuntimeFactory);
+        // The one thing a person's later choice is made among: the profiles the project defines now. The run's execution settings are its own and are not read or changed.
+        var resolved = RoleBindingResolver.Named(CurrentProject(store, runId), role, profile);
 
-        if (snapshot.Task.RoleBindings.TryGetValue(roleId, out var existing))
+        var existing = snapshot.Task.RoleBindings.GetValueOrDefault(roleId);
+        var unchanged = existing is not null && existing.Profile.Id == profile && existing.Execution == resolved.Execution;
+
+        // Said before asking whether the new profile could be launched: no profile could take this role's place.
+        if (existing is not null && !unchanged && snapshot.Task.HasMaterialized(roleId))
         {
-            var recorded = existing.Execution ?? AgentProfileEntry.ClaudeCodeLocal.ToExecution();
-
-            if (existing.Profile.Id == profile && recorded == resolved.Execution)
-                return new BindOutcome(resolved, Changed: false);
-
             throw new BindingRefusedException(
                 ControllerErrorCodes.AlreadyBound,
-                $"Role '{roleId}' is already bound to profile '{existing.Profile.Id}' ({RunCommand.Describe(recorded)}); a binding is never replaced, so it was not bound to '{profile}'.");
+                $"Role '{roleId}' has already materialized for this task and its binding is immutable. It stays bound to profile '{existing.Profile.Id}' ({RunCommand.Describe(existing.Execution)}).");
         }
 
-        await tasks.BindRoleAsync(snapshot, role, resolved.CoreProfile, cancellationToken, resolved.Execution).ConfigureAwait(false);
+        RoleBindingResolver.RequireLaunchable(resolved, services.RuntimeFactory);
 
-        return new BindOutcome(resolved, Changed: true);
+        if (unchanged)
+            return new BindOutcome(resolved, Changed: false);
+
+        if (existing is null)
+            await tasks.BindRoleAsync(snapshot, role, resolved.CoreProfile, resolved.Execution, cancellationToken).ConfigureAwait(false);
+        else
+            await tasks.RebindRoleAsync(snapshot, role, resolved.CoreProfile, BindingChangeOrigin.Human, resolved.Execution, cancellationToken).ConfigureAwait(false);
+
+        return new BindOutcome(resolved, Changed: true, existing);
+    }
+
+    private ResolvedProject CurrentProject(RunStore store, TaskId runId)
+    {
+        var (metadata, metadataProblem) = store.ReadMetadata(runId);
+
+        return metadata is null
+            ? throw new ConfigurationException($"The run's metadata is unavailable ({metadataProblem}), so its project's profiles cannot be found.")
+            : ProjectResolver.Resolve(metadata.Workspace, services.CurrentDirectory);
     }
 
     private static IDisposable TryAcquireLiveLock(RunStore store, TaskId runId)
@@ -107,5 +128,8 @@ internal sealed class BindCommand(CliServices services)
     }
 }
 
-/// <summary>The result of a binding: the resolved role and profile, and whether this call recorded it (false when the role already had exactly this binding).</summary>
-internal sealed record BindOutcome(ResolvedRoleBinding Binding, bool Changed);
+/// <summary>
+/// The result of a binding: the resolved role and profile, whether this call recorded it (false when the role already had exactly this binding) and the binding it
+/// replaced, if it replaced one.
+/// </summary>
+internal sealed record BindOutcome(ResolvedRoleBinding Binding, bool Changed, RoleBinding? Replaced = null);

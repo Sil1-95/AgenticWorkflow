@@ -1,13 +1,16 @@
 {
-  "version": 1,
-  "role": "root",
-  "profile": "claude-main",
-  "reviewerProfile": "pi-review",
-  "proverProfile": "claude-review",
+  "version": 2,
+  "roles": {
+    "primary": "claude-main",
+    "worker": "pi-local",
+    "reviewer": "pi-local",
+    "prover": "claude-review"
+  },
+  "executionStrategy": "adaptive",
   "profiles": {
-    "claude-main": { "harness": "claude-code", "model": "opus", "reasoning": "high", "description": "implementer" },
+    "claude-main": { "harness": "claude-code", "model": "opus", "reasoning": "high", "description": "receives the task" },
     "claude-review": { "harness": "claude-code", "model": "sonnet", "reasoning": "low", "description": "read-only reviewer / prover" },
-    "pi-review": { "harness": "pi", "description": "Pi, using its own native default model and thinking level" }
+    "pi-local": { "harness": "pi", "description": "Pi, using its own native default model and thinking level" }
   },
   "toolchain": "dotnet",
   "acceptance": "human",

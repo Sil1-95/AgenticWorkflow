@@ -256,7 +256,7 @@ public sealed class EvidenceReuseRunnerTests
     {
         // The controller-only check still fails on the unchanged workspace, so reuse of the two agent-run checks changes nothing.
         var (h, evidence) = await ArrangeAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing());
+        h.Runtime.Enqueue(h.LeavesUnfinished());
         evidence.Enqueue(WellBehaved(h));
 
         var result = await h.RunWithAsync(evidence, maxTurns: 1);
@@ -317,7 +317,7 @@ public sealed class EvidenceReuseRunnerTests
     public async Task Same_session_repair_uses_only_the_new_turns_evidence_for_the_new_implementation()
     {
         var (h, evidence) = await ArrangeAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), h.Renames());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), h.Renames());
 
         // turn 1: the agent built and tested the unfinished state; turn 2: it finished the rename and built and tested again
         evidence.Enqueue(async () =>
@@ -358,7 +358,7 @@ public sealed class EvidenceReuseRunnerTests
     public async Task Previous_turn_evidence_offered_again_cannot_verify_the_repaired_implementation()
     {
         var (h, evidence) = await ArrangeAsync();
-        h.Runtime.Enqueue(DirectHarness.DoesNothing(), h.Renames());
+        h.Runtime.Enqueue(h.LeavesUnfinished(), h.Renames());
 
         ObservedTurnEvidence? turnOne = null;
         evidence.Enqueue(async () =>

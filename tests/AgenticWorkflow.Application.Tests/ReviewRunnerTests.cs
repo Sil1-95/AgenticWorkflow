@@ -12,8 +12,8 @@ namespace AgenticWorkflow.Application.Tests;
 
 /// <summary>
 /// M7 at the controller: after the controller's own verification passes, a fresh reviewer conversation judges the verified implementation and submits one structured
-/// report; PASS lets the task complete (or open ACCEPT), CHANGES_REQUIRED resumes the original implementer with the findings only and is followed by a NEW fresh reviewer.
-/// The reviewer is read-only, never the implementer, never silently the implementer's profile, and never receives a transcript.
+/// report; PASS lets the task complete (or open ACCEPT), CHANGES_REQUIRED resumes the original working agent with the findings only and is followed by a NEW fresh reviewer.
+/// The reviewer is read-only, never the working agent, never silently the working agent's profile, and never receives a transcript.
 /// </summary>
 public sealed class ReviewRunnerTests
 {
@@ -38,13 +38,13 @@ public sealed class ReviewRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4, Profile? reviewer = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, reviewer));
 
         public DirectTaskDefinition Definition(int maxTurns = 4, Profile? reviewer = null)
-            => H.Definition(maxTurns) with { ReviewerProfile = reviewer };
+            => H.Definition(maxTurns) with { Reviewer = Fixture.Configured(reviewer) };
 
         public async Task<WorkflowTask> LoadAsync() => (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
 
@@ -52,7 +52,7 @@ public sealed class ReviewRunnerTests
 
         public IEnumerable<AgentSessionRequest> ReviewerStarts => H.Runtime.Starts.Where(s => s.Purpose == AgentSessionPurpose.Review);
 
-        public IEnumerable<AgentSessionRequest> ImplementerStarts => H.Runtime.Starts.Where(s => s.Purpose != AgentSessionPurpose.Review);
+        public IEnumerable<AgentSessionRequest> WorkingAgentStarts => H.Runtime.Starts.Where(s => s.Purpose != AgentSessionPurpose.Review);
 
         public IEnumerable<string> PromptsOf(AgentSessionId session) => H.Runtime.Sends.Where(s => s.Session == session).Select(s => s.Prompt);
 
@@ -67,7 +67,7 @@ public sealed class ReviewRunnerTests
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, howRequired: howRequired, reviewRequired: review, reviewerProfile: reviewerProfile);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
-        rig.Baselines.GatesNow = () => rig.H.Store.History(Fixture.TaskOne).Count(e => e.Payload is GateOpened);
+        rig.Baselines.Observe(h);
         return rig;
     }
 
@@ -101,7 +101,7 @@ public sealed class ReviewRunnerTests
     public async Task Verification_runs_before_the_review_and_a_failing_verification_is_repaired_before_any_reviewer_starts()
     {
         var rig = await NewRigAsync();
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());   // turn 1: nothing done (verification fails), turn 2: renamed
+        rig.H.Runtime.Enqueue(rig.H.LeavesUnfinished(), rig.H.Renames(), DirectHarness.DoesNothing());   // turn 1: nothing done (verification fails), turn 2: renamed
         rig.Signals.RaiseReview(1, Pass());
 
         var result = await rig.RunAsync();
@@ -109,10 +109,10 @@ public sealed class ReviewRunnerTests
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         Assert.Equal(2, rig.H.Verifier.Ran.Count);              // fail, then pass: the reviewer only ever saw the passing one
         Assert.Single(rig.ReviewerStarts);
-        var implementer = Assert.Single(rig.ImplementerStarts);
+        var workingAgent = Assert.Single(rig.WorkingAgentStarts);
         var order = rig.H.Runtime.Sends.Select(s => s.Session).ToList();
-        Assert.Equal(implementer.Profile, new ProfileId(DirectHarness.ProfileName));
-        Assert.Equal([new AgentSessionId("session-1"), new AgentSessionId("session-1"), new AgentSessionId("session-2")], order);   // implementer twice, then the reviewer
+        Assert.Equal(workingAgent.Profile, new ProfileId(DirectHarness.ProfileName));
+        Assert.Equal([new AgentSessionId("session-1"), new AgentSessionId("session-1"), new AgentSessionId("session-2")], order);   // working agent twice, then the reviewer
         Assert.Single((await rig.LoadAsync()).Reviews);
     }
 
@@ -152,7 +152,7 @@ public sealed class ReviewRunnerTests
     // ---- reviewer binding -----------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Without_a_reviewer_binding_the_run_stops_unreviewed_and_the_implementers_profile_is_never_used()
+    public async Task Without_a_reviewer_binding_the_run_stops_unreviewed_and_the_working_agents_profile_is_never_used()
     {
         var rig = await NewRigAsync(reviewerProfile: null);
         rig.H.Runtime.Enqueue(rig.H.Renames());
@@ -162,7 +162,7 @@ public sealed class ReviewRunnerTests
         Assert.Equal(DirectRunStatus.ReviewerUnbound, result.Status);
         Assert.Contains("reviewer_unbound", result.Reason);
         Assert.Contains("bind", result.Reason, StringComparison.OrdinalIgnoreCase);   // the way out is stated: bind the role explicitly, then continue
-        Assert.Single(rig.H.Runtime.Starts);                                          // no reviewer was started, least of all with the implementer's profile
+        Assert.Single(rig.H.Runtime.Starts);                                          // no reviewer was started, least of all with the working agent's profile
         var task = await rig.LoadAsync();
         Assert.False(task.RoleBindings.ContainsKey(WellKnownRoles.Reviewer));
         Assert.Empty(task.Reviews);
@@ -186,7 +186,7 @@ public sealed class ReviewRunnerTests
     }
 
     [Fact]
-    public async Task An_explicit_binding_to_the_implementers_own_profile_is_a_separate_fresh_review_session()
+    public async Task An_explicit_binding_to_the_working_agents_own_profile_is_a_separate_fresh_review_session()
     {
         var rig = await NewRigAsync(reviewerProfile: DirectHarness.ProfileName);
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
@@ -196,15 +196,15 @@ public sealed class ReviewRunnerTests
 
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var reviewer = Assert.Single(rig.ReviewerStarts);
-        var implementer = Assert.Single(rig.ImplementerStarts);
-        Assert.Equal(implementer.Profile, reviewer.Profile);        // allowed: the project said so
+        var workingAgent = Assert.Single(rig.WorkingAgentStarts);
+        Assert.Equal(workingAgent.Profile, reviewer.Profile);        // allowed: the project said so
         Assert.Equal(AgentSessionPurpose.Review, reviewer.Purpose);  // still its own restricted launch
         var review = Assert.Single((await rig.LoadAsync()).Reviews);
-        Assert.NotEqual(review.ImplementerSession, review.ReviewerSession);
+        Assert.NotEqual(review.WorkingAgentSession, review.ReviewerSession);
     }
 
     [Fact]
-    public async Task The_reviewer_is_a_new_conversation_started_for_review_and_the_implementers_is_never_resumed_for_it()
+    public async Task The_reviewer_is_a_new_conversation_started_for_review_and_the_working_agents_is_never_resumed_for_it()
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
@@ -216,14 +216,14 @@ public sealed class ReviewRunnerTests
         Assert.Equal(AgentSessionPurpose.Review, rig.H.Runtime.Starts[1].Purpose);
         Assert.Empty(rig.Conversations.Resumes);
         var review = Assert.Single((await rig.LoadAsync()).Reviews);
-        Assert.NotEqual(review.ImplementerSession, review.ReviewerSession);
+        Assert.NotEqual(review.WorkingAgentSession, review.ReviewerSession);
         Assert.Contains(new AgentSessionId("session-2"), rig.H.Runtime.Stops);   // the reviewer session is stopped when its report is in
     }
 
     // ---- what the reviewer is given -------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task The_reviewer_context_is_the_authoritative_state_and_never_the_implementers_transcript()
+    public async Task The_reviewer_context_is_the_authoritative_state_and_never_the_working_agents_transcript()
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
@@ -232,7 +232,7 @@ public sealed class ReviewRunnerTests
         await rig.RunAsync();
 
         var packet = rig.ReviewerPrompt(1);
-        var implementerPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
+        var workingAgentPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
 
         Assert.Contains("Rename GetMeal() to GetFood()", packet);                // the task
         Assert.Contains("Semantic revision 1", packet);
@@ -241,8 +241,8 @@ public sealed class ReviewRunnerTests
         Assert.Contains("Do NOT run the configured checks again", packet);
         Assert.Contains("src/Greeting.cs", packet);                              // the files changed
         Assert.Contains(AgentReviewSubmission.ToolName, packet);                 // the output schema's capability
-        Assert.DoesNotContain("Rename the public method", packet);               // the implementer's own working prompt
-        Assert.DoesNotContain(implementerPrompt, packet);
+        Assert.DoesNotContain("Rename the public method", packet);               // the working agent's own working prompt
+        Assert.DoesNotContain(workingAgentPrompt, packet);
         Assert.DoesNotContain("Done.", packet);
     }
 
@@ -352,13 +352,13 @@ public sealed class ReviewRunnerTests
     // ---- the repair loop ------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Findings_resume_the_original_implementer_with_only_the_delta_then_a_NEW_fresh_reviewer_judges_the_repair()
+    public async Task Findings_resume_the_original_working_agent_with_only_the_delta_then_a_NEW_fresh_reviewer_judges_the_repair()
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(
-            rig.H.Renames(),                                                                                   // implementer turn 1
+            rig.H.Renames(),                                                                                   // working agent turn 1
             DirectHarness.DoesNothing(),                                                                       // reviewer 1
-            new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// obsolete forwarder for old callers"),   // implementer repairs
+            new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// obsolete forwarder for old callers"),   // working agent repairs
             DirectHarness.DoesNothing());                                                                      // reviewer 2
         rig.Signals.RaiseReview(1, Changes());
         rig.Signals.RaiseReview(2, Pass());
@@ -368,20 +368,20 @@ public sealed class ReviewRunnerTests
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var task = await rig.LoadAsync();
 
-        // the same implementer session heard the findings; two reviewers, each its own session
-        var implementer = new AgentSessionId("session-1");
-        var implementerPrompts = rig.PromptsOf(implementer).ToList();
-        Assert.Equal(2, implementerPrompts.Count);
-        Assert.StartsWith("Independent REVIEW found:", implementerPrompts[1], StringComparison.Ordinal);
-        Assert.Contains("The forwarding alias is missing", implementerPrompts[1]);
-        Assert.Contains("use the existing reclassification mechanism rather than silently changing semantics", implementerPrompts[1]);
-        Assert.DoesNotContain("Rename the public method", implementerPrompts[1]);   // only the delta: the task is not restated
+        // the same working agent session heard the findings; two reviewers, each its own session
+        var workingAgent = new AgentSessionId("session-1");
+        var workingAgentPrompts = rig.PromptsOf(workingAgent).ToList();
+        Assert.Equal(2, workingAgentPrompts.Count);
+        Assert.StartsWith("Independent REVIEW found:", workingAgentPrompts[1], StringComparison.Ordinal);
+        Assert.Contains("The forwarding alias is missing", workingAgentPrompts[1]);
+        Assert.Contains("use the existing reclassification mechanism rather than silently changing semantics", workingAgentPrompts[1]);
+        Assert.DoesNotContain("Rename the public method", workingAgentPrompts[1]);   // only the delta: the task is not restated
 
         Assert.Equal(2, rig.ReviewerStarts.Count());
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.WorkingAgentStarts);
         Assert.Equal(2, task.Reviews.Length);
         Assert.NotEqual(task.Reviews[0].ReviewerSession, task.Reviews[1].ReviewerSession);
-        Assert.Equal(task.Reviews[0].ImplementerSession, task.Reviews[1].ImplementerSession);   // the original implementer throughout
+        Assert.Equal(task.Reviews[0].WorkingAgentSession, task.Reviews[1].WorkingAgentSession);   // the original working agent throughout
         Assert.Equal(2, task.Reviews[1].Round);
         Assert.Equal(ReviewStatus.PassedCurrent, task.ReviewStatus);
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
@@ -422,7 +422,7 @@ public sealed class ReviewRunnerTests
 
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         var task = await rig.LoadAsync();
-        Assert.Single(task.ImplementationRevisions);            // the implementer left the workspace as it was
+        Assert.Single(task.ImplementationRevisions);            // the working agent left the workspace as it was
         Assert.Equal(2, task.Reviews.Length);                   // and a NEW review, over the new verification run, decided
         Assert.Equal(task.Reviews[0].ImplementationRevisionId, task.Reviews[1].ImplementationRevisionId);
         Assert.NotEqual(task.Reviews[0].VerificationRunId, task.Reviews[1].VerificationRunId);
@@ -430,7 +430,7 @@ public sealed class ReviewRunnerTests
     }
 
     [Fact]
-    public async Task The_second_reviewer_receives_the_previous_findings_but_never_a_transcript_of_the_previous_reviewer_or_the_implementer()
+    public async Task The_second_reviewer_receives_the_previous_findings_but_never_a_transcript_of_the_previous_reviewer_or_the_working_agent()
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(
@@ -449,14 +449,14 @@ public sealed class ReviewRunnerTests
         Assert.Contains("review round 2", second);
         Assert.Contains("The previous review (round 1, CHANGES_REQUIRED)", second);
         Assert.Contains("The forwarding alias is missing", second);
-        Assert.DoesNotContain("Independent REVIEW found:", second);                 // the implementer's repair prompt
+        Assert.DoesNotContain("Independent REVIEW found:", second);                 // the working agent's repair prompt
         Assert.DoesNotContain("The previous review", first);                         // nothing to carry on the first round
         Assert.NotEqual(rig.H.Runtime.Sends.First(s => s.Prompt == first).Session, rig.H.Runtime.Sends.First(s => s.Prompt == second).Session);
         Assert.Equal(1, rig.H.Runtime.Sends.Count(s => s.Prompt == first));          // the first reviewer was never sent anything else
     }
 
     [Fact]
-    public async Task A_review_that_still_requires_changes_when_the_implementer_has_no_turn_left_is_unresolved_and_not_complete()
+    public async Task A_review_that_still_requires_changes_when_the_working_agent_has_no_turn_left_is_unresolved_and_not_complete()
     {
         var rig = await NewRigAsync();
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
@@ -537,7 +537,7 @@ public sealed class ReviewRunnerTests
         var failures = 0;
         rig.H.Runtime.OnWait = _ =>
         {
-            // the reviewer's runtime fails while the implementer's turn went fine
+            // the reviewer's runtime fails while the working agent's turn went fine
             if (rig.H.Runtime.Starts.Count == 2 && failures++ == 0)
                 throw new InvalidOperationException("the reviewer pane crashed");
 
@@ -569,7 +569,7 @@ public sealed class ReviewRunnerTests
         Assert.Single(task.Reviews);
         Assert.Equal(1, rig.Events<ReviewRecorded>());
         Assert.Equal(2, rig.ReviewerStarts.Count());                                  // a fresh reviewer over the same packet
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.WorkingAgentStarts);
     }
 
     [Fact]
@@ -581,9 +581,9 @@ public sealed class ReviewRunnerTests
         var sends = 0;
         rig.H.Runtime.OnWait = _ =>
         {
-            // implementer turn 1 and reviewer 1 pass; the implementer's repair turn (the third wait) fails
+            // working agent turn 1 and reviewer 1 pass; the working agent's repair turn (the third wait) fails
             if (++sends == 3)
-                throw new InvalidOperationException("the implementer pane crashed");
+                throw new InvalidOperationException("the working agent pane crashed");
 
             return Task.CompletedTask;
         };
@@ -608,8 +608,8 @@ public sealed class ReviewRunnerTests
         var task = await rig.LoadAsync();
         Assert.Equal(0, rig.Events<ReviewRequested>());                       // no request was involved; the forced requirement stands
         Assert.Equal(2, task.Reviews.Length);                                 // the first report was kept once, the second review is the new reviewer's
-        Assert.Single(rig.Conversations.Resumes);                             // the ORIGINAL implementer conversation was resumed, not a new one started
-        Assert.Single(rig.ImplementerStarts);
+        Assert.Single(rig.Conversations.Resumes);                             // the ORIGINAL working agent conversation was resumed, not a new one started
+        Assert.Single(rig.WorkingAgentStarts);
         var resumedPrompts = rig.H.Runtime.Sends.Select(s => s.Prompt).Where(p => p.Contains("Independent REVIEW found:")).ToList();
         Assert.Equal(2, resumedPrompts.Count);                                // once before the failure, once as the recovered delta
         Assert.Contains("interrupted by a runtime failure", resumedPrompts[1]);

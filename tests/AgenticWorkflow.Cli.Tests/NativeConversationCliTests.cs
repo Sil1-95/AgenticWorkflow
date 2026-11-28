@@ -87,6 +87,11 @@ public sealed class NativeConversationCliTests
         using var _ = harness;
 
         harness.ResetOutput();
+        harness.Factory.Runtime.Turn = (_, workspace, _) =>
+        {
+            File.WriteAllText(Path.Combine(workspace, "src", "Second.txt"), "the second task's work\n");
+            return Task.FromResult(AgentTurnOutcome.Done);
+        };
         Assert.Equal(17, await harness.RunAsync("run", "another task"));
         var second = harness.PrintedRunId();
 
@@ -169,11 +174,11 @@ public sealed class NativeConversationCliTests
     // ---- explicit fallback ------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_run_from_before_native_continuity_gets_an_explicit_fresh_session_with_the_reason()
+    public async Task A_run_with_no_recorded_conversation_gets_an_explicit_fresh_session_with_the_reason()
     {
         var (harness, runId, firstGate) = await AwaitingAsync(resumable: true);
         using var _ = harness;
-        File.Delete(StoreOf(harness).PathOf(runId));   // a legacy run: nothing was ever recorded
+        File.Delete(StoreOf(harness).PathOf(runId));   // nothing is recorded
         harness.Factory.Runtime.Turn = Writes(CliHarness.Symbol + " // now with tests");
 
         var exit = await harness.RunAsync("request-changes", runId.ToString(), "--gate", firstGate.ToString(), "--feedback", Feedback);

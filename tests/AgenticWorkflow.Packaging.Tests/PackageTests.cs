@@ -25,10 +25,10 @@ public sealed class PackageTests(ReleaseFixture release)
     {
         foreach (var required in new[]
                  {
-                     "install.ps1", "uninstall.ps1", "setup/AgenticWorkflow.Setup.ps1", "LICENSE", "README.txt", "manifest.json",
+                     "install.ps1", "uninstall.ps1", "setup/AgenticWorkflow.Setup.ps1", "LICENSE", "README.txt", "README.md", "SECURITY.md", "CONTRIBUTING.md", "manifest.json",
                      "bin/aw.exe", "bin/aw.dll", "bin/AgenticWorkflow.ClaudeEvidenceHook.exe", "bin/AgenticWorkflow.Runtime.Herdr.dll", "bin/e_sqlite3.dll", "bin/aw-package.json",
                      "bin/hostfxr.dll", "bin/coreclr.dll", "bin/System.Private.CoreLib.dll",
-                     "cockpit/main.js", "cockpit/ui.js", "cockpit/mod.json", "cockpit/lib/version.js", "cockpit/lib/native.js",
+                     "cockpit/main.js", "cockpit/ui.js", "cockpit/mod.json", "cockpit/lib/version.js", "cockpit/lib/native.js", "cockpit/screens/project.js", "cockpit/screens/new-task.js", "cockpit/screens/trust.js",
                      "docs/getting-started.md", "examples/agenticworkflow.json",
                  })
             Assert.True(File.Exists(Path.Combine(release.PackageRoot, required.Replace('/', '\\'))), $"missing {required}");
@@ -133,7 +133,7 @@ public sealed class PackageTests(ReleaseFixture release)
     public void Building_twice_gives_the_same_zip_byte_for_byte()
     {
         var second = Path.Combine(Path.GetDirectoryName(release.OutputDirectory)!, "out-again");
-        var build = ReleaseFixture.Run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(release.RepositoryRoot, "scripts", "package.ps1"), "-OutputDirectory", second]);
+        var build = release.BuildRelease(second);
         Assert.True(build.ExitCode == 0, build.ToString());
 
         var first = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(release.ZipPath));

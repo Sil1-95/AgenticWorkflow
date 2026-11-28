@@ -8,7 +8,7 @@ namespace AgenticWorkflow.Runtime.Herdr.Tests;
 
 /// <summary>
 /// The Claude Code translation of formal PROVE, offline: the additive <c>request_prove</c> Proof Contract tool and the typed <c>submit_proof</c> tool with their closed,
-/// bounded schemas, the hooks that record the contract (without stopping the implementer) and the proof (stopping the prover's turn), the prover's read-only launch policy and the
+/// bounded schemas, the hooks that record the contract (without stopping the working session) and the proof (stopping the prover's turn), the prover's read-only launch policy and the
 /// per-purpose launch configuration. No Claude, no Herdr, no model.
 /// </summary>
 public sealed class ClaudeProofTests : IDisposable
@@ -148,14 +148,14 @@ public sealed class ClaudeProofTests : IDisposable
     }
 
     [Fact]
-    public void The_implementer_is_offered_the_contract_tool_but_never_the_proof_and_the_prover_never_the_contract_tool()
+    public void The_Primary_is_offered_the_contract_tool_but_never_the_proof_and_the_prover_never_the_contract_tool()
     {
         const string list = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
         string[] Names(JsonDocument d) => d.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToArray();
 
-        using var implementer = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.ProveRequest);
-        Assert.Contains(AgentProveRequestSignal.ToolName, Names(implementer));
-        Assert.DoesNotContain(AgentProofSubmission.ToolName, Names(implementer));
+        using var primary = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.ProveRequest);
+        Assert.Contains(AgentProveRequestSignal.ToolName, Names(primary));
+        Assert.DoesNotContain(AgentProofSubmission.ToolName, Names(primary));
 
         using var prover = Reply(list, ClaudeClarificationServer.Tools.Prove);
         Assert.DoesNotContain(AgentProveRequestSignal.ToolName, Names(prover));
@@ -397,12 +397,12 @@ public sealed class ClaudeProofTests : IDisposable
         Assert.Equal(string.Empty, malformed);
         Assert.Empty(prover.CollectProofSubmissions(0, null));
 
-        using var implementer = Channel(request: true, prove: false);
-        var (_, notOffered) = await RunHook(implementer, Payload(implementer.SessionId, Proof(), id: "toolu_2"));
+        using var primary = Channel(request: true, prove: false);
+        var (_, notOffered) = await RunHook(primary, Payload(primary.SessionId, Proof(), id: "toolu_2"));
         Assert.Equal(string.Empty, notOffered);
-        Assert.Empty(implementer.CollectProofSubmissions(0, null));
+        Assert.Empty(primary.CollectProofSubmissions(0, null));
 
-        var (_, wrongTool) = await RunHook(implementer, Payload(implementer.SessionId, Contract(), ClaudeEvidenceFormat.ProofToolFullName, "toolu_3"));
+        var (_, wrongTool) = await RunHook(primary, Payload(primary.SessionId, Contract(), ClaudeEvidenceFormat.ProofToolFullName, "toolu_3"));
         Assert.Equal(string.Empty, wrongTool);
     }
 
@@ -410,15 +410,15 @@ public sealed class ClaudeProofTests : IDisposable
     public async Task The_settings_allow_exactly_the_one_tool_each_session_was_given()
     {
         using var prover = Channel();
-        using var implementer = Channel(request: true, prove: false);
+        using var primary = Channel(request: true, prove: false);
 
         var proverSettings = File.ReadAllText(prover.SettingsPath);
-        var implementerSettings = File.ReadAllText(implementer.SettingsPath);
+        var primarySettings = File.ReadAllText(primary.SettingsPath);
 
         Assert.Contains(ClaudeEvidenceFormat.ProofToolFullName, proverSettings);
         Assert.DoesNotContain(ClaudeEvidenceFormat.ProveRequestToolFullName, proverSettings);
-        Assert.Contains(ClaudeEvidenceFormat.ProveRequestToolFullName, implementerSettings);
-        Assert.DoesNotContain(ClaudeEvidenceFormat.ProofToolFullName, implementerSettings);
+        Assert.Contains(ClaudeEvidenceFormat.ProveRequestToolFullName, primarySettings);
+        Assert.DoesNotContain(ClaudeEvidenceFormat.ProofToolFullName, primarySettings);
         await Task.CompletedTask;
     }
 
@@ -427,19 +427,19 @@ public sealed class ClaudeProofTests : IDisposable
     [Fact]
     public void The_prover_policy_denies_every_file_editing_tool_and_never_runs_in_the_edit_accepting_mode()
     {
-        var implementer = new ClaudeCodeToolPolicy();
-        var prover = implementer.ForProver();
+        var primary = new ClaudeCodeToolPolicy();
+        var prover = primary.ForProver();
 
-        Assert.Equal("acceptEdits", implementer.PermissionMode);
+        Assert.Equal("acceptEdits", primary.PermissionMode);
         Assert.Equal("default", prover.PermissionMode);
         foreach (var tool in new[] { "Edit", "Write", "MultiEdit", "NotebookEdit" })
         {
             Assert.Contains(tool, prover.DeniedTools);
-            Assert.DoesNotContain(tool, implementer.DeniedTools);   // the implementer's own policy is untouched
+            Assert.DoesNotContain(tool, primary.DeniedTools);   // the working policy is untouched
         }
 
-        Assert.All(implementer.DeniedTools, tool => Assert.Contains(tool, prover.DeniedTools));
-        Assert.Equal(implementer.AllowedTools, prover.AllowedTools);
+        Assert.All(primary.DeniedTools, tool => Assert.Contains(tool, prover.DeniedTools));
+        Assert.Equal(primary.AllowedTools, prover.AllowedTools);
     }
 
     [Fact]
@@ -447,11 +447,11 @@ public sealed class ClaudeProofTests : IDisposable
     {
         var policy = new ClaudeCodeToolPolicy();
 
-        var implementer = ClaudeCodeLaunch.Profile(Profile, policy);
+        var primary = ClaudeCodeLaunch.Profile(Profile, policy);
         var reviewer = ClaudeCodeLaunch.Profile(Profile, policy.ForReviewer(), purpose: AgentSessionPurpose.Review);
         var prover = ClaudeCodeLaunch.Profile(Profile, policy.ForProver(), purpose: AgentSessionPurpose.Prove);
 
-        Assert.Equal(AgentSessionPurpose.Implementation, implementer.Purpose);
+        Assert.Equal(AgentSessionPurpose.Primary, primary.Purpose);
         Assert.Equal(AgentSessionPurpose.Review, reviewer.Purpose);
         Assert.Equal(AgentSessionPurpose.Prove, prover.Purpose);
         Assert.Equal(Profile, prover.Profile);
@@ -461,8 +461,8 @@ public sealed class ClaudeProofTests : IDisposable
         Assert.Contains("Write", denied);
         Assert.Equal("default", prover.Argv[prover.Argv.ToList().IndexOf("--permission-mode") + 1]);
 
-        var implementerDenied = implementer.Argv.SkipWhile(a => a != "--disallowedTools").Skip(1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
-        Assert.DoesNotContain("Edit", implementerDenied);
+        var primaryDenied = primary.Argv.SkipWhile(a => a != "--disallowedTools").Skip(1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
+        Assert.DoesNotContain("Edit", primaryDenied);
     }
 
     [Fact]
@@ -480,7 +480,7 @@ public sealed class ClaudeProofTests : IDisposable
             ],
         });
 
-        Assert.True(runtime.CanSignal(Profile, AgentSessionPurpose.Implementation));
+        Assert.True(runtime.CanSignal(Profile, AgentSessionPurpose.Primary));
         Assert.True(runtime.CanSignal(Profile, AgentSessionPurpose.Prove));
         Assert.False(runtime.CanSignal(Profile, AgentSessionPurpose.Review));   // no reviewer launch was configured, and none is borrowed
     }

@@ -6,23 +6,23 @@ using static AgenticWorkflow.Core.Tests.Fixture;
 namespace AgenticWorkflow.Core.Tests;
 
 /// <summary>
-/// formal PROVE is a conditional requirement of the workflow, judged by a fresh prover conversation against a structured Proof Contract the implementer submitted. Core derives
+/// formal PROVE is a conditional requirement of the workflow, judged by a fresh prover conversation against a structured Proof Contract the working agent submitted. Core derives
 /// from the history alone whether PROVE is required, due, current, stale or satisfied; refuses a contract that is malformed or replaced and a proof that is not independent, not
 /// bound to the current state, whose evidence does not resolve or that was not made by an explicitly bound prover; never lets completion or the ACCEPT gate pass without a current
 /// PASS; and refuses to replay a history that claims otherwise.
 /// </summary>
 public sealed class ProofTests
 {
-    private const string ImplementerSession = "implementer-conversation";
+    private const string WorkingAgentSession = "working-agent-conversation";
 
     private static TaskStream NewStream(bool prove = true, bool review = false, bool what = false, bool how = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
         => TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new SequentialIdSource(), acceptance, what, how, review, prove);
 
     private static void BindAll(TaskStream stream)
     {
-        stream.BindRole(Role("root", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1));
-        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", "repository_tools"), At(1));
-        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", "repository_tools"), At(1));
+        stream.BindRole(Role("primary", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1), Launch);
+        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", "repository_tools"), At(1), Launch);
+        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", "repository_tools"), At(1), Launch);
     }
 
     private static VerificationRun Implement(TaskStream stream, int at, string fingerprint = "tree:1", VerificationOutcome outcome = VerificationOutcome.Passed)
@@ -35,21 +35,21 @@ public sealed class ProofTests
         => new(id, $"Claim {id} holds.", evidence.Length == 0 ? [ProofEvidenceRequirement.Verification("t")] : evidence, $"Criterion of {id}.");
 
     private static ProofContract Contract(TaskStream stream, int at, params ProofClaim[] claims)
-        => stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "These are the claims that matter.", claims.Length == 0 ? [Claim()] : claims, 1, ImplementerSession, At(at));
+        => stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "These are the claims that matter.", claims.Length == 0 ? [Claim()] : claims, 1, WorkingAgentSession, At(at));
 
     private static ProofReport Report(ProofVerdict verdict = ProofVerdict.Pass, string claimId = "c1", params ProofEvidenceRef[] evidence)
         => new("Judged.", [new ProofClaimResult(claimId, verdict, evidence.Length == 0 ? [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t")] : evidence, "Because.")]);
 
-    private static Proof Prove(TaskStream stream, int at, ProofReport? report = null, string proverSession = "prover-1", string implementerSession = ImplementerSession, string profile = "p-prover", IEnumerable<string>? commands = null)
-        => stream.RecordProof(new ProofId(Guid.NewGuid()), report ?? Report(), new ProfileId(profile), proverSession, implementerSession, 1200, (commands ?? []).Count(), commands ?? [], false, 0, At(at));
+    private static Proof Prove(TaskStream stream, int at, ProofReport? report = null, string proverSession = "prover-1", string workingAgentSession = WorkingAgentSession, string profile = "p-prover", IEnumerable<string>? commands = null)
+        => stream.RecordProof(new ProofId(Guid.NewGuid()), report ?? Report(), new ProfileId(profile), proverSession, workingAgentSession, 1200, (commands ?? []).Count(), commands ?? [], false, 0, At(at));
 
-    /// <summary>PROVE required, all roles bound, implemented, verified (passing) and a contract submitted: the moment a fresh prover is due.</summary>
+    /// <summary>PROVE required, all roles bound, a contract submitted, then implemented and verified (passing): the moment a fresh prover is due.</summary>
     private static TaskStream Ready(bool review = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
     {
         var stream = NewStream(review: review, acceptance: acceptance);
         BindAll(stream);
-        Implement(stream, 2);
-        Contract(stream, 4);
+        Contract(stream, 2);
+        Implement(stream, 3);
         return stream;
     }
 
@@ -98,7 +98,7 @@ public sealed class ProofTests
     public void A_task_that_did_not_ask_for_PROVE_is_not_held_up_by_it()
     {
         var stream = NewStream(prove: false);
-        stream.BindRole(Role("root", "code_edit"), Profile("p-impl", "code_edit"), At(1));
+        stream.BindRole(Role("primary", "code_edit"), Profile("p-impl", "code_edit"), At(1), Launch);
         Implement(stream, 2);
 
         Assert.False(stream.State.IsProveRequired);
@@ -142,24 +142,39 @@ public sealed class ProofTests
     }
 
     [Fact]
+    public void A_contract_is_not_recorded_while_execution_is_delegated_and_may_be_once_it_is_the_Primarys_again()
+    {
+        var stream = NewStream(prove: false);
+        BindAll(stream);
+        stream.BindRole(Role("worker", "code_edit"), Profile("p-worker", "code_edit"), At(1), Launch);
+        stream.DelegateExecution("Do the work.", Core.Roles.DelegationReasonCategory.Specialization, "The Worker has the tooling.", 1, WorkingAgentSession, At(2));
+
+        var refused = Assert.Throws<InvalidProofException>(() => Contract(stream, 3));
+
+        Assert.Contains("execution is delegated", refused.Message);
+        Assert.False(stream.State.IsProveRequired);
+
+        stream.ReturnExecution("A claim needs formal proof.", 2, "worker-conversation", At(4));
+        Contract(stream, 5);
+
+        Assert.True(stream.State.IsProveRequired);
+    }
+
+    [Fact]
     public void The_contract_hash_is_deterministic_for_the_same_content_and_differs_for_different_content()
     {
-        var a = Contract(NewStreamWithImplementation(), 4);
-        var other = NewStream();
-        BindAll(other);
-        Implement(other, 2);
-        var b = Contract(other, 4);
-        var c = Contract(NewStreamWithImplementation(), 4, Claim("c1"), Claim("c2"));
+        var a = Contract(NewBoundStream(), 4);
+        var b = Contract(NewBoundStream(), 4);
+        var c = Contract(NewBoundStream(), 4, Claim("c1"), Claim("c2"));
 
         Assert.Equal(a.ContentHash, b.ContentHash);
         Assert.NotEqual(a.ContentHash, c.ContentHash);
     }
 
-    private static TaskStream NewStreamWithImplementation()
+    private static TaskStream NewBoundStream()
     {
         var stream = NewStream();
         BindAll(stream);
-        Implement(stream, 2);
         return stream;
     }
 
@@ -231,7 +246,7 @@ public sealed class ProofTests
         var stream = Ready();
         Assert.False(stream.State.IsProofContractMissing);
 
-        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "The retry budget cannot be met.", "The approved strategy does not hold.", 2, ImplementerSession, new ImplementationFingerprint("ws:1"), false, At(6));
+        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "The retry budget cannot be met.", "The approved strategy does not hold.", 2, WorkingAgentSession, new ImplementationFingerprint("ws:1"), false, At(6));
 
         Assert.True(stream.State.IsProveRequired);
         Assert.Null(stream.State.CurrentProofContract);
@@ -243,14 +258,53 @@ public sealed class ProofTests
     // ---- due, ordering ------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Without_a_contract_nothing_is_due_and_the_contract_is_missing()
+    public void Without_a_contract_nothing_is_implemented_or_delegated_and_nothing_is_due()
     {
-        var stream = NewStream();
+        var stream = NewBoundStream();
+        stream.BindRole(Role("worker", "code_edit"), Profile("p-worker", "code_edit"), At(1), Launch);
+
+        Assert.True(stream.State.IsProofContractMissing);
+        Assert.True(stream.State.MayImplement);
+        Assert.False(stream.State.ImplementationPermitted);
+        Assert.False(stream.State.IsProveDue);
+        Assert.Throws<InvalidProofException>(() => Implement(stream, 2));
+        Assert.Throws<InvalidDelegationException>(() => stream.DelegateExecution("Do the work.", Core.Roles.DelegationReasonCategory.Specialization, "The Worker has the tooling.", 1, WorkingAgentSession, At(2)));
+        Assert.Empty(stream.State.ImplementationRevisions);
+
+        Contract(stream, 3);
+
+        Assert.True(stream.State.ImplementationPermitted);
+        stream.DelegateExecution("Do the work.", Core.Roles.DelegationReasonCategory.Specialization, "The Worker has the tooling.", 2, WorkingAgentSession, At(4));
+    }
+
+    [Fact]
+    public void Replay_refuses_an_implementation_recorded_before_the_required_contract()
+    {
+        var stream = NewBoundStream();
+        var ready = Ready();
+        var implemented = ready.Events.Select(e => e.Payload).OfType<ImplementationRevisionRecorded>().Single();
+
+        List<EventEnvelope> forged = [.. stream.Events, new EventEnvelope(new EventId(Guid.NewGuid()), TaskOne, stream.Events.Count + 1, implemented.Revision.CreatedAt, implemented)];
+
+        Assert.Throws<InvalidProofException>(() => TaskStream.Replay(forged, new GuidIdSource()));
+    }
+
+    [Fact]
+    public void PROVE_required_after_work_began_preserves_the_work_and_new_semantics_need_a_new_contract_before_more_of_it()
+    {
+        var stream = NewStream(prove: false);
         BindAll(stream);
         Implement(stream, 2);
 
-        Assert.True(stream.State.IsProofContractMissing);
-        Assert.False(stream.State.IsProveDue);
+        Contract(stream, 4);
+
+        Assert.True(stream.State.IsImplementationCurrent);
+        Assert.True(stream.State.ImplementationPermitted);
+
+        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "The retry budget cannot be met.", "The approved strategy does not hold.", 2, WorkingAgentSession, new ImplementationFingerprint("ws:1"), false, At(6));
+
+        Assert.False(stream.State.ImplementationPermitted);
+        Assert.Single(stream.State.ImplementationRevisions);
     }
 
     [Fact]
@@ -270,7 +324,7 @@ public sealed class ProofTests
         Assert.False(stream.State.IsProveDue);
         Assert.True(stream.State.IsReviewDue);
 
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession, 10, 0, [], false, At(6));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession, 10, 0, [], false, At(6));
 
         Assert.True(stream.State.IsProveDue);
     }
@@ -286,10 +340,9 @@ public sealed class ProofTests
     [Fact]
     public void A_proof_on_a_task_with_failing_verification_is_refused()
     {
-        var stream = NewStream();
-        BindAll(stream);
-        Implement(stream, 2, outcome: VerificationOutcome.Failed);
-        Contract(stream, 4);
+        var stream = NewBoundStream();
+        Contract(stream, 2);
+        Implement(stream, 3, outcome: VerificationOutcome.Failed);
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 5));
     }
@@ -300,10 +353,10 @@ public sealed class ProofTests
     public void A_proof_without_an_explicit_prover_binding_is_refused_and_no_other_profile_is_substituted()
     {
         var stream = NewStream();
-        stream.BindRole(Role("root", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1));
-        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", "repository_tools"), At(1));
-        Implement(stream, 2);
-        Contract(stream, 4);
+        stream.BindRole(Role("primary", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1), Launch);
+        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", "repository_tools"), At(1), Launch);
+        Contract(stream, 2);
+        Implement(stream, 3);
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 5, profile: "p-impl"));
         Assert.Throws<InvalidProofException>(() => Prove(stream, 5, profile: "p-reviewer"));
@@ -311,13 +364,13 @@ public sealed class ProofTests
     }
 
     [Fact]
-    public void An_explicit_binding_of_the_prover_role_to_the_implementers_profile_is_allowed()
+    public void An_explicit_binding_of_the_prover_role_to_the_working_agents_profile_is_allowed()
     {
         var stream = NewStream();
-        stream.BindRole(Role("root", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1));
-        stream.BindRole(Role("prover", "repository_tools"), Profile("p-impl", "repository_tools"), At(1));
-        Implement(stream, 2);
-        Contract(stream, 4);
+        stream.BindRole(Role("primary", "code_edit", "repository_tools"), Profile("p-impl", "code_edit", "repository_tools"), At(1), Launch);
+        stream.BindRole(Role("prover", "repository_tools"), Profile("p-impl", "repository_tools"), At(1), Launch);
+        Contract(stream, 2);
+        Implement(stream, 3);
 
         var proof = Prove(stream, 5, profile: "p-impl");
 
@@ -370,8 +423,8 @@ public sealed class ProofTests
     {
         var stream = NewStream();
         BindAll(stream);
-        Implement(stream, 2);
-        Contract(stream, 4, Claim("c1"), Claim("c2"));
+        Contract(stream, 2, Claim("c1"), Claim("c2"));
+        Implement(stream, 3);
 
         var refused = Assert.Throws<InvalidProofException>(() => Prove(stream, 5, Report(claimId: "c1")));
         Assert.Contains("c2", refused.Message);
@@ -408,8 +461,8 @@ public sealed class ProofTests
     {
         var stream = NewStream();
         BindAll(stream);
-        Implement(stream, 2);
-        Contract(stream, 4, Claim("c1", ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.Observation("an empty file yields an empty list")));
+        Contract(stream, 2, Claim("c1", ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.Observation("an empty file yields an empty list")));
+        Implement(stream, 3);
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 5));
 
@@ -423,9 +476,9 @@ public sealed class ProofTests
     {
         var stream = NewStream(review: true);
         BindAll(stream);
-        Implement(stream, 2);
-        stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "why", [Claim("c1", ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.CurrentReviewPass())], 1, ImplementerSession, At(4));
-        var review = stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession, 10, 0, [], false, At(5));
+        stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "why", [Claim("c1", ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.CurrentReviewPass())], 1, WorkingAgentSession, At(2));
+        Implement(stream, 3);
+        var review = stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession, 10, 0, [], false, At(5));
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 6, Report(evidence: [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), new ProofEvidenceRef(ProofEvidenceRefKind.Review, Guid.NewGuid().ToString())])));
 
@@ -438,18 +491,18 @@ public sealed class ProofTests
     // ---- independence -------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_proof_from_the_implementers_own_conversation_is_refused()
+    public void A_proof_from_the_working_agents_own_conversation_is_refused()
     {
         var stream = Ready();
 
-        Assert.Throws<InvalidProofException>(() => Prove(stream, 5, proverSession: ImplementerSession));
+        Assert.Throws<InvalidProofException>(() => Prove(stream, 5, proverSession: WorkingAgentSession));
     }
 
     [Fact]
     public void A_proof_from_a_reviewers_conversation_is_refused()
     {
         var stream = Ready(review: true);
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession, 10, 0, [], false, At(5));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession, 10, 0, [], false, At(5));
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 6, proverSession: "reviewer-1"));
     }
@@ -461,12 +514,12 @@ public sealed class ProofTests
         // an earlier prover is impossible without a review, so use a forged one on a task where the review is not yet required to exist
         var plain = NewStream(review: false);
         BindAll(plain);
-        Implement(plain, 2);
-        Contract(plain, 4);
+        Contract(plain, 2);
+        Implement(plain, 3);
         Prove(plain, 5, Report(ProofVerdict.Fail), "shared-session");
         Implement(plain, 6, "tree:2");
 
-        Assert.Throws<InvalidReviewException>(() => plain.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "shared-session", ImplementerSession, 10, 0, [], false, At(8)));
+        Assert.Throws<InvalidReviewException>(() => plain.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "shared-session", WorkingAgentSession, 10, 0, [], false, At(8)));
         Assert.NotNull(stream);
     }
 
@@ -486,7 +539,7 @@ public sealed class ProofTests
     [Theory]
     [InlineData(ProofVerdict.Fail, ProofStatus.Failed)]
     [InlineData(ProofVerdict.Inconclusive, ProofStatus.Inconclusive)]
-    public void A_not_passing_proof_is_answered_by_the_implementer_and_blocks_completion(ProofVerdict verdict, ProofStatus status)
+    public void A_not_passing_proof_is_answered_by_the_working_agent_and_blocks_completion(ProofVerdict verdict, ProofStatus status)
     {
         var stream = Ready();
 
@@ -494,7 +547,7 @@ public sealed class ProofTests
 
         Assert.Equal(status, stream.State.ProofStatus);
         Assert.False(stream.State.IsProveSatisfied);
-        Assert.False(stream.State.IsProveDue);   // the implementer answers first: a repair, a new verification, then a new prover
+        Assert.False(stream.State.IsProveDue);   // the working agent answers first: a repair, a new verification, then a new prover
         Assert.Throws<InvalidWorkflowTransitionException>(() => stream.CompleteVerified(At(6)));
     }
 
@@ -546,7 +599,7 @@ public sealed class ProofTests
     public void A_proof_is_stale_when_the_review_it_judged_is_superseded()
     {
         var stream = Ready(review: true);
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession, 10, 0, [], false, At(5));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession, 10, 0, [], false, At(5));
         var passed = Prove(stream, 6);
         Assert.True(stream.State.IsProofCurrent(passed));
 
@@ -562,7 +615,7 @@ public sealed class ProofTests
         var stream = Ready();
         var passed = Prove(stream, 5);
 
-        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "The retry budget cannot be met.", "The approved strategy does not hold.", 2, ImplementerSession, new ImplementationFingerprint("ws:1"), false, At(6));
+        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "The retry budget cannot be met.", "The approved strategy does not hold.", 2, WorkingAgentSession, new ImplementationFingerprint("ws:1"), false, At(6));
 
         Assert.False(stream.State.IsProofCurrent(passed));
         Assert.Equal(ProofStatus.PassedStale, stream.State.ProofStatus);
@@ -601,10 +654,10 @@ public sealed class ProofTests
     public void A_proven_history_replays_to_exactly_the_live_state()
     {
         var stream = Ready(review: true);
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", ImplementerSession, 10, 0, [], false, At(5));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine.", []), new ProfileId("p-reviewer"), "reviewer-1", WorkingAgentSession, 10, 0, [], false, At(5));
         Prove(stream, 6, Report(ProofVerdict.Fail));
         Implement(stream, 7, "tree:2");
-        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine again.", []), new ProfileId("p-reviewer"), "reviewer-2", ImplementerSession, 10, 0, [], false, At(10));
+        stream.RecordReview(new ReviewId(Guid.NewGuid()), new ReviewReport(ReviewVerdict.Pass, "Fine again.", []), new ProfileId("p-reviewer"), "reviewer-2", WorkingAgentSession, 10, 0, [], false, At(10));
         Prove(stream, 11, Report(), "prover-2");
         stream.CompleteVerified(At(12));
 
@@ -618,7 +671,7 @@ public sealed class ProofTests
     [Fact]
     public void Replay_refuses_a_proof_recorded_before_any_contract()
     {
-        var stream = NewStream();
+        var stream = NewStream(prove: false);
         BindAll(stream);
         Implement(stream, 2);
         var contracted = Ready();
@@ -632,15 +685,13 @@ public sealed class ProofTests
     [Fact]
     public void Replay_refuses_a_forged_contract_that_does_not_hash()
     {
-        var stream = NewStream();
-        BindAll(stream);
-        Implement(stream, 2);
+        var stream = NewBoundStream();
 
         Assert.Throws<InvalidProofException>(() => new ProofContract(
             new ProofContractId(Guid.NewGuid()),
             stream.State.CurrentSemanticRevisionId,
             1,
-            ImplementerSession,
+            WorkingAgentSession,
             "why",
             [Claim()],
             expectedHash: new string('0', 64)));
@@ -650,7 +701,7 @@ public sealed class ProofTests
     public void Replay_refuses_a_second_contract_for_the_same_semantic_revision()
     {
         var stream = Ready();
-        var again = new ProofContract(new ProofContractId(Guid.NewGuid()), stream.State.CurrentSemanticRevisionId, 1, ImplementerSession, "again", [Claim("c2")]);
+        var again = new ProofContract(new ProofContractId(Guid.NewGuid()), stream.State.CurrentSemanticRevisionId, 1, WorkingAgentSession, "again", [Claim("c2")]);
 
         Assert.Throws<InvalidProofException>(() => TaskStream.Replay(Forge(stream, new ProofContractRecorded(again)), new GuidIdSource()));
     }
@@ -662,7 +713,7 @@ public sealed class ProofTests
         var proof = Prove(stream, 5);
 
         Assert.Throws<InvalidProofException>(() => new Proof(
-            proof.Id, proof.Round, proof.ContractId, proof.ContractHash, proof.Report, new string('0', 64), proof.ProverProfile, proof.ProverSession, proof.ImplementerSession,
+            proof.Id, proof.Round, proof.ContractId, proof.ContractHash, proof.Report, new string('0', 64), proof.ProverProfile, proof.ProverSession, proof.WorkingAgentSession,
             proof.SemanticRevisionId, proof.ImplementationRevisionId, proof.VerificationRunId, proof.ReviewId, proof.RecordedAt, proof.ProverMilliseconds, proof.ProverCommandCount,
             proof.ProverCommands, proof.ConfiguredCheckRerun, proof.DuplicatedVerificationMilliseconds));
     }
@@ -673,7 +724,7 @@ public sealed class ProofTests
         var stream = Ready();
         var proof = Prove(stream, 5, Report(ProofVerdict.Fail));
         var skipped = new Proof(
-            new ProofId(Guid.NewGuid()), 5, proof.ContractId, proof.ContractHash, proof.Report, proof.ReportHash, proof.ProverProfile, "prover-9", proof.ImplementerSession,
+            new ProofId(Guid.NewGuid()), 5, proof.ContractId, proof.ContractHash, proof.Report, proof.ReportHash, proof.ProverProfile, "prover-9", proof.WorkingAgentSession,
             proof.SemanticRevisionId, proof.ImplementationRevisionId, proof.VerificationRunId, proof.ReviewId, proof.RecordedAt, 1, 0, [], false, 0);
 
         Assert.Throws<InvalidProofException>(() => TaskStream.Replay(Forge(stream, new ProofRecorded(skipped)), new GuidIdSource()));

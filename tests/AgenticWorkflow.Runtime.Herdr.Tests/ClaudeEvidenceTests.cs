@@ -40,7 +40,7 @@ public sealed class ClaudeEvidenceTests : IDisposable
     // ---- injected settings -----------------------------------------------------------------------------------------
 
     [Fact]
-    public void The_session_settings_contain_only_observational_command_hooks()
+    public void The_session_settings_of_a_session_that_is_only_observed_hold_the_observational_hooks_and_the_guard_and_nothing_else()
     {
         using var channel = Channel();
 
@@ -48,19 +48,22 @@ public sealed class ClaudeEvidenceTests : IDisposable
         var root = settings.RootElement;
 
         Assert.Equal(["hooks"], root.EnumerateObject().Select(p => p.Name).ToArray()); // no permissions, env, model, statusLine ...
-        Assert.Equal(["PostToolBatch", "PostToolUse", "PostToolUseFailure"], root.GetProperty("hooks").EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.Equal(["PostToolBatch", "PostToolUse", "PostToolUseFailure", "PreToolUse"], root.GetProperty("hooks").EnumerateObject().Select(p => p.Name).Order().ToArray());
 
-        foreach (var entry in root.GetProperty("hooks").EnumerateObject().SelectMany(e => e.Value.EnumerateArray()))
+        var call = $"\"{_hookExe.Replace('\\', '/')}\" \"{channel.Directory.Replace('\\', '/')}\"";
+
+        foreach (var entry in root.GetProperty("hooks").EnumerateObject().Where(e => e.Name != "PreToolUse").SelectMany(e => e.Value.EnumerateArray()))
         {
             var hook = Assert.Single(entry.GetProperty("hooks").EnumerateArray());
             Assert.Equal("command", hook.GetProperty("type").GetString());
             Assert.Equal(["command", "type"], hook.EnumerateObject().Select(p => p.Name).Order().ToArray());
-
-            var command = hook.GetProperty("command").GetString()!;
-            Assert.Equal($"\"{_hookExe.Replace('\\', '/')}\" \"{channel.Directory.Replace('\\', '/')}\"", command);
+            Assert.Equal(call, hook.GetProperty("command").GetString());
         }
 
-        Assert.DoesNotContain("PreToolUse", File.ReadAllText(channel.SettingsPath)); // nothing that could allow, deny or ask
+        // The one hook that decides anything is the guard, asked about the shell only; it can refuse and never allows.
+        var before = Assert.Single(root.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        Assert.Equal("Bash|PowerShell|Monitor", before.GetProperty("matcher").GetString());
+        Assert.Equal($"{call} --guard", Assert.Single(before.GetProperty("hooks").EnumerateArray()).GetProperty("command").GetString());
         Assert.DoesNotContain("PermissionRequest", File.ReadAllText(channel.SettingsPath));
     }
 
@@ -634,6 +637,71 @@ public sealed class ClaudeEvidenceTests : IDisposable
 
         Assert.Null(runtime.EvidenceChannelOf(session));
         Assert.DoesNotContain("--settings", core.ParamsOf("terminal.run").Single().GetProperty("argv").EnumerateArray().Select(a => a.GetString()));
+    }
+
+    [Fact]
+    public async Task A_session_the_workflow_has_to_hear_from_is_never_launched_without_its_channel()
+    {
+        var core = new FakeHerdrCore();
+        await using var runtime = new HerdrAgentRuntime(
+            new HerdrAgentRuntimeOptions
+            {
+                Session = "aw-evidence-unit",
+                Profiles = [ClaudeCodeLaunch.Profile(Profile, evidence: new ClaudeEvidenceOptions { HookExecutable = Path.Combine(_root, "missing.exe"), EvidenceRoot = _root, Guarded = true })],
+                StartupTimeout = TimeSpan.FromSeconds(10),
+                CommandTimeout = TimeSpan.FromSeconds(10),
+            },
+            core,
+            core);
+
+        var refused = await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.StartSessionAsync(new AgentSessionRequest(Profile, _workspace, "task")));
+
+        Assert.Contains("could not be set up", refused.Message);
+        Assert.Contains("does not exist", refused.Message);
+        Assert.Empty(core.ParamsOf("terminal.run"));
+    }
+
+    [Fact]
+    public async Task A_session_that_does_not_run_its_hooks_is_refused_and_its_terminal_ended()
+    {
+        var core = new FakeHerdrCore { RunsStartHooks = false };
+        var harness = new ClaudeChannelHarness(TimeSpan.FromMilliseconds(200));
+        await using var runtime = new HerdrAgentRuntime(
+            new HerdrAgentRuntimeOptions
+            {
+                Session = "aw-evidence-unit",
+                Profiles = [ClaudeCodeLaunch.Profile(Profile, evidence: Options() with { Guarded = true, Harness = harness })],
+                StartupTimeout = TimeSpan.FromSeconds(10),
+                CommandTimeout = TimeSpan.FromSeconds(10),
+            },
+            core,
+            core);
+
+        var refused = await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.StartSessionAsync(new AgentSessionRequest(Profile, _workspace, "task")));
+
+        Assert.Contains("did not run AgenticWorkflow's session hooks", refused.Message);
+        Assert.DoesNotContain(core.TerminalSnapshot(), terminal => terminal.Live && terminal.Labels.ContainsKey("aw_session"));
+        Assert.Empty(core.ParamsOf("terminal.send"));
+    }
+
+    [Fact]
+    public async Task A_session_that_runs_its_hooks_is_used()
+    {
+        var core = new FakeHerdrCore();
+        await using var runtime = new HerdrAgentRuntime(
+            new HerdrAgentRuntimeOptions
+            {
+                Session = "aw-evidence-unit",
+                Profiles = [ClaudeCodeLaunch.Profile(Profile, evidence: Options() with { Guarded = true })],
+                StartupTimeout = TimeSpan.FromSeconds(10),
+                CommandTimeout = TimeSpan.FromSeconds(10),
+            },
+            core,
+            core);
+
+        var session = await runtime.StartSessionAsync(new AgentSessionRequest(Profile, _workspace, "task"));
+
+        Assert.True(runtime.EvidenceChannelOf(session)!.IsGuarded);
     }
 
     [Fact]

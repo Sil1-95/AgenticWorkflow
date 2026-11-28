@@ -48,14 +48,19 @@ public sealed class PiExtensionTests : IDisposable
         await handlers.session_start[0]({}, context(sc.session));
         const blocked = [];
         for (const command of sc.commands) {
-          const result = await handlers.tool_call[0]({ toolName: "bash", input: { command } });
+          const result = await handlers.tool_call[0]({ toolName: "bash", input: { command } }, context(sc.session));
           blocked.push(!!(result && result.block));
         }
-        const readResult = await handlers.tool_call[0]({ toolName: "read", input: { command: "git commit" } });
+        const readResult = await handlers.tool_call[0]({ toolName: "read", input: { command: "git commit" } }, context(sc.session));
         for (const r of sc.results) {
           await handlers.tool_result[0]({ toolName: r.tool, isError: !!r.isError, toolCallId: r.id, input: r.input }, context(r.session ?? sc.session));
         }
-        console.log(JSON.stringify({ servers, blocked, readBlocked: !!(readResult && readResult.block), aborts, handlers: Object.keys(handlers).sort() }));
+        const refusals = [];
+        for (const call of sc.calls ?? []) {
+          const result = await handlers.tool_call[0]({ toolName: call.tool, input: call.input ?? {} }, context(sc.session));
+          refusals.push(result && result.block ? result.reason : null);
+        }
+        console.log(JSON.stringify({ servers, blocked, readBlocked: !!(readResult && readResult.block), refusals, aborts, handlers: Object.keys(handlers).sort() }));
         """;
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "aw-pi-ext-tests-" + Guid.NewGuid().ToString("N")[..8]);
@@ -123,10 +128,120 @@ public sealed class PiExtensionTests : IDisposable
     private ClaudeEvidenceChannel Channel()
     {
         var options = new ClaudeEvidenceOptions { HookExecutable = Hook()!, EvidenceRoot = Path.Combine(_root, "evidence"), OfferHow = true, OfferReviewRequest = true };
-        var harness = new PiChannelHarness(1, Model, "low", PiLaunch.DeniedCommandsOf(ClaudeCodeToolPolicy.BaselineDeniedTools));
+        var harness = new PiChannelHarness(1, Model, "low");
 
         return ClaudeEvidenceChannel.TryCreate(options with { Harness = harness }, Path.Combine(_root, "workspace"), [], sessionId: null, clarification: false, what: false, how: true, reclassification: false, reviewRequest: true, review: false, out var failure)
                ?? throw new InvalidOperationException(failure);
+    }
+
+    private ClaudeEvidenceChannel GuardedChannel()
+    {
+        var options = new ClaudeEvidenceOptions { HookExecutable = Hook()!, EvidenceRoot = Path.Combine(_root, "evidence"), OfferProveRequest = true, Guarded = true };
+        var harness = new PiChannelHarness(1, Model, "low");
+
+        return ClaudeEvidenceChannel.TryCreate(options with { Harness = harness }, Path.Combine(_root, "workspace"), [], sessionId: null, new ChannelOffers(ProveRequest: true, Guard: true), out var failure)
+               ?? throw new InvalidOperationException(failure);
+    }
+
+    private static object ToolCalls(ClaudeEvidenceChannel channel)
+        => new
+        {
+            session = channel.SessionId,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = Array.Empty<string>(),
+            results = Array.Empty<object>(),
+            calls = new object[]
+            {
+                new { tool = "write", input = new { path = "a.txt", content = "x" } },
+                new { tool = "edit", input = new { path = "a.txt" } },
+                new { tool = "bash", input = new { command = "echo x > a.txt" } },
+                new { tool = "some_extension_tool", input = new { } },
+                new { tool = "read", input = new { path = "a.txt" } },
+                new { tool = "bash", input = new { command = "git status" } },
+                new { tool = "mcp__aw__request_prove", input = new { } },
+            },
+        };
+
+    private static bool[] Refused(JsonDocument result)
+        => [.. result.RootElement.GetProperty("refusals").EnumerateArray().Select(r => r.ValueKind == JsonValueKind.String)];
+
+    [NodeFact]
+    public async Task A_locked_pi_session_is_refused_the_same_tools_as_a_locked_claude_session_and_an_unlocked_one_none()
+    {
+        using var channel = GuardedChannel();
+
+        using var open = await RunAsync(channel, ToolCalls(channel));
+
+        Assert.Equal([false, false, false, false, false, false, false], Refused(open));
+
+        channel.SetImplementationLocked(true);
+        using var locked = await RunAsync(channel, ToolCalls(channel));
+
+        Assert.Equal([true, true, true, true, false, false, false], Refused(locked));
+        Assert.Contains("request_prove", locked.RootElement.GetProperty("refusals")[0].GetString());
+    }
+
+    private async Task LoseTheHookAsync(ClaudeEvidenceChannel channel)
+    {
+        var bridge = Path.Combine(channel.Directory, PiChannelHarness.BridgeFile);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(bridge))!;
+        node["hook"] = Path.Combine(_root, "missing-hook.exe");
+        await File.WriteAllTextAsync(bridge, node.ToJsonString());
+    }
+
+    [NodeFact]
+    public async Task A_locked_pi_session_whose_check_cannot_run_refuses_everything()
+    {
+        using var channel = GuardedChannel();
+        channel.SetImplementationLocked(true);
+        await LoseTheHookAsync(channel);
+
+        using var result = await RunAsync(channel, ToolCalls(channel));
+
+        Assert.All(Refused(result), Assert.True);
+    }
+
+    [NodeFact]
+    public async Task A_pi_session_whose_guard_cannot_run_reports_it_is_refused_every_shell_command_and_is_not_used()
+    {
+        using var channel = Channel();
+        await LoseTheHookAsync(channel);
+
+        using var result = await RunAsync(channel, Scenario(channel, commands: ["git status"]));
+
+        Assert.True(Assert.Single(result.RootElement.GetProperty("blocked").EnumerateArray()).GetBoolean());
+        Assert.Contains("could not reach its guard", await channel.VerifyStartedAsync(CancellationToken.None));
+    }
+
+    [NodeFact]
+    public async Task An_unlocked_pi_session_is_refused_the_command_line_handed_to_another_shell_and_told_why()
+    {
+        using var channel = Channel();
+        string[] refused =
+        [
+            "cmd /c aw accept 1",
+            "powershell -NoProfile -Command \"aw accept 1\"",
+            "pwsh -c 'aw approve 1'",
+            "bash -c \"aw abort 1\"",
+            "powershell -Command \"Start-Process aw -ArgumentList accept\"",
+            "dotnet C:/x/aw.dll accept 1",
+        ];
+
+        using var result = await RunAsync(channel, new
+        {
+            session = channel.SessionId,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = Array.Empty<string>(),
+            results = Array.Empty<object>(),
+            calls = refused.Select(command => new { tool = "bash", input = new { command } }).Append(new { tool = "bash", input = new { command = "git status" } }).ToArray(),
+        });
+
+        var reasons = result.RootElement.GetProperty("refusals").EnumerateArray().Select(r => r.GetString()).ToArray();
+
+        Assert.All(reasons.Take(refused.Length), reason => Assert.Contains("Use your AgenticWorkflow tools", reason));
+        Assert.Null(reasons[^1]);
     }
 
     private static async Task<JsonDocument> RunAsync(ClaudeEvidenceChannel channel, object scenario)
@@ -187,6 +302,7 @@ public sealed class PiExtensionTests : IDisposable
         Assert.Equal(channel.SessionId, report.RootElement.GetProperty("sessionId").GetString());
         Assert.Equal(Model, report.RootElement.GetProperty("model").GetString());
         Assert.Equal("low", report.RootElement.GetProperty("thinking").GetString());
+        Assert.True(report.RootElement.GetProperty("guard").GetBoolean());
         Assert.Null(await channel.VerifyStartedAsync(CancellationToken.None));
     }
 
@@ -270,23 +386,34 @@ public sealed class PiExtensionTests : IDisposable
     }
 
     [NodeFact]
-    public async Task History_branch_remote_and_network_commands_are_refused_before_they_run_and_ordinary_work_is_not()
+    public async Task Prohibited_commands_are_refused_by_the_guard_before_they_run_in_every_ordinary_form_and_ordinary_work_is_not()
     {
-        using var channel = Channel();
+        var options = new ClaudeEvidenceOptions { HookExecutable = Hook()!, EvidenceRoot = Path.Combine(_root, "evidence"), OfferReview = true, Harness = new PiChannelHarness(1, Model, "low") };
+        using var channel = ClaudeEvidenceChannel.TryCreate(options, Path.Combine(_root, "workspace"), [], sessionId: null, new ChannelOffers(Review: true) { AlsoProhibited = ["flutter pub"] }, out var failure)
+            ?? throw new InvalidOperationException(failure);
         string[] refused =
         [
             "git commit -m x",
             "cd src && git push",
-            "git -C . add -A",
+            "git add -A",
             "FOO=1 git reset --hard",
             "echo ok; git checkout main",
             "dotnet nuget push x.nupkg",
             "curl http://example.invalid",
             "echo hi | wget http://example.invalid",
             "(git stash)",
-            "git --no-pager -c user.name=x commit",
+            "git --no-pager commit",
+            "cmd /c git commit -m x",
+            "powershell -Command \"git reset --hard\"",
+            "pwsh -c 'git checkout main'",
+            "bash -c \"git push\"",
+            "sh -c 'curl http://example.invalid'",
+            "cmd /c dotnet publish",
+            "powershell -Command \"Invoke-WebRequest http://example.invalid\"",
+            "flutter pub get",
+            "bash -c \"flutter pub add x\"",
         ];
-        string[] allowed = ["git status", "git diff --stat", "git log --oneline", "dotnet test", "dotnet build -c Release", "ls -la", "echo 'git commit is only text here'"];
+        string[] allowed = ["git status", "git diff --stat", "git log --oneline", "dotnet test", "dotnet build -c Release", "ls -la", "echo 'git commit is only text here'", "flutter test"];
 
         using var result = await RunAsync(channel, Scenario(channel, commands: [.. refused, .. allowed]));
         var blocked = result.RootElement.GetProperty("blocked").EnumerateArray().Select(b => b.GetBoolean()).ToArray();
@@ -294,5 +421,94 @@ public sealed class PiExtensionTests : IDisposable
         Assert.Equal(refused.Select(_ => true), blocked.Take(refused.Length));
         Assert.Equal(allowed.Select(_ => false), blocked.Skip(refused.Length));
         Assert.False(result.RootElement.GetProperty("readBlocked").GetBoolean());   // only the shell tool is looked at
+    }
+
+    [NodeFact]
+    public async Task Pi_runs_the_supported_git_inspections_and_refuses_prohibited_and_unsupported_git_by_the_same_decision()
+    {
+        using var channel = Channel();
+        string[] refused =
+        [
+            "git commit -m x",
+            "git push",
+            "git reset --hard",
+            "bash -c \"git push\"",
+            "git -c core.pager=touch log",
+            "git -C . status",
+            "git --no-pager log",
+            "GIT_EXTERNAL_DIFF=touch git diff",
+            "git diff --some-unsupported-option",
+            "git diff > result.txt",
+            "git log | more",
+            "git status && echo done",
+            "git diff $(cat revision.txt)",
+            "git diff HEAD@{1}",
+            "git grep \"Foo$\"",
+        ];
+        string[] allowed =
+        [
+            "git status", "git status --short", "git diff", "git diff --stat", "git log", "git log -n 5", "git show", "git grep Foo", "git grep -n Foo", "git ls-files",
+            "git rev-parse HEAD", "git blame a.txt",
+        ];
+
+        using var result = await RunAsync(channel, Scenario(channel, commands: [.. refused, .. allowed]));
+        var blocked = result.RootElement.GetProperty("blocked").EnumerateArray().Select(b => b.GetBoolean()).ToArray();
+
+        Assert.Equal([], refused.Zip(blocked).Where(c => !c.Second).Select(c => c.First));
+        Assert.Equal([], allowed.Zip(blocked.Skip(refused.Length)).Where(c => c.Second).Select(c => c.First));
+    }
+
+    [NodeFact]
+    public async Task The_workflow_s_own_command_line_is_refused_however_the_program_is_named_and_its_name_elsewhere_is_not()
+    {
+        using var channel = Channel();
+        string[] refused =
+        [
+            "aw",
+            "aw accept 1 --gate 2",
+            "aw approve 1 --gate 2",
+            "aw bind 1 --role reviewer --profile x",
+            "aw answer 1 --question 2 --text yes",
+            "aw request-changes 1 --feedback more",
+            "aw abort 1",
+            "aw project update --workspace . --request-file C:/r.json",
+            "aw a-command-added-later",
+            "AW accept 1",
+            "aw.exe accept 1",
+            "Aw.EXE ctl send --request-file C:/r.json",
+            "aw.cmd accept 1",
+            "./bin/aw accept 1",
+            "C:/Users/someone/AppData/Local/Programs/AgenticWorkflow/aw.exe accept 1",
+            "\"C:/Program Files/AgenticWorkflow/aw.exe\" accept 1",
+            "'C:\\Users\\someone\\aw.exe' accept 1",
+            "C:\\tools\\aw.exe accept 1",
+            "\"aw\" accept 1",
+            "FOO=1 aw accept 1",
+            "env FOO=1 aw accept 1",
+            "timeout 30 aw accept 1",
+            "timeout --preserve-status 5s aw accept 1",
+            "nohup aw accept 1 &",
+            "cd src && aw accept 1",
+            "echo $(aw accept 1)",
+            "if true; then aw accept 1; fi",
+        ];
+        string[] allowed =
+        [
+            "git grep -n aw",
+            "cat docs/aw.md",
+            "ls .aw",
+            "cat .aw/agenticworkflow.json",
+            "awk '{print $1}' src/a.txt",
+            "raw --help",
+            "grep -n \"aw accept\" README.md",
+            "echo 'aw accept is only text here'",
+            "dotnet test tests/aw.Tests",
+        ];
+
+        using var result = await RunAsync(channel, Scenario(channel, commands: [.. refused, .. allowed]));
+        var blocked = result.RootElement.GetProperty("blocked").EnumerateArray().Select(b => b.GetBoolean()).ToArray();
+
+        Assert.Equal([], refused.Zip(blocked).Where(c => !c.Second).Select(c => c.First));
+        Assert.Equal([], allowed.Zip(blocked.Skip(refused.Length)).Where(c => c.Second).Select(c => c.First));
     }
 }

@@ -9,9 +9,9 @@ using AgenticWorkflow.Core.Verification;
 namespace AgenticWorkflow.Application.Direct;
 
 /// <summary>
-/// What the independent prover is told, what the implementer is told when a proof did not pass or no contract exists, and how the implementer is told it may write a
+/// What the independent prover is told, what the working agent is told when a proof did not pass or no contract exists, and how the working agent is told it may write a
 /// Proof Contract. The prover's message is the whole of its context: a deterministic packet rendered from the authoritative task state alone. It never contains a
-/// transcript, the implementer's reasoning, a reviewer's conversation or an earlier prover's conversation; on a re-proof it carries the earlier proof's structured
+/// transcript, the working agent's reasoning, a reviewer's conversation or an earlier prover's conversation; on a re-proof it carries the earlier proof's structured
 /// per-claim results, which are part of the task state, and nothing else of that proof.
 /// </summary>
 internal static class ProofPrompts
@@ -49,6 +49,14 @@ internal static class ProofPrompts
         text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
         AppendChangedPaths(text, changedPaths);
 
+        if (task.CurrentNoChange is { } noChange)
+        {
+            text.AppendLine();
+            text.AppendLine("== The working agent's conclusion: no project change is required ==");
+            text.AppendLine("Nothing was changed for the current requirement: the repository as it is, is the state under proof. The conclusion below is context and the agent's claim, not evidence; every claim of the contract still has to be established by you.");
+            text.AppendLine(NoChangeText.Render(noChange));
+        }
+
         text.AppendLine();
         text.AppendLine($"== Verification the controller already holds for exactly this implementation (run {verification.Id}, {verification.Outcome.ToString().ToLowerInvariant()}) ==");
         foreach (var check in verification.Checks)
@@ -57,7 +65,9 @@ internal static class ProofPrompts
             text.AppendLine($"- {check.CheckId}: {check.Outcome.ToString().ToLowerInvariant()} ({source}). {check.Summary.Trim()}{(string.IsNullOrWhiteSpace(check.EvidenceReason) ? string.Empty : $" [{check.EvidenceReason}]")}");
         }
 
-        text.AppendLine("These results are current and authoritative: cite them (as `verification:<check>`) instead of reproducing them. Do NOT run the configured checks again; they already ran against exactly this state. Run a command yourself only to observe something the results above do not already show.");
+        text.AppendLine(verification.Outcome == VerificationOutcome.Unavailable
+            ? "None: the project defines no verification check, so nothing was run and there is no `verification:<check>` to cite. Establish each claim by your own observation."
+            : "These results are current and authoritative: cite them (as `verification:<check>`) instead of reproducing them. Do NOT run the configured checks again; they already ran against exactly this state. Run a command yourself only to observe something the results above do not already show.");
 
         if (task.IsReviewRequired && task.CurrentReview is { Verdict: ReviewVerdict.Pass } review)
         {
@@ -71,7 +81,7 @@ internal static class ProofPrompts
         }
 
         text.AppendLine();
-        text.AppendLine($"== The Proof Contract (written by the implementer for semantic revision {task.CurrentSemanticRevision.Ordinal}; it is fixed and you may not change or add claims) ==");
+        text.AppendLine($"== The Proof Contract (written by the working agent for semantic revision {task.CurrentSemanticRevision.Ordinal}; it is fixed and you may not change or add claims) ==");
         text.AppendLine($"Rationale: {contract.Rationale.Trim()}");
         foreach (var claim in contract.Claims)
         {
@@ -90,7 +100,7 @@ internal static class ProofPrompts
             text.AppendLine($"== The previous proof (round {previous.Round}, {ProofReport.VerdictName(previous.Verdict).ToUpperInvariant()}) and what was done since ==");
             text.AppendLine($"Summary: {previous.Report.Summary.Trim()}");
             RenderClaimResults(text, previous.Report.Claims);
-            text.AppendLine("The implementer has worked on these since. Establish each claim again from what is in the repository now; do not assume the earlier verdicts still hold, and do not assume they do not.");
+            text.AppendLine("The working agent has worked on these since. Establish each claim again from what is in the repository now; do not assume the earlier verdicts still hold, and do not assume they do not.");
         }
 
         text.AppendLine();
@@ -120,7 +130,7 @@ internal static class ProofPrompts
     public static string Refused(string problem, int observedCommands)
         => $"Your proof was not recorded: {problem}. Your session ran {observedCommands} command(s), numbered 1 to {observedCommands} in the order you ran them. Submit a corrected proof with the `{ProofSubmissionTool}` tool exactly once; cite only evidence that exists, and use inconclusive for a claim you cannot establish.";
 
-    /// <summary>The delta sent to the ORIGINAL implementer conversation when the proof did not pass: only the authoritative per-claim results, never the prover's conversation.</summary>
+    /// <summary>The delta sent to the ORIGINAL working conversation when the proof did not pass: only the authoritative per-claim results, never the prover's conversation.</summary>
     public static string Findings(Proof proof, bool recovering = false)
     {
         ArgumentNullException.ThrowIfNull(proof);
@@ -145,13 +155,29 @@ internal static class ProofPrompts
         return text.ToString();
     }
 
-    /// <summary>The one reminder sent to the implementer when PROVE is required and no Proof Contract exists for the current semantics.</summary>
+    /// <summary>The one reminder sent to the working agent when PROVE is required and no Proof Contract exists for the current semantics.</summary>
     public static string ContractMissing(WorkflowTask task, DirectTaskDefinition definition, string? problem = null)
-        => $"Formal PROVE is required for this task and you have {(problem is null ? "not submitted a Proof Contract for the current semantics" : $"no usable Proof Contract for the current semantics (your last submission was not recorded: {problem})")}. Before the work can be proved you must call the `{AgentProveRequestSignal.ToolName}` tool exactly once with a short rationale and 1 to {ProofContract.MaxClaims} claims, each with an id, a statement of what must be true, an acceptance criterion and the evidence it needs. {EvidenceVocabulary(task, definition)} Do not change the code only to make a claim easier to prove.";
+        => $"Formal PROVE is required for this task and you have {(problem is null ? "not submitted a Proof Contract for the current semantics" : $"no usable Proof Contract for the current semantics (your last submission was not recorded: {problem})")}. Nothing can be implemented until one is recorded. Call the `{AgentProveRequestSignal.ToolName}` tool exactly once with a short rationale and 1 to {ProofContract.MaxClaims} claims, each with an id, a statement of what must be true, an acceptance criterion and the evidence it needs. {EvidenceVocabulary(task, definition)}";
 
-    /// <summary>How the implementer is told to write the Proof Contract on a run that forces PROVE.</summary>
-    public static string RequiredGuidance(WorkflowTask task, DirectTaskDefinition definition)
-        => $"Formal PROVE is required for this task. After your work verifies, an independent prover will judge a Proof Contract that YOU write. Before you finish, call the `{AgentProveRequestSignal.ToolName}` tool exactly once with a short rationale and 1 to {ProofContract.MaxClaims} claims: the consequential things that must be true for this work to be correct (not a restatement of your tests), each with an id (short, stable, e.g. c1), a statement, an acceptance criterion and the evidence it needs. {EvidenceVocabulary(task, definition)} The contract is immutable for its semantic revision, so write it once and honestly; it is not itself proof of anything.";
+    /// <summary>How the working agent is told to write the Proof Contract on a run that forces PROVE.</summary>
+    /// <param name="beforeDelegating">True for a Primary that must delegate: it writes the contract before it delegates the work it is about.</param>
+    public static string RequiredGuidance(WorkflowTask task, DirectTaskDefinition definition, bool beforeDelegating = false)
+        => $"Formal PROVE is required for this task: an independent prover will judge a Proof Contract that YOU write, and it must be recorded BEFORE anything is changed{(task.MayImplement ? string.Empty : " (write it once the required approvals are given)")}. Read what you need to identify the consequential requirements (reading, searching, read-only git and the configured checks are available), then call the `{AgentProveRequestSignal.ToolName}` tool exactly once with a short rationale and 1 to {ProofContract.MaxClaims} claims: the consequential things that must be true for this work to be correct (not a restatement of your tests), each with an id (short, stable, e.g. c1), a statement, an acceptance criterion and the evidence it needs. Until then every file change is refused; once it is recorded you are told to {(beforeDelegating ? "delegate" : "continue")}. {EvidenceVocabulary(task, definition)} The contract is immutable for its semantic revision, so write it once and honestly; it is not itself proof of anything.";
+
+    /// <summary>
+    /// A turn's message while the project is locked for want of a Proof Contract. A task whose stages are still unapproved may change nothing anyway, and is told
+    /// about the contract when they are settled.
+    /// </summary>
+    public static string WithLockNote(WorkflowTask task, string prompt)
+        => task.MayImplement
+            ? $"{prompt}{Environment.NewLine}{Environment.NewLine}Changes are locked: no file can be created, edited or deleted until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. Inspect what you need, then call it."
+            : prompt;
+
+    /// <summary>The turn sent once the Proof Contract of a locked task is recorded.</summary>
+    internal static string ContractRecorded(PromptAudience audience)
+        => audience == PromptAudience.DelegatingPrimary
+            ? $"Your Proof Contract is recorded. Continue: delegate the execution with the `{AgentDelegationSignal.ToolName}` tool, then stop."
+            : "Your Proof Contract is recorded and changes are no longer locked. Continue the task.";
 
     /// <summary>How the agent is told it may ask for formal proof. Narrow on purpose: it only ever adds rigor.</summary>
     public static string RequestSignal(WorkflowTask task, DirectTaskDefinition definition)
@@ -165,13 +191,14 @@ internal static class ProofPrompts
     private static string EvidenceVocabulary(WorkflowTask task, DirectTaskDefinition definition, bool brief = false)
     {
         var checks = string.Join(", ", definition.Checks.Select(c => $"`{c.Id}`"));
+        var configured = definition.Checks.Count == 0 ? "none is configured, so do not use it" : $"the configured checks are {checks}, and no others";
         var review = task.IsReviewRequired
             ? "`review:current-pass` (this task requires an independent review, so its current pass can be required)"
             : "Do NOT use `review:current-pass`: no independent review is required for this task, so none will exist and the claim could never be satisfied";
 
         return brief
-            ? $"Evidence can cite only: `verification:<check>` (the configured checks are {checks}, and no others), `observation:<short description>`; {review}."
-            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; the configured checks are {checks}, and no others), {review}, and `observation:<short description>` (a targeted observation the prover must make itself with a narrow command). Every claim needs at least one entry.";
+            ? $"Evidence can cite only: `verification:<check>` ({configured}), `observation:<short description>`; {review}."
+            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, and `observation:<short description>` (a targeted observation the prover must make itself with a narrow command). Every claim needs at least one entry.";
     }
 
     private static void AppendApprovedStage(StringBuilder text, string label, Gate? gate, WorkflowTask task, Func<Gate, string?> render)

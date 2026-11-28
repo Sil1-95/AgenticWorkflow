@@ -6,8 +6,24 @@ using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Direct;
 
+/// <summary>Who a task packet is addressed to, which decides what it may do about execution.</summary>
+internal enum PromptAudience
+{
+    /// <summary>The Primary of a task that performs execution itself.</summary>
+    Primary,
+
+    /// <summary>The Primary of an Adaptive task: it does the work, and may delegate when a separate session has a concrete job.</summary>
+    AdaptivePrimary,
+
+    /// <summary>The Primary of a task whose execution must be delegated: it owns the task and changes nothing.</summary>
+    DelegatingPrimary,
+
+    /// <summary>The Worker executing a delegation.</summary>
+    Worker,
+}
+
 /// <summary>
-/// The two messages the direct path ever sends its root agent. Deliberately short: the agent needs the objective,
+/// The messages the direct path sends the agents that do the work. Deliberately short: the agent needs the objective,
 /// its limits and what will be checked, not the workflow specification, and it is never asked to produce
 /// workflow state. Prompts are single-line-safe text (no leading slash, no markup the host would interpret).
 /// </summary>
@@ -18,14 +34,65 @@ internal static class DirectPathPrompts
     /// <param name="mayAskForClarification">True when the runtime gave this session the clarification capability, so the agent is told when it may use it.</param>
     /// <param name="mayProposeWhat">True when the runtime gave this session the WHAT capability, so the agent is told when it may (or, for a task that requires it, must) use it.</param>
     /// <param name="mayProposeHow">The same for the HOW (implementation strategy) capability.</param>
-    public static string Initial(WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification = false, bool mayProposeWhat = false, bool mayProposeHow = false)
+    public static string Initial(WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification = false, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
     {
         var text = new StringBuilder();
 
         text.AppendLine($"Task: {definition.Objective}");
         text.AppendLine();
+        AppendRole(text, audience);
 
-        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow);
+        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
+    }
+
+    /// <summary>The same first message sent again after a runtime failure interrupted the attempt: the agent may or may not have received it, so it is whole, and says so.</summary>
+    public static string Interrupted(string initialPrompt)
+        => "A previous attempt at this task was interrupted by a runtime failure and may already have changed the working tree. "
+           + "Inspect the current workspace first and preserve any correct work already completed. The task follows in full; the workflow moves only on the workflow tools and the controller's own checks."
+           + Environment.NewLine + Environment.NewLine + initialPrompt;
+
+    /// <summary>What a Primary whose execution must be delegated is told it is.</summary>
+    private const string DelegatingPrimaryRole =
+        "You are the Primary of this task: you own it. You understand it, decide how it proceeds, ask, specify or design when that is needed, and hand its execution to a separate Worker: this task requires delegated execution.";
+
+    /// <summary>
+    /// The bias of an Adaptive task, stated to its Primary: the work stays in this session unless another one has a concrete job. A configured Worker profile, the
+    /// size of the task or of the diff are named because they are exactly what must not cause a delegation.
+    /// </summary>
+    private const string AdaptiveComposition =
+        "Work in this session by default. Materialize another intelligent session only when it has a concrete job that provides enough benefit to justify the handoff, context and orchestration cost. Do not delegate merely because a Worker profile exists, the task is non-trivial, or the diff is large.";
+
+    private const string NoWorkerSelected = " No Worker profile is selected for this task, so delegating pauses the task until a person selects one.";
+
+    private static string DelegationSignal(WorkflowTask task)
+        => $"{Execution.AgentDelegationSignal.ToolName}: only when a separate Worker session has a concrete job here (specialization or a different tool or harness, deliberate context isolation, pressure on your context capacity, a bounded work unit worth splitting out, or replacing you after a genuine stall): call it once with a self-contained brief, the reason category and the reason, then stop. The Worker receives that brief, not this conversation, and what you already changed stays in the workspace."
+           + (task.WorkerBinding is null ? NoWorkerSelected : string.Empty);
+
+    /// <summary>A Worker never adds formal proof: what it learned goes back to the Primary, which writes any Proof Contract.</summary>
+    private const string ProofNeedIsThePrimarys =
+        " Use it too, before building further, when you find a consequential claim that ordinary checks cannot establish and that you think needs formal proof: name the claim. Any Proof Contract is the Primary's to write.";
+
+    private static string HandbackSignal(WorkflowTask task)
+        => $"{Execution.AgentHandbackSignal.ToolName}: you cannot complete the delegated work within its bounds, and nothing about the requirement or the approved strategy turned out to be wrong: say why, once, then stop. Use it also when the work needs no project change (it is already satisfied, or rightly changes nothing): give the concrete evidence, and never make an artificial edit. Ordinary difficulty, a failing check or a defect of your own is yours to repair."
+           + (task.IsProveRequired ? string.Empty : ProofNeedIsThePrimarys);
+
+    /// <summary>How the Primary is told that an unchanged project is a result only when it says so. A delegating Primary concludes it from its Worker's evidence.</summary>
+    private static string NoChangeSignal(bool delegating)
+        => $"{Execution.AgentNoChangeSignal.ToolName}: {(delegating ? "only after a Worker handed the work back with evidence that no project change is required, and you agree" : "only when you have established that the requested outcome already holds, or that the task rightly changes nothing in the project")}: report the category, why, and the concrete evidence, then stop. Ending with the project unchanged does not count as done without it, and it is never a way out of work that failed or that you could not do.";
+
+    /// <summary>The one reminder sent when a turn ended with nothing changed and no conclusion that nothing should be.</summary>
+    public static string NoChangeObserved(string? problem = null)
+        => $"No project change was observed.{(problem is null ? string.Empty : $" Your no-change conclusion was not recorded: {problem}.")}"
+           + Environment.NewLine + Environment.NewLine
+           + $"If the requested outcome is already satisfied or requires no project change, report that explicitly with the `{Execution.AgentNoChangeSignal.ToolName}` workflow signal and supporting evidence. Otherwise continue the task.";
+
+    private static void AppendRole(StringBuilder text, PromptAudience audience)
+    {
+        if (audience != PromptAudience.DelegatingPrimary)
+            return;
+
+        text.AppendLine(DelegatingPrimaryRole);
+        text.AppendLine();
     }
 
     /// <summary>
@@ -176,6 +243,8 @@ internal static class DirectPathPrompts
     /// </summary>
     private const string SignalsIntro = "Workflow signals are optional. If the task is clear and fully specified, use none: just do the work, run the checks and finish. Use one only in these cases (once; the details of each are in its tool description):";
 
+    private const string DelegatingSignalsIntro = "Workflow signals besides delegating are optional. If the task is clear and fully specified, use none: delegate it. Use one only in these cases (once; the details of each are in its tool description):";
+
     /// <summary>
     /// Said once after the signals. The controller, not the agent's text, owns what happens after a signal that stops the agent: the wait, the person's decision and the
     /// resume. A decision reaches the agent only when the controller resumes the conversation, so nothing the agent writes approves or answers anything.
@@ -189,11 +258,20 @@ internal static class DirectPathPrompts
     public static string ReclassificationRecorded(Reclassification reclassification, bool recovering = false)
     {
         var text = new StringBuilder();
-        var what = reclassification.Stage == ReclassificationStage.What;
 
         text.AppendLine(recovering
             ? $"Your report of new evidence was recorded: the {reclassification.StageName} is invalidated. A previous attempt to continue was interrupted by a runtime failure."
             : $"Your report of new evidence was recorded: the {reclassification.StageName} is invalidated.");
+        text.Append(ReclassificationConsequences(reclassification));
+
+        return text.ToString();
+    }
+
+    /// <summary>What a recorded reclassification invalidated, that the workspace stays as it is, and the proposal to make next.</summary>
+    internal static string ReclassificationConsequences(Reclassification reclassification)
+    {
+        var text = new StringBuilder();
+        var what = reclassification.Stage == ReclassificationStage.What;
 
         text.AppendLine(what
             ? "The approved WHAT, and the HOW that was derived from it, are no longer current, and neither are the implementation and verification that rested on them."
@@ -221,12 +299,14 @@ internal static class DirectPathPrompts
     /// of what humans have added since (<see cref="HumanInputHistory"/>, verbatim, labelled), the statement that the latest takes precedence, the same limits and
     /// checks, and where the work stands. Nothing is summarized and no earlier transcript is replayed.
     /// </summary>
-    public static string FreshContinuation(WorkflowTask task, DirectTaskDefinition definition, string humanInputHistory, bool recovering, bool mayAskForClarification, bool mayProposeWhat = false, bool mayProposeHow = false)
+    public static string FreshContinuation(WorkflowTask task, DirectTaskDefinition definition, string humanInputHistory, bool recovering, bool mayAskForClarification, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
     {
         var text = new StringBuilder();
 
         text.AppendLine($"Task: {definition.Objective}");
         text.AppendLine();
+        AppendRole(text, audience);
+
         text.AppendLine("This task is already under way. You are a new session and do not remember the earlier work, but the working tree holds it: continue from it.");
         text.AppendLine("People reviewing it, or answering your questions, have added the following since it began, oldest first. Each takes precedence over anything you would otherwise assume about the task, and a later item takes precedence over an earlier one:");
         text.AppendLine(humanInputHistory);
@@ -239,7 +319,7 @@ internal static class DirectPathPrompts
 
         text.AppendLine();
 
-        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow);
+        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
     }
 
     /// <summary>
@@ -394,7 +474,7 @@ internal static class DirectPathPrompts
             return text.ToString();
         }
 
-        text.AppendLine("The human requested changes to the previously verified result:");
+        text.AppendLine("The human requested changes to the previous result:");
         text.AppendLine("<<<");
         text.AppendLine(feedback.Trim());
         text.AppendLine(">>>");
@@ -404,19 +484,23 @@ internal static class DirectPathPrompts
         return text.ToString();
     }
 
-    private const string InterruptedAttempt =
+    internal const string InterruptedAttempt =
         "A previous attempt at these changes was interrupted by a runtime failure and may already have changed the working tree. "
         + "Inspect the current workspace first and preserve any correct work already completed before the interruption.";
 
-    private static string AppendTaskBody(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification, bool mayProposeWhat, bool mayProposeHow)
+    internal static string AppendTaskBody(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification, bool mayProposeWhat, bool mayProposeHow, PromptAudience audience = PromptAudience.Primary)
     {
-        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). Work only inside it.");
+        var delegating = audience == PromptAudience.DelegatingPrimary;
+
+        text.AppendLine(delegating
+            ? $"Workspace: {definition.WorkspacePath} (a Git repository). Read it as much as you need; you change nothing in it: a Worker does the work."
+            : $"Workspace: {definition.WorkspacePath} (a Git repository). Work only inside it.");
 
         if (definition.Scope.AllowedPaths.Count > 0)
-            text.AppendLine($"You may change only: {string.Join(", ", definition.Scope.AllowedPaths)}.");
+            text.AppendLine($"{(delegating ? "The work may" : "You may")} change only: {string.Join(", ", definition.Scope.AllowedPaths)}.");
 
         if (definition.Scope.ProtectedPaths.Count > 0)
-            text.AppendLine($"You must not change: {string.Join(", ", definition.Scope.ProtectedPaths)}.");
+            text.AppendLine($"{(delegating ? "The work must" : "You must")} not change: {string.Join(", ", definition.Scope.ProtectedPaths)}.");
 
         text.AppendLine("Do not commit, push, create or switch branches, stash, reset, publish, release or deploy. Do not use the network.");
 
@@ -424,9 +508,17 @@ internal static class DirectPathPrompts
             text.AppendLine($"Reserved for a human, never do these: {string.Join(", ", task.Authority.ReservedForHuman)}.");
 
         text.AppendLine();
-        text.AppendLine("After you finish, the controller independently runs these checks and decides whether the task is complete:");
-        foreach (var check in definition.Checks)
-            text.AppendLine($"- {check.Id}: {check.Description}");
+
+        if (definition.Checks.Count == 0)
+        {
+            text.AppendLine($"This project defines no verification check, so the controller cannot verify {(delegating ? "the" : "your")} work by running commands. A person will judge the result.");
+        }
+        else
+        {
+            text.AppendLine($"After {(delegating ? "the Worker finishes" : "you finish")}, the controller independently runs these checks and decides whether the task is complete:");
+            foreach (var check in definition.Checks)
+                text.AppendLine($"- {check.Id}: {check.Description}");
+        }
 
         if (!string.IsNullOrWhiteSpace(definition.OperatingNotes))
         {
@@ -435,10 +527,27 @@ internal static class DirectPathPrompts
             text.AppendLine();
         }
 
-        text.AppendLine("Run what you can yourself first. Your own report does not count; the controller's result does.");
-        text.AppendLine();
-        text.Append("Work autonomously until the task is done or you are genuinely blocked. ");
-        text.Append("If finishing would require anything outside this scope, stop and say so instead of doing it.");
+        if (delegating)
+        {
+            text.AppendLine();
+            text.Append($"When nothing remains to be asked, proposed or approved, call the {Execution.AgentDelegationSignal.ToolName} tool once with the smallest self-contained brief that lets a Worker do exactly what is asked (what to do and where, what must stay true, how to confirm it), then stop. Delegate even when the task is trivial or changes nothing, and do not add stages, reviews or proof it does not need. Nothing is done until you delegate.");
+        }
+        else
+        {
+            text.AppendLine(definition.Checks.Count == 0
+                ? "Gather whatever evidence is possible here that the work does what was asked. Before you finish, say what you did to confirm it, what you could not confirm, and how a person can check it."
+                : "Run what you can yourself first. Your own report does not count; the controller's result does.");
+            text.AppendLine();
+            text.Append("Work autonomously until the task is done or you are genuinely blocked. ");
+            text.Append("If finishing would require anything outside this scope, stop and say so instead of doing it.");
+        }
+
+        if (audience == PromptAudience.AdaptivePrimary && mayAskForClarification)
+        {
+            text.AppendLine();
+            text.AppendLine();
+            text.Append(AdaptiveComposition);
+        }
 
         // The optional workflow signals are one compact section (a line per signal the runtime offered and the task state allows); a directive that is specific to the task's
         // state (a stage the human required, a proposal being revised, a contract the task forces) keeps its own paragraph after it.
@@ -449,14 +558,27 @@ internal static class DirectPathPrompts
         {
             signals.Add(ClarificationSignal);
             signals.Add(ReclassificationSignal);
+        }
 
-            // asking for an independent review is only worth offering when the task does not already require one (a requested one cannot be withdrawn, and a required one is not the agent's to ask for).
-            if (!task.IsReviewRequired)
-                signals.Add(ReviewPrompts.RequestSignal);
+        if (mayAskForClarification && audience == PromptAudience.AdaptivePrimary)
+            signals.Add(DelegationSignal(task));
 
+        if (mayAskForClarification && audience == PromptAudience.Worker)
+            signals.Add(HandbackSignal(task));
+
+        if (mayAskForClarification && audience != PromptAudience.Worker)
+            signals.Add(NoChangeSignal(delegating));
+
+        // asking for an independent review is only worth offering when the task does not already require one (a requested one cannot be withdrawn, and a required one is not the agent's to ask for).
+        if (mayAskForClarification && !task.IsReviewRequired)
+            signals.Add(audience == PromptAudience.Worker ? ReviewPrompts.RecommendationSignal : ReviewPrompts.RequestSignal);
+
+        // Writing the Proof Contract, which is also how formal proof is added, is deciding the workflow path: the Primary's, never the Worker's.
+        if (mayAskForClarification && audience != PromptAudience.Worker)
+        {
             // a task that forces PROVE tells the agent to write the Proof Contract; otherwise formal proof is offered only while it is not yet required (a requested one cannot be withdrawn).
             if (task.IsProveRequired && task.IsProofContractMissing)
-                directives.Add(ProofPrompts.RequiredGuidance(task, definition));
+                directives.Add(ProofPrompts.RequiredGuidance(task, definition, delegating));
             else if (!task.IsProveRequired)
                 signals.Add(ProofPrompts.RequestSignal(task, definition));
         }
@@ -471,7 +593,7 @@ internal static class DirectPathPrompts
         {
             text.AppendLine();
             text.AppendLine();
-            text.AppendLine(SignalsIntro);
+            text.AppendLine(delegating ? DelegatingSignalsIntro : SignalsIntro);
 
             foreach (var signal in signals)
                 text.AppendLine($"- {signal}");

@@ -13,8 +13,8 @@ namespace AgenticWorkflow.Cli.Reporting;
 internal static class NativeWaitStatus
 {
     /// <summary>
-    /// Appends the native-wait guidance and returns true when the run has a usable annotation; appends nothing and returns false otherwise (an older run, a missing
-    /// or unreadable file), so the caller keeps its existing wording. Whether a process holds the run is the caller's question, asked before this.
+    /// Appends the native-wait guidance and returns true when the run has a usable annotation; appends nothing and returns false otherwise (a missing
+    /// or unreadable file), so the caller uses its general wording. Whether a process holds the run is the caller's question, asked before this.
     /// </summary>
     public static bool TryAppend(StringBuilder text, RunStore store, TaskId runId)
     {

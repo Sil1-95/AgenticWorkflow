@@ -65,7 +65,7 @@ function Get-AwBundleFiles {
 }
 
 # What the cockpit consists of in a release. The development driver, the installer for source checkouts, the tests and the editor files are deliberately not on this list.
-$script:CockpitFiles = @('main.js', 'ui.js', 'mod.json', 'lib')
+$script:CockpitFiles = @('main.js', 'ui.js', 'mod.json', 'lib', 'screens')
 
 function New-AwBundle {
     [CmdletBinding()]
@@ -108,7 +108,8 @@ function New-AwBundle {
     Copy-Item -LiteralPath (Join-Path $installer 'README.txt') -Destination $Destination
     New-Item -ItemType Directory -Force -Path (Join-Path $Destination 'setup') | Out-Null
     Copy-Item -LiteralPath (Join-Path $installer 'setup\AgenticWorkflow.Setup.ps1') -Destination (Join-Path $Destination 'setup')
-    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $Destination
+    # The root documents go beside docs\, where its links expect them.
+    foreach ($name in 'LICENSE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md') { Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $Destination }
     New-Item -ItemType Directory -Force -Path (Join-Path $Destination 'docs'), (Join-Path $Destination 'examples') | Out-Null
     Copy-Item -Path (Join-Path $repo 'docs\*.md') -Destination (Join-Path $Destination 'docs')
     Copy-Item -LiteralPath (Join-Path $repo 'examples\agenticworkflow.json') -Destination (Join-Path $Destination 'examples')
@@ -161,8 +162,9 @@ function Test-AwBundle {
     $full = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force)
 
-    foreach ($required in 'install.ps1', 'uninstall.ps1', 'LICENSE', 'README.txt', 'manifest.json', 'setup/AgenticWorkflow.Setup.ps1', 'bin/aw.exe', 'bin/AgenticWorkflow.ClaudeEvidenceHook.exe', 'bin/aw-package.json',
-                           'cockpit/main.js', 'cockpit/ui.js', 'cockpit/mod.json', 'cockpit/lib/version.js', 'docs/getting-started.md', 'examples/agenticworkflow.json') {
+    foreach ($required in 'install.ps1', 'uninstall.ps1', 'LICENSE', 'README.txt', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'manifest.json', 'setup/AgenticWorkflow.Setup.ps1', 'bin/aw.exe', 'bin/AgenticWorkflow.ClaudeEvidenceHook.exe', 'bin/aw-package.json',
+                           'cockpit/main.js', 'cockpit/ui.js', 'cockpit/mod.json', 'cockpit/lib/version.js', 'cockpit/screens/project.js', 'cockpit/screens/new-task.js', 'cockpit/screens/trust.js',
+                           'docs/getting-started.md', 'examples/agenticworkflow.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $full $required.Replace('/', '\')) -PathType Leaf)) { $problems.Add("missing: $required") }
     }
 

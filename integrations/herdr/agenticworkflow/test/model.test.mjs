@@ -1,19 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { detailOf, movedBackNotices, rowOf, sortRows } from "../lib/model.js";
+import { blockKindText, stageReasonText } from "../lib/text.js";
+import { rolesOf } from "../lib/roles.js";
 import { bindingCards, buildFromPanel, decisionPanel, recoveryPanel } from "../lib/controls.js";
 import { GATE, SEM, acceptTask, binding, blockedTask, clarifyTask, howTask, summary, task, whatTask } from "./fixtures.js";
 
 const NOW = Date.parse("2026-01-01T10:06:00Z");
 
 test("task list row: project, intent, state, stage, profile and harness, last activity", () => {
-  const row = rowOf(summary({ bindings: [{ role: "root", profile: "pi-local", harness: "pi", model: "qwen", reasoning: null }, { role: "reviewer", profile: "claude-code-local", harness: "claude-code", model: null, reasoning: null }] }), NOW);
+  const row = rowOf(summary({ bindings: [{ role: "primary", profile: "pi-local", harness: "pi", model: "qwen", reasoning: null }, { role: "reviewer", profile: "claude-default", harness: "claude-code", model: null, reasoning: null }] }), NOW);
   assert.equal(row.project, "uploader");
   assert.equal(row.status, "Running");
   assert.equal(row.stage, "IMPLEMENT");
   assert.equal(row.pending, null);
-  assert.match(row.agents, /Implementer: pi-local · Pi/);
-  assert.match(row.agents, /Reviewer: claude-code-local · Claude Code/);
+  assert.match(row.agents, /Primary: pi-local · Pi/);
+  assert.doesNotMatch(row.agents, /Reviewer/, "a selection says nothing about an agent having run");
   assert.equal(row.lastActivity, "1 min ago");
   assert.equal(row.tone, "working");
 });
@@ -64,11 +66,9 @@ test("unknown values from a newer controller are humanized, not dropped", () => 
 });
 
 test("detail shows profile → harness → model → reasoning with native defaults named", () => {
-  const t = task({ bindings: [binding("root", "pi-local", "pi", "qwen3", null), binding("reviewer", "claude-code-local", "claude-code", null, "high")] });
-  const d = detailOf(t, NOW);
-  const roles = d.sections.find((s) => s.id === "roles").markdown;
-  assert.match(roles, /pi-local → Pi → qwen3 → native default/);
-  assert.match(roles, /claude-code-local → Claude Code → native default → high/);
+  const t = task({ bindings: [binding("primary", "pi-local", "pi", "qwen3", null), binding("reviewer", "claude-default", "claude-code", null, "high")] });
+  const shown = rolesOf(t).map((r) => r.profile);
+  assert.deepEqual(shown, ["pi-local → Pi → qwen3 → native default", null, "claude-default → Claude Code → native default → high", null]);
 });
 
 test("detail shows semantic revision, implementation and verification currentness", () => {
@@ -76,7 +76,7 @@ test("detail shows semantic revision, implementation and verification currentnes
   const work = d.sections.find((s) => s.id === "work").markdown;
   assert.match(work, /Implementation: \*\*current\*\*/);
   assert.match(work, /Verification: \*\*passed\*\* \(current\)/);
-  assert.match(work, /build: passed/);
+  assert.match(work, /^  - build: passed/m, "each configured check is listed once, under the verification result");
   assert.match(d.sections[0].markdown, /Semantic revision \*\*1\*\*/);
   assert.equal(d.stage, "ACCEPT");
   assert.match(d.stageReason, /waiting for your ACCEPT/);
@@ -121,7 +121,7 @@ test("REVIEW findings are shown with title, impact and recommendation", () => {
 test("PROVE shows claims, verdicts and evidence; a failed proof is a notice", () => {
   const t = task({
     proof: {
-      status: "failed", isDue: false, isContractMissing: false, isSatisfied: false, proverProfile: "claude-code-local", currentProofId: "p",
+      status: "failed", isDue: false, isContractMissing: false, isSatisfied: false, proverProfile: "claude-default", currentProofId: "p",
       contracts: [{ id: "c", contentHash: "h", semanticOrdinal: 1, isCurrent: true, rationale: "r", turn: 1, session: null, claims: [{ id: "c1", statement: "retries 3 times", acceptanceCriterion: "x", evidence: [] }] }],
       rounds: [{ id: "p", round: 1, contractId: "c", contractHash: "h", verdict: "fail", isCurrent: true, summary: "claim c1 not shown", claims: [{ claimId: "c1", verdict: "fail", summary: "only 2 retries", evidence: [{ kind: "command", value: "dotnet test" }] }] }],
     },
@@ -139,9 +139,10 @@ test("a task with no REVIEW or PROVE shows neither section", () => {
   assert.ok(!ids.includes("review") && !ids.includes("prove"));
 });
 
-test("a missing role is listed in the roles section with why", () => {
+test("a missing role says it needs a profile, and why", () => {
   const t = blockedTask({ missingBindings: [{ role: "reviewer", reason: "review_required", requiredCapabilities: [] }] });
-  assert.match(detailOf(t, NOW).sections.find((s) => s.id === "roles").markdown, /Reviewer\*\* has no profile.*independent REVIEW is required/);
+  assert.equal(rolesOf(t).find((r) => r.role === "reviewer").status, "Needs a profile");
+  assert.match(bindingCards(t, [])[0].why, /independent REVIEW is required/);
 });
 
 // ---- controls ---------------------------------------------------------------------------------------------------------------------
@@ -174,7 +175,7 @@ test("ACCEPT panel shows what is accepted with currentness, verification, review
   assert.deepEqual(p.actions.map((a) => a.id), ["accept", "request_changes", "abort"]);
   const text = p.content.map((c) => `${c.heading}: ${c.text}`).join("\n");
   assert.match(text, /Implementation: current/);
-  assert.match(text, /Verification: passed \(current\)/);
+  assert.match(text, /Verification: passed \(current\)\n\nConfigured checks:\n\n- /, "the result and each configured check read on lines of their own");
   assert.match(text, /REVIEW: passed current/);
   assert.match(text, /PROVE: passed current/);
 });
@@ -221,13 +222,63 @@ test("Continue is disabled while a role still needs a profile", () => {
 test("binding cards offer every usable profile, preselect none, and never reuse another role's", () => {
   const t = blockedTask({ missingBindings: [{ role: "reviewer", reason: "review_required", requiredCapabilities: [] }] });
   const cards = bindingCards(t, [
-    { id: "claude-code-local", harness: "claude-code", model: null, reasoning: null, usable: true },
+    { id: "claude-default", harness: "claude-code", model: null, reasoning: null, usable: true },
     { id: "pi-local", harness: "pi", model: "qwen", reasoning: null, usable: true },
     { id: "broken", harness: "pi", usable: false },
   ]);
   assert.equal(cards.length, 1);
   assert.equal(cards[0].roleLabel, "Reviewer");
-  assert.deepEqual(cards[0].options.map((o) => o.id), ["claude-code-local", "pi-local"]);
+  assert.deepEqual(cards[0].options.map((o) => o.id), ["claude-default", "pi-local"]);
   assert.equal("selected" in cards[0], false);
   assert.deepEqual(cards[0].build(t, "pi-local").request, { operation: "bind_role", taskId: t.taskId, role: "reviewer", profile: "pi-local" });
+});
+
+// ---- explicit no-change -----------------------------------------------------------------------------------------------------------
+
+const conclusion = { category: "already_satisfied", rationale: "The uploader already retries.", evidence: "Uploader.cs:42 loops three times.", turn: 1, primaryProfile: "claude-default" };
+
+function concluded(o = {}, { followsChanges = false, currency = "current" } = {}) {
+  const base = acceptTask();
+  const latest = { ...base.implementation.latest, noChange: conclusion };
+  const earlier = followsChanges ? [{ ...base.implementation.latest, id: "earlier", isLatest: false, noChange: null }] : [];
+  return acceptTask({ implementation: { currency, latest, hasProvisionalWork: false, revisions: [...earlier, latest] }, ...o });
+}
+
+test("a task concluded without change is shown as that, with its reason and evidence, never as implemented code", () => {
+  const work = detailOf(concluded(), NOW).sections.find((s) => s.id === "work").markdown;
+  assert.match(work, /Result: \*\*No project change required\*\* \(current\) — already satisfied/);
+  assert.match(work, /nothing was implemented/);
+  assert.match(work, /Reason: The uploader already retries\./);
+  assert.match(work, /Evidence: Uploader\.cs:42/);
+  assert.doesNotMatch(work, /Implementation: /);
+  assert.match(work, /Verification: \*\*passed\*\* \(current\)/);
+});
+
+test("a conclusion the project has moved past is shown as stale", () => {
+  const work = detailOf(concluded({}, { currency: "stale" }), NOW).sections.find((s) => s.id === "work").markdown;
+  assert.match(work, /No project change required\*\* \(stale\)/);
+});
+
+test("the ACCEPT card says that no project change is required, and mentions earlier changes only when there are any", () => {
+  const p = decisionPanel(concluded());
+  const text = p.content.map((c) => `${c.heading}: ${c.text}`).join("\n");
+  assert.equal(p.title, "ACCEPT: no project change required");
+  assert.match(text, /Result: No project change required: already satisfied · current/);
+  assert.match(text, /Reason: The uploader already retries\./);
+  assert.match(text, /Evidence: Uploader\.cs:42/);
+  assert.match(text, /Verification: passed \(current\)/);
+  assert.doesNotMatch(text, /Implementation:/);
+  assert.doesNotMatch(text, /earlier in this task/);
+  assert.deepEqual(p.actions.map((a) => a.id), ["accept", "request_changes", "abort"], "nobody declares no-change from the cockpit");
+
+  const after = decisionPanel(concluded({}, { followsChanges: true })).content.map((c) => c.text).join("\n");
+  assert.match(after, /earlier in this task remain in the working tree/);
+});
+
+test("a task blocked over an unchanged project says what did not happen", () => {
+  const t = blockedTask({ block: { kind: "no_project_change_observed", reason: "No project change was observed." } });
+  const card = recoveryPanel(t);
+  assert.equal(card.kind, "no_project_change_observed");
+  assert.match(blockKindText(card.kind), /changed nothing and did not conclude/);
+  assert.match(stageReasonText("proof_contract_owed"), /owes a Proof Contract/);
 });

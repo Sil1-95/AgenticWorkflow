@@ -43,30 +43,34 @@ public static class EventKinds
     public const string ReviewRecorded = "review_recorded";
     public const string ProofContractRecorded = "proof_contract_recorded";
     public const string ProofRecorded = "proof_recorded";
+    public const string ExecutionDelegated = "execution_delegated";
+    public const string ExecutionReturned = "execution_returned";
+    public const string RoleRebound = "role_rebound";
+    public const string RoleMaterialized = "role_materialized";
+    public const string NoChangeReported = "no_change_reported";
 }
 
 /// <summary>
 /// First event of every stream. Creates the task in RUNNING together with its initial semantic revision and the acceptance requirement it will be
-/// completed under. A history written before the requirement existed is read by the codec as <see cref="AcceptanceRequirement.HumanRequired"/> with
-/// <see cref="PredatesAcceptanceRequirement"/> set: only such a history may still complete by a plain recorded COMPLETED (how every task completed before
-/// the ACCEPT gate). A task created now never sets it; for it, a human-required task completes only through an accepted gate.
+/// completed under: a human-required task completes only through an accepted gate.
 /// <see cref="WhatRequired"/> records the human's per-run requirement that the WHAT be approved before implementation; it is persisted here, in the
-/// authoritative creation, so nothing later can remove it. A history recorded before it existed reads as not required.
+/// authoritative creation, so nothing later can remove it.
 /// <see cref="HowRequired"/> is the same for the HOW (implementation strategy) approval; the two requirements are independent.
 /// <see cref="ReviewRequired"/> is the same for the independent REVIEW of the verified implementation; it implies neither the WHAT nor the HOW, and neither
-/// implies it. A history recorded before it existed reads as not required.
+/// implies it.
 /// <see cref="ProveRequired"/> is the same for formal PROVE (a Proof Contract judged by an independent prover); it implies none of the others and none implies it.
+/// <see cref="ExecutionStrategy"/> says how execution may be composed (whether a Worker may exist).
 /// </summary>
 public sealed record TaskCreated(
     string Intent,
     CompletionBoundary CompletionBoundary,
     SemanticRevision InitialSemanticRevision,
     AcceptanceRequirement Acceptance,
-    bool PredatesAcceptanceRequirement = false,
     bool WhatRequired = false,
     bool HowRequired = false,
     bool ReviewRequired = false,
-    bool ProveRequired = false) : DomainEvent
+    bool ProveRequired = false,
+    ExecutionStrategy ExecutionStrategy = ExecutionStrategy.Adaptive) : DomainEvent
 {
     public override string Kind => EventKinds.TaskCreated;
 }
@@ -87,10 +91,55 @@ public sealed record ImplementationRevisionRecorded(ImplementationRevision Revis
     public override string Kind => EventKinds.ImplementationRevisionRecorded;
 }
 
-/// <summary>A role was explicitly bound (or re-bound) to a profile. Replaces any earlier binding of that role.</summary>
+/// <summary>
+/// The Primary concluded that the task needs no project change. One atomic fact: the <see cref="Disposition"/> and the one <see cref="Revision"/> that identifies
+/// the exact workspace state it is about, so the conclusion never exists without that state and the state is never mistaken for an implementation: work that
+/// changed the project is recorded only by <see cref="ImplementationRevisionRecorded"/>. Verification, REVIEW, PROVE and ACCEPT bind that revision as usual.
+/// </summary>
+public sealed record NoChangeReported(NoChangeDisposition Disposition, ImplementationRevision Revision) : DomainEvent
+{
+    public override string Kind => EventKinds.NoChangeReported;
+}
+
+/// <summary>A role that had no binding was explicitly bound to a profile. An existing binding is replaced only by <see cref="RoleRebound"/>.</summary>
 public sealed record RoleBound(RoleBinding Binding) : DomainEvent
 {
     public override string Kind => EventKinds.RoleBound;
+}
+
+/// <summary>
+/// A person replaced the binding of a role that had never materialized. <see cref="PreviousProfile"/> is recorded so history is self-checking; the earlier binding
+/// stays in the history. It changes nothing but that one binding.
+/// </summary>
+public sealed record RoleRebound(RoleBinding Binding, ProfileId PreviousProfile, BindingChangeOrigin Origin) : DomainEvent
+{
+    public override string Kind => EventKinds.RoleRebound;
+}
+
+/// <summary>
+/// A native agent conversation started as a role's instance, under the profile bound to the role. From the first one on the role's binding cannot be replaced.
+/// It changes no state, revision or evidence. A resumed conversation is the same instance and is not recorded again.
+/// </summary>
+public sealed record RoleMaterialized(RoleInstance Instance) : DomainEvent
+{
+    public override string Kind => EventKinds.RoleMaterialized;
+}
+
+/// <summary>
+/// The Primary handed EXECUTE under one semantic revision to a Worker. From here on execution is the Worker's, until a new semantic revision or its handback.
+/// </summary>
+public sealed record ExecutionDelegated(ExecutionDelegation Delegation) : DomainEvent
+{
+    public override string Kind => EventKinds.ExecutionDelegated;
+}
+
+/// <summary>
+/// The Worker handed the active delegation back without changing the task's meaning: execution is the Primary's again. It records no implementation and
+/// invalidates nothing.
+/// </summary>
+public sealed record ExecutionReturned(ExecutionHandback Handback) : DomainEvent
+{
+    public override string Kind => EventKinds.ExecutionReturned;
 }
 
 /// <summary>The whole authority envelope was replaced under the stated (current) semantic revision.</summary>

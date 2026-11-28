@@ -26,18 +26,18 @@ internal static class ProofText
     {
         ProofStatus.PassedCurrent => "PASS (current)",
         ProofStatus.PassedStale => "PASS (STALE: the task changed since; historical, it cannot complete the run)",
-        ProofStatus.Failed => "FAIL (the implementer has not answered the proof yet)",
-        ProofStatus.Inconclusive => "INCONCLUSIVE (the implementer has not answered the proof yet)",
-        ProofStatus.NotPassedStale => "not passed (STALE: the task changed since; a fresh proof is due once the work is verified)",
+        ProofStatus.Failed => "FAIL (the working agent has not answered the proof yet)",
+        ProofStatus.Inconclusive => "INCONCLUSIVE (the working agent has not answered the proof yet)",
+        ProofStatus.NotPassedStale => "not passed (STALE: the task changed since; a fresh proof is due after verification)",
         _ => NoneYet(task),
     };
 
     private static string NoneYet(WorkflowTask task)
     {
         if (task.IsProofContractMissing)
-            return "none yet (BLOCKED on the Proof Contract: the implementer has not submitted one for the current semantics)";
+            return "none yet (no Proof Contract for the current semantics: nothing may be implemented until the working agent submits one)";
 
-        return task.IsProveDue ? "none yet (due now: the work is verified)" : "none yet (due once the work is verified)";
+        return task.IsProveDue ? "none yet (due now)" : "none yet (due after verification)";
     }
 
     /// <summary>The header line of <c>aw status</c> that describes the requirement.</summary>
@@ -57,7 +57,7 @@ internal static class ProofText
 
         text.AppendLine(task.RoleBindings.TryGetValue(WellKnownRoles.Prover, out var binding)
             ? $"Prover: profile '{binding.Profile.Id}' (explicitly bound; a fresh conversation for every proof)"
-            : "Prover: NOT BOUND (no proverProfile; neither the implementer's nor the reviewer's profile is ever used instead)");
+            : "Prover: NOT BOUND (no prover profile selected; no other role's profile is ever used instead)");
 
         AppendContract(text, task);
         text.AppendLine($"Proof: {State(task)}");
@@ -112,7 +112,7 @@ internal static class ProofText
         var review = proof.ReviewId is null ? "no review evidence" : proof.ReviewEvidenceReused ? "review evidence reused" : "review passed, its evidence not cited";
 
         text.AppendLine($"  Proof round {proof.Round}: {verdict} ({currency})");
-        text.AppendLine($"    prover conversation {Short(proof.ProverSession)}, independent of the implementer's {Short(proof.ImplementerSession)}; report {Short(proof.ReportHash, 12)}; contract {Short(proof.ContractHash, 12)}");
+        text.AppendLine($"    prover conversation {Short(proof.ProverSession)}, independent of the working conversation {Short(proof.WorkingAgentSession)}; report {Short(proof.ReportHash, 12)}; contract {Short(proof.ContractHash, 12)}");
         text.AppendLine($"    cost: {cost}; {rerun}; {review}");
         text.AppendLine($"    summary: {Format.Bounded(proof.Report.Summary, SummaryLimit)}");
 
@@ -139,18 +139,18 @@ internal static class ProofText
             return null;
 
         if (task.IsProofContractMissing && task.ProofStatus is ProofStatus.None or ProofStatus.PassedStale or ProofStatus.NotPassedStale)
-            return "the implementer submits a Proof Contract for the current semantics (one reminder, then the run blocks), then the work is verified" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + " and a fresh prover proves it";
+            return "the working agent submits a Proof Contract for the current semantics before anything more is implemented (one reminder, then the run blocks), then verification runs" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + " and a fresh prover proves it";
 
         return task.ProofStatus switch
         {
             ProofStatus.PassedCurrent => task.Acceptance == AcceptanceRequirement.HumanRequired
                 ? "the proof passed; the ACCEPT gate is next (PROVE is never ACCEPT: you still decide)"
                 : "the proof passed; the controller completes the run",
-            ProofStatus.Failed or ProofStatus.Inconclusive => "the ORIGINAL implementer repairs what the proof found (resumed with a bounded delta only), the repair is verified again" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + ", then a NEW fresh prover proves it",
-            ProofStatus.PassedStale or ProofStatus.NotPassedStale => "re-verify the current implementation" + (task.IsReviewRequired ? ", re-review it" : string.Empty) + ", then a NEW fresh prover proves it",
+            ProofStatus.Failed or ProofStatus.Inconclusive => "the ORIGINAL working conversation repairs what the proof found (resumed with a bounded delta only), verification runs on the repair" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + ", then a NEW fresh prover proves it",
+            ProofStatus.PassedStale or ProofStatus.NotPassedStale => "verification runs on the current implementation again" + (task.IsReviewRequired ? ", it is reviewed again" : string.Empty) + ", then a NEW fresh prover proves it",
             _ => task.IsProveDue
-                ? "a fresh independent prover proves the contract over the verified work"
-                : "implement and verify first" + (task.IsReviewRequired ? ", then review" : string.Empty) + ", then a fresh independent prover proves the contract",
+                ? "a fresh independent prover proves the contract over the current work"
+                : "implementation and verification come first" + (task.IsReviewRequired ? ", then review" : string.Empty) + ", then a fresh independent prover proves the contract",
         };
     }
 

@@ -15,6 +15,9 @@ public static class DirectCompletionReasons
     public const string ImplementationTargetsStaleSemantics = "implementation_targets_stale_semantics";
     public const string CurrentImplementationNotVerified = "current_implementation_not_verified";
     public const string CurrentVerificationFailed = "current_verification_failed";
+
+    /// <summary>Nothing could be verified (the project defines no check) and the task does not require a person to accept the work, so nothing can complete it.</summary>
+    public const string VerificationUnavailable = "verification_unavailable";
     public const string AcceptGateNotCurrent = "accept_gate_not_current";
     public const string RequiredStageNotApproved = "required_stage_not_approved";
 
@@ -32,15 +35,16 @@ public sealed record DirectCompletionEligibility(IReadOnlyList<string> Reasons)
 }
 
 /// <summary>
-/// The completion rule for the direct path, derived purely from authoritative task state. It is not the future workflow policy engine: there are no
-/// proof obligations or findings here, and no model is consulted. Both acceptance policies (<see cref="AcceptanceRequirement"/>, fixed when the task was
+/// The completion rule for the direct path, derived purely from authoritative task state; no model is consulted. Both acceptance policies (<see cref="AcceptanceRequirement"/>, fixed when the task was
 /// created) rest on the same evidence, <see cref="EvaluateVerifiedImplementation"/>:
 /// <list type="number">
 /// <item>the task is not terminal;</item>
 /// <item>its completion boundary is <see cref="CompletionBoundary.WorkingTree"/> (nothing stronger is implemented, and working-tree semantics are never
 /// treated as satisfying one);</item>
+/// <item>every required stage that precedes implementation is approved, and a required review and proof each have a current pass;</item>
 /// <item>a current implementation revision exists, produced against the <em>current</em> semantic revision;</item>
-/// <item>and the latest verification of exactly that revision exists and passed.</item>
+/// <item>and the latest verification of exactly that revision exists and passed or, for a task that requires the human's ACCEPT only, is unavailable because the project
+/// defines nothing to run (<see cref="VerificationRun.AllowsJudgement"/>).</item>
 /// </list>
 /// What that evidence entitles the task to depends on the policy, and <see cref="Evaluate"/> adds exactly that:
 /// <list type="bullet">
@@ -122,8 +126,8 @@ public static class DirectPathCompletion
         var verification = task.LatestVerificationFor(implementation.Id);
         if (verification is null)
             reasons.Add(DirectCompletionReasons.CurrentImplementationNotVerified);
-        else if (verification.Outcome != VerificationOutcome.Passed)
-            reasons.Add(DirectCompletionReasons.CurrentVerificationFailed);
+        else if (!verification.AllowsJudgement(task.Acceptance))
+            reasons.Add(verification.Outcome == VerificationOutcome.Unavailable ? DirectCompletionReasons.VerificationUnavailable : DirectCompletionReasons.CurrentVerificationFailed);
 
         return reasons;
     }

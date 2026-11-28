@@ -35,10 +35,10 @@ internal enum HumanPresence
 /// <param name="RequireHow">The per-run <c>--require how</c> choice: the human's requirement that a HOW (implementation strategy) be approved before anything is implemented.</param>
 /// <param name="RequireReview">The per-run <c>--require review</c> choice: the human's requirement that a fresh, independent reviewer judge the verified implementation before the task completes or asks for ACCEPT.</param>
 /// <param name="RequireProve">The per-run <c>--require prove</c> choice: the human's requirement that a Proof Contract be proven by a fresh, independent prover before the task completes or asks for ACCEPT.</param>
-/// <param name="Bindings">The per-run <c>--profile</c>, <c>--reviewer-profile</c> and <c>--prover-profile</c> choices: the profile a role runs under instead of the one the project's configuration binds it to. A role not named here uses the project's binding, if it has one.</param>
+/// <param name="Bindings">The per-run <c>--primary-profile</c>, <c>--worker-profile</c>, <c>--reviewer-profile</c> and <c>--prover-profile</c> choices: the profile a role runs under instead of the project's default. A role not named here uses the project's default, if it has one.</param>
+/// <param name="Execution">The per-run <c>--execution</c> choice; null means "use the project's default".</param>
 internal sealed record RunRequest(
     string? Workspace,
-    string? Config,
     string? TaskText,
     string? TaskFile,
     HumanPresence Presence = HumanPresence.Auto,
@@ -47,7 +47,8 @@ internal sealed record RunRequest(
     bool RequireHow = false,
     bool RequireReview = false,
     bool RequireProve = false,
-    IReadOnlyDictionary<AgenticWorkflow.Core.Roles.RoleId, AgenticWorkflow.Core.Roles.ProfileId>? Bindings = null) : CliRequest;
+    IReadOnlyDictionary<AgenticWorkflow.Core.Roles.RoleId, AgenticWorkflow.Core.Roles.ProfileId>? Bindings = null,
+    AgenticWorkflow.Core.Lifecycle.ExecutionStrategy? Execution = null) : CliRequest;
 
 internal sealed record AbortRequest(string RunId) : CliRequest;
 
@@ -81,16 +82,34 @@ internal sealed record AnswerRequest(string RunId, string Question, string Text,
 /// <summary><c>aw status</c>. With <see cref="Json"/> the run's structured read model is written instead of the text report.</summary>
 internal sealed record StatusRequest(string RunId, bool Json = false) : CliRequest;
 
-internal sealed record ShowRequest(string? Workspace, string? Config) : CliRequest;
+internal sealed record ShowRequest(string? Workspace) : CliRequest;
 
 /// <summary>A typed project operation (<c>aw project inspect|init</c>) for an integration that must not read or write project files itself.</summary>
 internal abstract record ProjectRequest : CliRequest;
 
 /// <summary><c>aw project inspect</c>: what a workspace is configured for and what could be configured, as one JSON document. Read-only.</summary>
-internal sealed record ProjectInspectRequest(string? Workspace, string? Config) : ProjectRequest;
+internal sealed record ProjectInspectRequest(string? Workspace) : ProjectRequest;
 
 /// <summary><c>aw project init</c>: creates the workspace's configuration from the choices in a request file (absolute path, read once and deleted).</summary>
 internal sealed record ProjectInitRequest(string Workspace, string RequestFile) : ProjectRequest;
+
+/// <summary><c>aw project config</c>: a project's configuration as typed values to edit, with the fingerprint of the file. Read-only.</summary>
+internal sealed record ProjectConfigRequest(string Workspace) : ProjectRequest;
+
+/// <summary><c>aw project update</c>: replaces a project's configuration with the one in the request file, only while it is still the one that was edited.</summary>
+internal sealed record ProjectUpdateRequest(string Workspace, string RequestFile) : ProjectRequest;
+
+/// <summary>
+/// <c>aw project trust-commands</c>: a person's decision that the project's commands may run on this machine, made after reading them.
+/// <see cref="Fingerprint"/> names what was read, so that nothing else is approved; <see cref="Yes"/> confirms without a prompt.
+/// </summary>
+internal sealed record ProjectTrustRequest(string? Workspace, bool Yes = false, string? Fingerprint = null, bool Json = false) : ProjectRequest;
+
+/// <summary><c>aw project untrust-commands</c>: withdraws every approval of the project's commands on this machine.</summary>
+internal sealed record ProjectUntrustRequest(string? Workspace) : ProjectRequest;
+
+/// <summary><c>aw harnesses</c>: what the installed harnesses offer to choose, as one JSON document. Read-only.</summary>
+internal sealed record HarnessesRequest : CliRequest;
 
 /// <summary><c>aw attach</c>: attaches to the agent's own Herdr session of a run, or (<see cref="Describe"/>) only reports whether there is one.</summary>
 internal sealed record AttachRequest(string RunId, bool Describe) : CliRequest;
@@ -119,7 +138,8 @@ internal sealed record CtlRequest(
     bool Background = false,
     TimeSpan? IdleTimeout = null,
     bool Force = false,
-    string? RequestFile = null) : CliRequest;
+    string? RequestFile = null,
+    string? Workspace = null) : CliRequest;
 
 /// <summary>Lists the most recent runs in the state root (<c>aw runs</c>), newest first, so a run id that was lost can be found again.</summary>
 internal sealed record RunsRequest(int Limit) : CliRequest;
@@ -144,6 +164,7 @@ internal static class CommandLine
     public const string Ctl = "ctl";
     public const string Bind = "bind";
     public const string Project = "project";
+    public const string Harnesses = "harnesses";
     public const string Attach = "attach";
     public const string Doctor = "doctor";
 
@@ -204,6 +225,7 @@ internal static class CommandLine
             Bind => ParseBind(rest),
             Project => ParseProject(rest),
             Attach => ParseAttach(rest),
+            Harnesses => ParseHarnesses(rest),
             Doctor => ParseDoctor(rest),
             _ => throw new UsageException($"Unknown command '{first}'."),
         };
@@ -211,13 +233,12 @@ internal static class CommandLine
 
     private static CliRequest ParseRun(string[] args)
     {
-        var parsed = Options.Read(args, ["interactive", "non-interactive"], "workspace", "config", "task-file", "acceptance", "require", "profile", "reviewer-profile", "prover-profile");
+        var parsed = Options.Read(args, ["interactive", "non-interactive"], "workspace", "task-file", "acceptance", "require", "execution", "primary-profile", "worker-profile", "reviewer-profile", "prover-profile");
 
         if (parsed.HelpRequested)
             return new HelpRequest(Run);
 
         var workspace = parsed.Get("workspace");
-        var config = parsed.Get("config");
         var taskFile = parsed.Get("task-file");
 
         if (parsed.Positionals.Count > 1)
@@ -253,11 +274,20 @@ internal static class CommandLine
 
         var bindings = new Dictionary<AgenticWorkflow.Core.Roles.RoleId, AgenticWorkflow.Core.Roles.ProfileId>();
 
-        AddBinding(bindings, AgenticWorkflow.Application.Direct.DirectPathRoles.RootRoleId, "--profile", parsed.Get("profile"));
+        AgenticWorkflow.Core.Lifecycle.ExecutionStrategy? execution = null;
+
+        if (parsed.Get("execution") is { } strategy)
+        {
+            execution = AgenticWorkflow.Cli.Configuration.ExecutionStrategyWords.Parse(strategy)
+                        ?? throw new UsageException($"--execution must be one of {AgenticWorkflow.Cli.Configuration.ExecutionStrategyWords.KnownWords}, not '{strategy}'.");
+        }
+
+        AddBinding(bindings, AgenticWorkflow.Application.Direct.DirectPathRoles.PrimaryRoleId, "--primary-profile", parsed.Get("primary-profile"));
+        AddBinding(bindings, AgenticWorkflow.Application.Direct.DirectPathRoles.WorkerRoleId, "--worker-profile", parsed.Get("worker-profile"));
         AddBinding(bindings, AgenticWorkflow.Application.Direct.DirectPathRoles.ReviewerRoleId, "--reviewer-profile", parsed.Get("reviewer-profile"));
         AddBinding(bindings, AgenticWorkflow.Application.Direct.DirectPathRoles.ProverRoleId, "--prover-profile", parsed.Get("prover-profile"));
 
-        return new RunRequest(workspace, config, text, taskFile, presence, acceptance, requireWhat, requireHow, requireReview, requireProve, bindings);
+        return new RunRequest(workspace, text, taskFile, presence, acceptance, requireWhat, requireHow, requireReview, requireProve, bindings, execution);
     }
 
     /// <summary>A profile id given on the command line for a role. Malformed text is a usage error here; whether the profile exists is decided against the project's configuration later.</summary>
@@ -331,13 +361,13 @@ internal static class CommandLine
 
     private static CliRequest ParseShow(string[] args)
     {
-        var parsed = Options.Read(args, [], "workspace", "config");
+        var parsed = Options.Read(args, [], "workspace");
 
         if (parsed.HelpRequested)
             return new HelpRequest(Show);
 
         return parsed.Positionals.Count == 0
-            ? new ShowRequest(parsed.Get("workspace"), parsed.Get("config"))
+            ? new ShowRequest(parsed.Get("workspace"))
             : throw new UsageException($"'show' takes no arguments, not '{parsed.Positionals[0]}'.");
     }
 
@@ -376,7 +406,7 @@ internal static class CommandLine
             case "stop":
             case "send":
             {
-                var parsed = Options.Read(rest, ["no-start", "force"], "limit", "request-file");
+                var parsed = Options.Read(rest, ["no-start", "force"], "limit", "request-file", "workspace");
 
                 if (parsed.HelpRequested)
                     return new HelpRequest(Ctl);
@@ -399,6 +429,14 @@ internal static class CommandLine
                         : throw new UsageException($"--limit must be a whole number from 1 to {ControllerProtocol.MaxListLimit}, not '{text}'.");
                 }
 
+                var workspace = parsed.Get("workspace");
+
+                if (workspace is not null && action != CtlAction.Tasks)
+                    throw new UsageException("--workspace applies to 'ctl tasks' only.");
+
+                if (workspace is not null && string.IsNullOrWhiteSpace(workspace))
+                    throw new UsageException("--workspace must name a directory.");
+
                 if (parsed.Has("force") && action != CtlAction.Stop)
                     throw new UsageException("--force applies to 'ctl stop' only.");
 
@@ -410,7 +448,7 @@ internal static class CommandLine
                 if (requestFile is not null && !Path.IsPathFullyQualified(requestFile))
                     throw new UsageException("--request-file must be an absolute path.");
 
-                return new CtlRequest(action, action == CtlAction.Task ? parsed.Positionals[0] : null, limit, NoStart: parsed.Has("no-start"), Force: parsed.Has("force"), RequestFile: requestFile);
+                return new CtlRequest(action, action == CtlAction.Task ? parsed.Positionals[0] : null, limit, NoStart: parsed.Has("no-start"), Force: parsed.Has("force"), RequestFile: requestFile, Workspace: workspace);
             }
 
             case "serve":
@@ -445,7 +483,8 @@ internal static class CommandLine
 
     private static CliRequest ParseProject(string[] args)
     {
-        const string usage = "Usage: aw project inspect [--workspace <dir>] [--config <file>]  |  aw project init --workspace <dir> --request-file <absolute path>";
+        const string usage = "Usage: aw project inspect [--workspace <dir>]  |  aw project config --workspace <dir>  |  aw project init|update --workspace <dir> --request-file <absolute path>"
+                             + "  |  aw project trust-commands [--workspace <dir>] [--yes] [--fingerprint <fingerprint>] [--json]  |  aw project untrust-commands [--workspace <dir>]";
 
         if (args.Length == 0)
             throw new UsageException(usage);
@@ -459,15 +498,25 @@ internal static class CommandLine
         {
             case "inspect":
             {
-                var parsed = Options.Read(rest, [], "workspace", "config");
+                var parsed = Options.Read(rest, [], "workspace");
 
                 if (parsed.HelpRequested)
                     return new HelpRequest(Project);
 
-                return parsed.Positionals.Count == 0 ? new ProjectInspectRequest(parsed.Get("workspace"), parsed.Get("config")) : throw new UsageException(usage);
+                return parsed.Positionals.Count == 0 ? new ProjectInspectRequest(parsed.Get("workspace")) : throw new UsageException(usage);
             }
 
-            case "init":
+            case "config":
+            {
+                var parsed = Options.Read(rest, [], "workspace");
+
+                if (parsed.HelpRequested)
+                    return new HelpRequest(Project);
+
+                return parsed.Positionals.Count == 0 && parsed.Get("workspace") is { } workspace ? new ProjectConfigRequest(workspace) : throw new UsageException(usage);
+            }
+
+            case "init" or "update":
             {
                 var parsed = Options.Read(rest, [], "workspace", "request-file");
 
@@ -477,12 +526,52 @@ internal static class CommandLine
                 if (parsed.Positionals.Count != 0 || parsed.Get("workspace") is not { } workspace || parsed.Get("request-file") is not { } file)
                     throw new UsageException(usage);
 
-                return Path.IsPathFullyQualified(file) ? new ProjectInitRequest(workspace, file) : throw new UsageException("--request-file must be an absolute path.");
+                if (!Path.IsPathFullyQualified(file))
+                    throw new UsageException("--request-file must be an absolute path.");
+
+                return args[0] == "init" ? new ProjectInitRequest(workspace, file) : new ProjectUpdateRequest(workspace, file);
+            }
+
+            case "trust-commands":
+            {
+                var parsed = Options.Read(rest, ["yes", "json"], "workspace", "fingerprint");
+
+                if (parsed.HelpRequested)
+                    return new HelpRequest(Project);
+
+                if (parsed.Positionals.Count != 0)
+                    throw new UsageException(usage);
+
+                // A program reading JSON cannot be asked, so it confirms and says what it showed.
+                if (parsed.Has("json") && (!parsed.Has("yes") || parsed.Get("fingerprint") is null))
+                    throw new UsageException("--json needs --yes and --fingerprint: it records an approval of what was already shown.");
+
+                return new ProjectTrustRequest(parsed.Get("workspace"), parsed.Has("yes"), parsed.Get("fingerprint"), parsed.Has("json"));
+            }
+
+            case "untrust-commands":
+            {
+                var parsed = Options.Read(rest, [], "workspace");
+
+                if (parsed.HelpRequested)
+                    return new HelpRequest(Project);
+
+                return parsed.Positionals.Count == 0 ? new ProjectUntrustRequest(parsed.Get("workspace")) : throw new UsageException(usage);
             }
 
             default:
                 throw new UsageException(usage);
         }
+    }
+
+    private static CliRequest ParseHarnesses(string[] args)
+    {
+        var parsed = Options.Read(args, []);
+
+        if (parsed.HelpRequested)
+            return new HelpRequest(Harnesses);
+
+        return parsed.Positionals.Count == 0 ? new HarnessesRequest() : throw new UsageException("Usage: aw harnesses");
     }
 
     private static CliRequest ParseAttach(string[] args)
@@ -501,8 +590,8 @@ internal static class CommandLine
     }
 
     /// <summary>
-    /// <c>aw bind &lt;run-id&gt; --role &lt;role&gt; --profile &lt;profile&gt;</c>: binds a role the run needs and has no binding for (the reviewer or prover an agent asked for mid-run) to a profile the
-    /// project defines. Both options are required: a role never gets a profile that was not named.
+    /// <c>aw bind &lt;run-id&gt; --role &lt;role&gt; --profile &lt;profile&gt;</c>: binds a role of one run to a profile the project defines, or replaces the binding of a role that never started.
+    /// Both options are required: a role never gets a profile that was not named.
     /// </summary>
     private static CliRequest ParseBind(string[] args)
     {
@@ -512,7 +601,7 @@ internal static class CommandLine
             return new HelpRequest(Bind);
 
         if (parsed.Positionals.Count != 1 || parsed.Get("role") is not { } role || parsed.Get("profile") is not { } profile)
-            throw new UsageException("Usage: aw bind <run-id> --role <root|reviewer|prover> --profile <profile-id>");
+            throw new UsageException("Usage: aw bind <run-id> --role <primary|worker|reviewer|prover> --profile <profile-id>");
 
         ParseRunId(parsed.Positionals[0]);
 

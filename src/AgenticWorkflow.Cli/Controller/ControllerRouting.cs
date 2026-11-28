@@ -179,7 +179,7 @@ internal sealed class ControllerRouting(CliServices services)
                 }, null);
 
             default:
-                return (null, new ControllerError(ControllerErrorCodes.WrongGateKind, "That gate is not an ACCEPT gate with a verified implementation."));
+                return (null, new ControllerError(ControllerErrorCodes.WrongGateKind, "That gate is not an ACCEPT gate over an implementation."));
         }
     }
 
@@ -224,12 +224,12 @@ internal sealed class ControllerRouting(CliServices services)
             Objective = objective,
             WorkingDirectory = services.CurrentDirectory,
             Workspace = run.Workspace,
-            Config = run.Config,
             Acceptance = run.Acceptance,
             RequireWhat = run.RequireWhat,
             RequireHow = run.RequireHow,
             RequireReview = run.RequireReview,
             RequireProve = run.RequireProve,
+            ExecutionStrategy = run.Execution,
             Bindings = run.Bindings is { Count: > 0 } bindings ? bindings.ToDictionary(b => b.Key.Value, b => b.Value.Value) : null,
             Presence = ToPresence(run.Presence),
         };

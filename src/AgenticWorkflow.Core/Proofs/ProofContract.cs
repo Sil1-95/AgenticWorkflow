@@ -125,7 +125,7 @@ public sealed record ProofClaim
 }
 
 /// <summary>
-/// The Proof Contract: the implementer's explicit statement of WHAT must be demonstrated for this task, written before any proof evidence is gathered and judged
+/// The Proof Contract: the working agent's explicit statement of WHAT must be demonstrated for this task, written before any proof evidence is gathered and judged
 /// afterwards by an independent prover. It is bound to the semantic revision under which it was written: it stays current across implementation repairs and becomes
 /// history the moment the semantics change, and it is immutable for that revision (a failed proof cannot weaken it). It holds claims and evidence requirements, never
 /// a conclusion, and is identified by a content hash over its canonical form. Recording it is also how the agent adds PROVE to a run (additive; nothing removes it).
@@ -184,7 +184,7 @@ public sealed record ProofContract
     /// <summary>The 1-based agent turn that submitted it. Operational correlation.</summary>
     public int Turn { get; }
 
-    /// <summary>The implementer session that submitted it (opaque, bounded). Operational correlation.</summary>
+    /// <summary>The working agent session that submitted it (opaque, bounded). Operational correlation.</summary>
     public string? Session { get; }
 
     public string Rationale { get; }

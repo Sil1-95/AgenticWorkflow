@@ -58,7 +58,7 @@ public sealed class StatusAndPackagingTests
     {
         var (harness, runId) = await CompletedRunAsync();
         using var _ = harness;
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         var exit = await harness.RunAsync("status", runId.ToString());
 
@@ -78,7 +78,7 @@ public sealed class StatusAndPackagingTests
     {
         var (harness, runId) = await BlockedRunAsync();
         using var _ = harness;
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         var exit = await harness.RunAsync("status", runId.ToString());
 
@@ -107,7 +107,7 @@ public sealed class StatusAndPackagingTests
         var (harness, runId) = await BlockedRunAsync();
         using var _ = harness;
         await ReopenAsAwaitingHumanAsync(harness, runId);   // what a process killed mid-wait leaves behind
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
 
@@ -147,7 +147,7 @@ public sealed class StatusAndPackagingTests
         using var _ = harness;
         var store = new RunStore(harness.Home);
         store.WriteOutcome(runId, new RunOutcomeRecord(RunOutcomeRecord.CurrentVersion, "Completed", 0, "forged", DateTimeOffset.UtcNow, 0));
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         await harness.RunAsync("status", runId.ToString());
 
@@ -163,7 +163,7 @@ public sealed class StatusAndPackagingTests
         var (harness, runId) = await CompletedRunAsync();
         using var _ = harness;
         File.Delete(Path.Combine(new RunStore(harness.Home).RunDirectory(runId), "outcome.json"));
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
         Assert.Contains("State: COMPLETED", harness.Out.ToString());
@@ -176,7 +176,7 @@ public sealed class StatusAndPackagingTests
         var (harness, runId) = await CompletedRunAsync();
         using var _ = harness;
         File.Delete(Path.Combine(new RunStore(harness.Home).RunDirectory(runId), "metadata.json"));
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
 
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
         Assert.Contains("State: COMPLETED", harness.Out.ToString());
@@ -292,7 +292,7 @@ public sealed class StatusAndPackagingTests
         Assert.Contains("accept", help);
         Assert.Contains("request-changes", help);
 
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
         Assert.Equal(0, await harness.RunAsync("--version"));
         Assert.Matches(@"^aw \d+\.\d+\.\d+\s*$", harness.Out.ToString());
     }
@@ -343,7 +343,7 @@ public sealed class StatusAndPackagingTests
         // the CLI harness has no evidence source, so the reason is the stable "nothing to reuse" one, in the run report and in a later aw status
         Assert.Matches(@"PASS symbol_present +ControllerExecuted +\(no_evidence_available\)", harness.Out.ToString());
 
-        harness.Out.GetStringBuilder().Clear();
+        harness.Out.Clear();
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
 
         Assert.Matches(@"PASS symbol_present +ControllerExecuted +\(no_evidence_available\)", harness.Out.ToString());
@@ -362,7 +362,7 @@ public sealed class StatusAndPackagingTests
                 new VerificationCheckResult(new VerificationCheckId("build"), VerificationOutcome.Passed, "agent-observed", 0, new AgentObservation("claude-code", "toolu_01", "dotnet build", 1800, state), "agent_observed_current_state"),
                 new VerificationCheckResult(new VerificationCheckId("tests"), VerificationOutcome.Failed, "exit 1 (expected 0)", 1, evidenceReason: "state_mismatch"),
                 new VerificationCheckResult(new VerificationCheckId("workspace_stable"), VerificationOutcome.Passed, "stable", 0),
-                new VerificationCheckResult(new VerificationCheckId("legacy"), VerificationOutcome.Passed, "exit 0", 0),
+                new VerificationCheckResult(new VerificationCheckId("lint"), VerificationOutcome.Passed, "exit 0", 0),
             ],
             DateTimeOffset.UnixEpoch);
         var text = new System.Text.StringBuilder();
@@ -374,7 +374,7 @@ public sealed class StatusAndPackagingTests
         Assert.Contains("observed: claude-code ran `dotnet build` (tool use toolu_01, 1.8s); not re-executed", lines[1]);
         Assert.Matches(@"FAIL tests +ControllerExecuted +\(state_mismatch\) +exit 1 \(expected 0\)$", lines[2]);
         Assert.Matches(@"PASS workspace_stable +ControllerExecuted$", lines[3]);
-        Assert.Matches(@"PASS legacy +ControllerExecuted$", lines[4]);
+        Assert.Matches(@"PASS lint +ControllerExecuted$", lines[4]);
         Assert.Equal(5, lines.Length);
     }
 
@@ -429,11 +429,11 @@ public sealed class StatusAndPackagingTests
     public void A_missing_hook_or_program_is_reported_as_an_unmet_prerequisite()
     {
         using var harness = new CliHarness(CliHarness.ValidConfig());
-        var project = Configuration.ProjectResolver.Resolve(harness.Workspace, null, harness.Workspace);
+        var project = Configuration.ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
         var install = Path.Combine(harness.Home, "empty-install");
         Directory.CreateDirectory(install);
 
-        var prerequisites = new HerdrAgentRuntimeFactory(install, new ExecutableLocator(_ => string.Empty)).CheckPrerequisites(project);
+        var prerequisites = new HerdrAgentRuntimeFactory(install, new ExecutableLocator(_ => string.Empty)).CheckPrerequisites(project.Defaults.HarnessesNeededToStart(project.Config.ExecutionStrategy));
 
         Assert.All(prerequisites, p => Assert.False(p.IsMet));
         Assert.Contains(prerequisites, p => p.Problem!.Contains("'hc' was not found"));
@@ -582,7 +582,8 @@ public sealed class StatusAndPackagingTests
         using var metadata = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "metadata.json")));
         using var outcome = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "outcome.json")));
 
-        Assert.Equal(1, metadata.RootElement.GetProperty("metadataVersion").GetInt32());
+        Assert.Equal(2, metadata.RootElement.GetProperty("metadataVersion").GetInt32());
+        Assert.Equal(64, metadata.RootElement.GetProperty("settingsSha256").GetString()!.Length);
         Assert.Equal(runId.ToString(), metadata.RootElement.GetProperty("runId").GetString());
         Assert.Equal(1, outcome.RootElement.GetProperty("outcomeVersion").GetInt32());
         Assert.Equal("Completed", outcome.RootElement.GetProperty("outcome").GetString());

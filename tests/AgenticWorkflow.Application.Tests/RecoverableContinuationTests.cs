@@ -32,7 +32,7 @@ public sealed class RecoverableContinuationTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store));
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync() => Runner().RunAsync(Fixture.TaskOne, H.Definition());
 
@@ -199,7 +199,7 @@ public sealed class RecoverableContinuationTests
                 rig.H.Runtime.FailWait = new AgentRuntimeException("the connection was lost");
                 break;
             case FailurePhase.Observe:
-                rig.H.Runtime.Enqueue(rig.H.Renames());
+                rig.H.Runtime.Enqueue(rig.H.Reworks());
                 rig.H.Verifier.Override = _ => throw new IOException("the disk failed");
                 break;
         }
@@ -335,7 +335,7 @@ public sealed class RecoverableContinuationTests
     public async Task The_retry_restates_the_authoritative_feedback_and_tells_the_agent_to_inspect_what_the_interrupted_attempt_left()
     {
         var (rig, _) = await BlockedAsync();
-        rig.H.Runtime.Enqueue(new TurnScript());
+        rig.H.Runtime.Enqueue(rig.H.Reworks());
 
         await rig.RetryAsync();
 
@@ -376,7 +376,7 @@ public sealed class RecoverableContinuationTests
 
         // and it still completes
         rig.H.Runtime.FailWait = null;
-        rig.H.Runtime.Enqueue(new TurnScript());
+        rig.H.Runtime.Enqueue(rig.H.Reworks());
         var fourth = await rig.RetryAsync();
 
         Assert.Equal(DirectRunStatus.AwaitingAcceptance, fourth.Status);
@@ -397,7 +397,7 @@ public sealed class RecoverableContinuationTests
         var task = await rig.LoadAsync();
         Assert.Equal(DirectRunStatus.AwaitingAcceptance, retry.Status);
         Assert.Equal(verificationsBefore + 1, task.Verifications.Length);
-        Assert.True(task.HasCurrentPassingVerification);
+        Assert.True(task.HasCurrentJudgeableVerification);
         Assert.Equal(task.CurrentVerification!.Id, task.PendingGate!.VerificationRunId);
 
         // no gate existed while the work was blocked
@@ -431,8 +431,12 @@ public sealed class RecoverableContinuationTests
         Assert.NotNull(RecoverableContinuation.Find(blocked));
 
         rig.H.Runtime.OnWait = null;
-        // the earlier attempt left the repository failing its check; the retry's agent finishes it
-        rig.H.Runtime.Enqueue(rig.H.Renames());
+        // the earlier attempt left the repository failing its check; the retry's agent finishes it, with more than what was there before the request
+        rig.H.Runtime.Enqueue(new TurnScript(() =>
+        {
+            rig.H.Workspace.RenameToGetFood();
+            rig.H.Rework();
+        }));
         var retry = await rig.RetryAsync();
 
         Assert.Equal(DirectRunStatus.AwaitingAcceptance, retry.Status);
@@ -501,7 +505,7 @@ public sealed class RecoverableContinuationTests
     {
         var (rig, _) = await BlockedAsync();
         rig.Conversations.FailResume = new AgentConversationNotFoundException("gone");
-        rig.H.Runtime.Enqueue(new TurnScript());
+        rig.H.Runtime.Enqueue(rig.H.Reworks());
 
         var retry = await rig.RetryAsync();
 
@@ -527,8 +531,8 @@ public sealed class RecoverableContinuationTests
         rig.Store.Records.Clear();
         rig.H.Runtime.Enqueue(new TurnScript());
 
-        var legacy = await rig.RetryAsync();
-        Assert.Equal(AgentContinuationReasons.NoConversationRecorded, legacy.Continuation!.Reason);
+        var unrecorded = await rig.RetryAsync();
+        Assert.Equal(AgentContinuationReasons.NoConversationRecorded, unrecorded.Continuation!.Reason);
 
         var (second, _) = await BlockedAsync();
         second.Conversations.Supported = false;
@@ -673,7 +677,7 @@ public sealed class RecoverableContinuationTests
     public async Task A_resumed_conversation_whose_agent_waits_for_a_person_during_a_retry_is_observed_the_same_way()
     {
         var (rig, _) = await BlockedAsync();
-        rig.H.Runtime.Enqueue(new TurnScript(Observed: [AgentTurnOutcome.AwaitingHuman(new AgentInteraction(AgentInteractionKind.Permission, "approve Bash", null)), AgentTurnOutcome.Resumed]));
+        rig.H.Runtime.Enqueue(new TurnScript(rig.H.Rework, Observed: [AgentTurnOutcome.AwaitingHuman(new AgentInteraction(AgentInteractionKind.Permission, "approve Bash", null)), AgentTurnOutcome.Resumed]));
 
         var retry = await rig.RetryAsync(new DirectRunOptions { WaitForHuman = true });
 

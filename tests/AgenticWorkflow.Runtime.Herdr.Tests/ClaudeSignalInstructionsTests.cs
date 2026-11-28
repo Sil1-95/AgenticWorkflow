@@ -5,7 +5,7 @@ using AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 namespace AgenticWorkflow.Runtime.Herdr.Tests;
 
 /// <summary>
-/// The MCP <c>instructions</c> a session receives are loaded into the agent's context for every call, so for the root agent's signal tools they only orient (each tool's own
+/// The MCP <c>instructions</c> a session receives are loaded into the agent's context for every call, so for the working agent's signal tools they only orient (each tool's own
 /// description says when to use it) and repeat neither the tool descriptions nor the direct-path prompt. The reviewer's and the prover's instructions are their whole role and are kept.
 /// </summary>
 public sealed class ClaudeSignalInstructionsTests

@@ -9,13 +9,13 @@ aw ctl
   ↓  local IPC
 AgenticWorkflow controller
   ↓
-Herdr native Claude Code / Pi session
+Claude Code / Pi in Herdr terminals
 ```
 
-* **The cockpit** shows state and collects decisions. It never reads SQLite or run files and never re-implements workflow logic.
+* **The cockpit** shows state and collects decisions. It never reads SQLite or run files and never re-implements workflow logic, and it reads and changes a project's configuration only through `aw`.
 * **`aw ctl`** is a short-lived process. It starts the controller if none is running, sends one typed request, prints one JSON reply and exits.
 * **The controller** is a long-lived per-user process. It records decisions, supervises the agent work that follows, and recovers it after a crash.
-* **The agent** runs in a Herdr session AgenticWorkflow owns, as the harness's own native program (Claude Code or Pi).
+* **The agent** runs in a Herdr terminal, as the harness's own native program (Claude Code or Pi).
 
 Controller authority versus agent intelligence: the agent proposes, asks and changes files; the controller owns every durable decision, every verification and the only path to completion.
 
@@ -40,6 +40,13 @@ A task's only authority is its append-only **event stream** in `workflow.db` (SQ
 holds descriptive files (`metadata.json`, `outcome.json`) and operational ones (`live.lock`, `supervision.json`, `native-interaction.json`) that say who is working on it now and never override
 the stream.
 
+It also holds `execution-settings.json`, the immutable, versioned record of the effective project-derived settings the task executes under: written before any agent starts, tied to the task by a
+digest in `metadata.json`, read strictly, and the only source of those settings afterwards ([configuration.md](configuration.md#defaults-and-started-tasks)). It is kept beside the stream because
+it describes how the CLI runs agents (commands, paths, tool permissions), which the domain does not model. [What is stored locally](configuration.md#what-is-stored-locally) lists everything.
+
+A task's execution strategy and each delegation and handback are events like any other, so a restarted controller knows whose turn it is and never starts a second Worker. Each event is stored with
+its kind and format version; a task with an event that cannot be read exactly is reported as unreadable, never partly recovered or completed with defaults.
+
 ## The `TaskReadModel`
 
 The UI contract is one JSON document per task, projected from the replayed stream by the same predicates the controller uses (gate currentness, what is due, what blocks), so a UI cannot
@@ -49,17 +56,19 @@ unknown properties).
 
 Main parts: `state`, `stage` and `stageReason` (where the task stands and why), `requirements`, `semanticRevision(s)`, `implementation`, `verification`, `gates[]` (each with its binding, content
 hash, `isCurrent` and `staleReasons`), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
-`bindings` and `missingBindings`, and `operational` (liveness, native interaction, working tree: facts about the run that are not workflow state). Free text in it is data, never an
-instruction or an approval. Native conversation references are never exposed.
+`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree: facts about the run that are not workflow state). Free text in it is data, never an
+instruction or an approval. It carries the opaque native session identifiers of the sessions that took part (each role's, a reviewer's, a prover's and the working agent's), which a client may
+use to attribute work to a session and to find it; they are local identifiers, not credentials. No model transcript is copied into it.
 
 ## Controller and local IPC
 
 * **Transport.** Windows: a named pipe created with `CurrentUserOnly` and `FirstPipeInstance`. Unix: a Unix-domain socket in a private `0700` directory (`0600` socket) with a kernel peer-credential
   check on both sides. If a layer cannot be established, the controller does not start; it never falls back to a weaker endpoint. **There is no HTTP or TCP listener anywhere.**
 * **One controller per (OS user, state root).** A controller lock guarantees a single instance; a start-up gate only avoids a stampede of launches. `aw ctl` launches the controller when
-  none answers (bounded wait) and never replaces one that is present but wrong (incompatible protocol, not the current user's, unresponsive): it reports it instead.
-* **Protocol.** Length-prefixed UTF-8 JSON frames (client → controller up to 64 KiB), a hello/welcome version handshake, then typed request/reply pairs. The protocol version changes only for
-  breaking changes; additions never change it.
+  none answers (bounded wait), only once no controller holds that lock, and never replaces one that is present but wrong (incompatible protocol, not the current user's, unresponsive): it
+  reports it instead.
+* **Protocol.** Length-prefixed UTF-8 JSON frames (client → controller up to 64 KiB), a hello/welcome version handshake, then typed request/reply pairs. The protocol version (currently 2)
+  changes only for breaking changes; additions never change it. A client and a controller of different versions refuse each other before any request is read.
 * **Typed operations only.** `health`, `list_tasks`, `read_task`, `shutdown`, `start_task`, `answer_clarification`, `approve`, `request_changes`, `accept`, `abort`, `continue_task`, `bind_role`.
   There is no operation that runs a string, a shell command, a path or a script, and a request with an unknown member is refused.
 * **A decision carries what you were shown** — task, gate, semantic revision, content hash, and for ACCEPT the implementation and verification — and is refused unless the durable gate still
@@ -75,29 +84,51 @@ instruction or an approval. Native conversation references are never exposed.
 
 * The controller is the **single active owner** of the runs it works on, holding each run's `live.lock` from before a decision is recorded until the work has ended. The operating system
   releases it if the holder dies. The lock says who is working *now*; the event stream stays the only authority on what the run *is*.
-* While work runs, `supervision.json` names the controller, the stretch and the isolated Herdr host holding the agent. It is written **before** the host starts, and removed on an orderly end.
+* While work runs, `supervision.json` names the controller, the stretch and what holds the agent (an isolated Herdr core, or the runtime's terminals in a task tab). It is written
+  **before** anything starts, and removed on an orderly end.
 * A controller that could be killed with its parent (a Windows job object that ends its members) reports `durable: false` and refuses to start work. Start it from the Herdr app mod's `exec`,
   never through `hc exec`.
 * **After a controller dies**, the next one reconciles every run *before it serves its first client*, from durable evidence only:
   * resumable (human input was being acted on, the baseline and conversation are usable, the old host is confirmed gone, fewer than two earlier attempts): resumed in the **same native
     conversation**, with no new decision;
-  * recoverable but not now (host not confirmed stopped, attempt cap, configuration changed): recorded blocked with a reason; `continue` retries later. **A second agent is never started beside an old one;**
-  * ambiguous (a first stretch with no human input to replay): blocked and abort-only, never restarted from a guess;
+  * recoverable but not now (host not confirmed stopped, attempt cap, execution settings that cannot be trusted or recovered): recorded blocked with a reason; `continue` retries later. **A second agent is never started beside an old one;**
+  * an interrupted first attempt whose starting workspace baseline was kept: recorded blocked, retried only when someone asks (`continue`);
+  * ambiguous (nothing durable to judge the interrupted work against): blocked and abort-only, never restarted from a guess;
   * waiting for a person or finished: left as it is. One exception: a wait on a native prompt dies with its session, so it is recorded blocked (`native_interaction_unavailable`, abort-only).
 * The controller stops when asked (`aw ctl stop`; `--force` while it supervises work), on termination signals, or after 30 idle minutes with nothing to supervise. A run that waits for a
-  person is not work: nothing is lost when the controller idles out.
+  person is not work: nothing is lost when the controller idles out. `aw ctl stop` returns only once the controller has released its lock, so the next command cannot reach it.
 
 ## Common signal semantics, harness-specific attribution
 
-Agents reach the workflow through typed signals (`request_clarification`, `propose_what`, `propose_how`, `report_reclassification`, `request_review`, `request_prove`, and the review and proof
-submissions), exposed to the agent as an MCP server. The *meaning* of a signal is common code, identical for every harness. How a signal is **attributed** to a run and session is
+Agents reach the workflow through typed signals (`request_clarification`, `propose_what`, `propose_how`, `report_reclassification`, `request_review`, `request_prove`, `delegate_execution`,
+`return_execution`, `report_no_change`, and the review and proof submissions), exposed to the agent as an MCP server. A role is offered only the signals it may raise, and a call made when the controller no longer waits for that session is
+answered as not recorded. The *meaning* of a signal is common code, identical for every harness. How a signal is **attributed** to a run and session is
 harness-specific: Claude Code through its hooks, Pi through a per-session extension that reports Pi's own session id. In both cases attribution never trusts the model: run and session
 come from the channel, not from tool input, a record is accepted only for the matching run and turn, and a repeated call is recorded once.
 
+## Holding implementation back
+
+Whether a task may be implemented is domain state: Core refuses an implementation revision or a delegation while a required Proof Contract is missing, both live and on replay. Before each turn
+of the Primary the controller tells the runtime whether the session is locked; both harnesses then ask the same hook before every tool, and it refuses anything not known to change nothing.
+
+The same hook is asked before every shell command of every session. It refuses AgenticWorkflow's own command line, so that approving a native prompt for it does not become a workflow
+decision, the [commands no agent session runs](configuration.md#commands-no-agent-session-runs) and
+[every Git command outside the supported inspection forms](configuration.md#git-in-agent-sessions). It recognises command lines on a [best-effort basis](../SECURITY.md#what-the-workflow-enforces).
+A session in which the hook or extension does not run is ended at launch. The workspace comparison after the turn is the second line of defence. An unchanged project concluded with `report_no_change` is recorded as one event that names the exact state, so verification,
+REVIEW, PROVE and ACCEPT bind to it like any other revision without counting it as implemented work.
+
 ## Native session ownership
 
-AgenticWorkflow starts an **isolated Herdr core** per task (its name is in AgenticWorkflow's own `agenticworkflow-aw-<id>` namespace) and runs the agent inside it. It adopts, attaches to or stops only
-sessions that a supervision record names and that live in that namespace; it never touches any other Herdr session. `aw attach <run-id>` opens the agent's session for you.
+A stretch of work runs its agents in one of two places.
+
+* **Isolated** (a task never asked to be shown, such as `aw run`). AgenticWorkflow starts its own Herdr core (named `agenticworkflow-aw-<id>`) and ends it with the work. It stops only a core
+  that a supervision record names and that lives in that namespace.
+* **Task tab** (work asked for from the project's space in the cockpit). A request may carry a `display` target: a space of the caller's own Herdr core. It is kept in the run's
+  `display.json`, outside the event stream, and decides nothing about the workflow. The agents are terminals of that core, labelled with space, tab, task and role. The core is never started or
+  stopped, and only terminals carrying AgenticWorkflow's own labels are ended. An agent at rest stays in its pane. The same conversation is never run twice: before one is
+  resumed, its resting pane is closed, and a pane that is working or waiting for a person refuses the start. After a controller dies, its terminals that are not at rest are ended.
+
+`aw attach <run-id>` attaches to the agent in either place.
 
 ## Extending
 

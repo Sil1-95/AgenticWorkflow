@@ -96,28 +96,32 @@ internal static class Fixture
 
     public static DateTimeOffset At(int minutes) => T0.AddMinutes(minutes);
 
+    /// <summary>How a bound role is launched, for tests that are not about that.</summary>
+    public static ExecutionConfiguration Launch { get; } = new("claude-code", null, null, "fingerprint");
+
     /// <summary>
-    /// A new task. Defaults to <see cref="AcceptanceRequirement.HumanRequired"/>: most persistence tests are about gates and plain state changes other than COMPLETED (a plain COMPLETED needs
-    /// <see cref="AsLegacy"/>). Tests of the requirement itself pass it explicitly (<c>AcceptancePersistenceTests</c>).
+    /// A new task. Its strategy defaults to <see cref="ExecutionStrategy.PrimaryOnly"/> (<c>ExecutionStrategyPersistenceTests</c> covers the others). Defaults to <see cref="AcceptanceRequirement.HumanRequired"/>: most persistence tests are about gates and plain state changes other than COMPLETED (a plain COMPLETED needs
+    /// <see cref="CompletableTask"/>). Tests of the requirement itself pass it explicitly (<c>AcceptancePersistenceTests</c>).
     /// </summary>
     public static TaskStream NewTask(
         TaskId? id = null,
         IIdSource? ids = null,
         string intent = "Add retry to the importer",
-        AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired)
-        => TaskStream.Create(id ?? TaskOne, intent, CompletionBoundary.LocalCommit, T0, ids ?? new GuidIdSource(), acceptance);
+        AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired,
+        ExecutionStrategy strategy = ExecutionStrategy.PrimaryOnly)
+        => TaskStream.Create(id ?? TaskOne, intent, CompletionBoundary.LocalCommit, T0, ids ?? new GuidIdSource(), acceptance, strategy: strategy);
 
-    /// <summary>
-    /// The same history as <paramref name="stream"/>, marked as recorded before the acceptance requirement existed. The codec stores such a task_created
-    /// exactly as the pre-M4B build did (payload version 1, no acceptance member), which is the only kind of history that may complete by a plain state change.
-    /// </summary>
-    public static TaskStream AsLegacy(TaskStream stream)
+    /// <summary>A task a plain COMPLETED is valid for: it requires no acceptance and its current implementation passed verification.</summary>
+    public static TaskStream CompletableTask()
     {
-        var first = stream.Events[0];
-        var created = (TaskCreated)first.Payload with { PredatesAcceptanceRequirement = true };
-        var events = stream.Events.Skip(1).Prepend(new EventEnvelope(first.Id, first.TaskId, first.Sequence, first.Timestamp, created));
+        var stream = NewTask(acceptance: AcceptanceRequirement.NotRequired);
+        stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), T0);
+        stream.RecordVerification(
+            stream.State.CurrentImplementationRevisionId!.Value,
+            [new VerificationCheckResult(new VerificationCheckId("tests"), VerificationOutcome.Passed, "ok", 0)],
+            T0);
 
-        return TaskStream.Replay(events, new GuidIdSource());
+        return stream;
     }
 
     public static Role Role(string id, params string[] required)
@@ -152,10 +156,15 @@ internal static class Fixture
             AcceptanceRequirement.HumanRequired);
 
         stream.BindRole(
-            Role("implementer", "code_edit", "repository_tools"),
+            Role("worker", "code_edit", "repository_tools"),
             Profile("p-impl", "Primary implementer", "code_edit", "repository_tools", "fresh_context"),
+            Local(1),
+            Launch);
+        stream.BindRole(Role("observer"), Profile("p-obs", null), Local(1), Launch);
+        stream.BindRole(Role("primary", "repository_tools"), Profile("p-primary", "The Primary", "repository_tools"), Local(1), Launch);
+        stream.RecordRoleMaterialization(
+            new AgenticWorkflow.Core.Roles.RoleInstance(new RoleId("primary"), new AgenticWorkflow.Core.Roles.ProfileId("p-primary"), "session-é"),
             Local(1));
-        stream.BindRole(Role("observer"), Profile("p-obs", null), Local(1));
         stream.ChangeAuthority(
             new AuthorityEnvelope(
                 IdentifierSet<ActionId>.Of(new ActionId("dependency_change"), new ActionId("public_api_change")),
@@ -199,6 +208,23 @@ internal static class Fixture
         stream.Reclassify(new ReclassificationId(new Guid(77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), ReclassificationStage.How, "A \"hidden\" constraint — ünïcode & <angle>.", "The importer cannot keep its shape.", 2, "session-é", new ImplementationFingerprint("tree:edited"), true, Local(12));
         stream.OpenHowGate(new GateId(new Guid(78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), new HowProposal("Wrap the importer.", "A wrapper decides.", null, null, "One more class.", null, "Two shapes are plausible.", 3), Local(12));
         stream.ApproveHow(stream.State.PendingGate!.Id, Local(12));
+        stream.DelegateExecution("Wrap the \"importer\" — ünïcode & <angle>.", DelegationReasonCategory.ContextIsolation, "Keep the \"vendor\" code apart — ünïcode.", 4, "session-é", Local(12));
+        stream.ReturnExecution("The wrapper needs a <decision> — ünïcode.", 1, "worker-session-é", Local(12));
+        // formal PROVE: the Primary, whose work it is again, escalates it with its Proof Contract (additive); the work goes on under it
+        stream.RecordProofContract(
+            new AgenticWorkflow.Core.Identity.ProofContractId(new Guid(90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+            "The \"edge\" claims — ünïcode & <angle>.",
+            [
+                new AgenticWorkflow.Core.Proofs.ProofClaim(
+                    "c1",
+                    "An empty file yields an empty list — ünïcode.",
+                    [AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Verification("tests"), AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.CurrentReviewPass(), AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Observation("run the importer on an empty file")],
+                    "The importer returns [] and exits 0."),
+            ],
+            2,
+            "session-é",
+            Local(12));
+        stream.DelegateExecution("Wrap it behind the existing port.", DelegationReasonCategory.Decomposition, "A bounded unit.", 5, null, Local(12));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:wrapped"), Local(12));
         stream.RecordVerification(
             stream.State.CurrentImplementationRevisionId!.Value,
@@ -207,7 +233,14 @@ internal static class Fixture
 
         // an independent REVIEW: the agent asks for one (additive), a fresh reviewer requires changes, the repair is verified again and a second fresh reviewer passes it
         var reviewer = new AgenticWorkflow.Core.Roles.ProfileId("p-reviewer");
-        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-reviewer", "Independent reviewer", "repository_tools"), Local(12));
+        stream.BindRole(Role("reviewer", "repository_tools"), Profile("p-unavailable", null, "repository_tools"), Local(12), Launch);
+        // the person replaces it while no reviewer ever started
+        stream.RebindRole(
+            Role("reviewer", "repository_tools"),
+            Profile("p-reviewer", "Independent reviewer", "repository_tools"),
+            AgenticWorkflow.Core.Roles.BindingChangeOrigin.Human,
+            Local(12),
+            new AgenticWorkflow.Core.Roles.ExecutionConfiguration("claude-code", "sonnet", null, "fingerprint-é"));
         stream.RequestReview(new AgenticWorkflow.Core.Identity.ReviewRequestId(new Guid(80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "A \"subtle\" change — ünïcode & <angle>.", 2, "session-é", Local(12));
         stream.RecordReview(
             new AgenticWorkflow.Core.Identity.ReviewId(new Guid(81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
@@ -241,22 +274,9 @@ internal static class Fixture
             configuredCheckRerun: false,
             Local(12));
 
-        // formal PROVE: the agent's Proof Contract escalates it (additive); an independent prover proves it over the verified, reviewed work
+        // an independent prover proves the contract over the verified, reviewed work
         var prover = new AgenticWorkflow.Core.Roles.ProfileId("p-prover");
-        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", "Independent prover", "repository_tools"), Local(12));
-        stream.RecordProofContract(
-            new AgenticWorkflow.Core.Identity.ProofContractId(new Guid(90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
-            "The \"edge\" claims — ünïcode & <angle>.",
-            [
-                new AgenticWorkflow.Core.Proofs.ProofClaim(
-                    "c1",
-                    "An empty file yields an empty list — ünïcode.",
-                    [AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Verification("tests"), AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.CurrentReviewPass(), AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Observation("run the importer on an empty file")],
-                    "The importer returns [] and exits 0."),
-            ],
-            2,
-            "session-é",
-            Local(12));
+        stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", "Independent prover", "repository_tools"), Local(12), Launch);
         stream.RecordProof(
             new AgenticWorkflow.Core.Identity.ProofId(new Guid(91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
             new AgenticWorkflow.Core.Proofs.ProofReport(
@@ -285,6 +305,23 @@ internal static class Fixture
         // the ACCEPT gate: opened, the human asks for changes (a new semantic revision), the work is verified again, a second gate is accepted
         stream.OpenAcceptGate(Local(13));
         stream.RequestChanges(stream.State.PendingGate!.Id, "Please also cover the \"empty\" case — ünïcode & <angle>.", Local(14));
+        // the human's change is a new semantic revision: the contract is stale, so a new one is bound before the work goes on and proven over the re-verified, re-reviewed result
+        stream.RecordProofContract(
+            new AgenticWorkflow.Core.Identity.ProofContractId(new Guid(92, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+            "The claims after the human's change.",
+            [new AgenticWorkflow.Core.Proofs.ProofClaim("c1", "The empty case is covered.", [AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Verification("tests")], "The test passes.")],
+            3,
+            "session-é",
+            Local(14));
+        // the Primary first concludes that the unchanged project already satisfies the request, then goes on to change it after all
+        stream.ReportNoChange(
+            NoChangeCategory.AlreadySatisfied,
+            "The empty case is already \"covered\" — ünïcode & <angle>.",
+            "Importer.cs:12 returns an empty list.",
+            6,
+            "session-é",
+            new ImplementationFingerprint("tree:repaired"),
+            Local(14));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:ghi789"), Local(15));
         stream.RecordVerification(
             stream.State.CurrentImplementationRevisionId!.Value,
@@ -300,14 +337,6 @@ internal static class Fixture
             1,
             ["git diff"],
             configuredCheckRerun: false,
-            Local(16));
-        // the human's change is a new semantic revision: the contract is stale, so a new one is submitted and proven over the re-verified, re-reviewed work
-        stream.RecordProofContract(
-            new AgenticWorkflow.Core.Identity.ProofContractId(new Guid(92, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
-            "The claims after the human's change.",
-            [new AgenticWorkflow.Core.Proofs.ProofClaim("c1", "The empty case is covered.", [AgenticWorkflow.Core.Proofs.ProofEvidenceRequirement.Verification("tests")], "The test passes.")],
-            3,
-            "session-é",
             Local(16));
         stream.RecordProof(
             new AgenticWorkflow.Core.Identity.ProofId(new Guid(93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),

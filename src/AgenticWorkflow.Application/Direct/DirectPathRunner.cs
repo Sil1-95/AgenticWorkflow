@@ -31,9 +31,9 @@ public sealed record DirectRunOptions
 }
 
 /// <summary>
-/// The first executable form of the Workflow V1.1 direct path: one root agent in one persistent session
-/// implements, the controller independently verifies, failures go back to the SAME session, and only the
-/// controller can record completion. It orchestrates ports; it knows no Herdr, SQLite, Git or process details.
+/// The direct path: the Primary's conversation receives the task and implements it, or delegates execution to a separate
+/// Worker conversation where the execution strategy allows or requires it; the controller independently verifies, failures go back to the SAME working conversation,
+/// and only the controller can record completion. It orchestrates ports; it knows no Herdr, SQLite, Git or process details.
 /// <para>
 /// Authority split: the agent may signal "done". It has no way to complete the workflow. After controller verification passes, what happens is the task's own
 /// acceptance policy (<see cref="AcceptanceRequirement"/>, persisted when it was created): with none required the controller records the completion
@@ -55,6 +55,12 @@ public sealed record DirectRunOptions
 /// runner only OBSERVES it. It records AWAITING_HUMAN when the runtime reports the wait and RUNNING again when the runtime reports the agent
 /// resumed. It never allows, denies or answers anything, and it never learns what the person chose. Hard limits are not part of that interaction:
 /// they are the agent's own deny rules, applied before any prompt exists, and the controller's verification after the fact.
+/// </para>
+/// <para>
+/// Two things a turn can never do by itself: change the project while a required Proof Contract does not exist (the session is locked through
+/// <see cref="IImplementationGuard"/> before the turn is sent, and the workspace is checked after it), and count an unchanged project as the work, which takes
+/// the Primary's explicit no-change conclusion. A turn that ends silently with nothing changed is reminded once and then ends the run
+/// (<see cref="DirectRunStatus.UnchangedWithoutConclusion"/>).
 /// </para>
 /// <para>
 /// Ordering note: within a turn the order is scope observation -> fingerprint -> implementation revision ->
@@ -92,6 +98,7 @@ public sealed partial class DirectPathRunner
     private readonly AgentConversationSupport? _conversations;
     private readonly AgentClarificationSupport? _clarifications;
     private readonly INativeInteractionObserver? _interactions;
+    private readonly IImplementationGuard? _guard;
 
     /// <param name="evidence">Optional. Null (or a session without the capability) means the controller executes every check.</param>
     /// <param name="conversations">
@@ -105,6 +112,9 @@ public sealed partial class DirectPathRunner
     /// Optional visibility of native human interactions. Told when an attended wait opened (after AWAITING_HUMAN was durably recorded) and closed; it can
     /// only inform a person and never changes the run, whatever it does.
     /// </param>
+    /// <param name="guard">
+    /// Optional enforcement of "nothing is changed before the Proof Contract". Null means a task whose implementation must wait for a contract cannot be run here.
+    /// </param>
     public DirectPathRunner(
         WorkflowTaskService tasks,
         IAgentRuntime runtime,
@@ -114,7 +124,8 @@ public sealed partial class DirectPathRunner
         IExecutionEvidenceSource? evidence = null,
         AgentConversationSupport? conversations = null,
         AgentClarificationSupport? clarifications = null,
-        INativeInteractionObserver? interactions = null)
+        INativeInteractionObserver? interactions = null,
+        IImplementationGuard? guard = null)
     {
         ArgumentNullException.ThrowIfNull(tasks);
         ArgumentNullException.ThrowIfNull(runtime);
@@ -130,6 +141,7 @@ public sealed partial class DirectPathRunner
         _conversations = conversations;
         _clarifications = clarifications;
         _interactions = interactions;
+        _guard = guard;
     }
 
     /// <summary>Runs the task from its start. Ends with the ACCEPT gate open (<see cref="DirectRunStatus.AwaitingAcceptance"/>) or without one; never completed.</summary>
@@ -206,7 +218,8 @@ public sealed partial class DirectPathRunner
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var run = new RunState(taskId, _interactions);
+        // A recovery was only possible because the state its work started from was kept.
+        var run = new RunState(taskId, _interactions) { OriginalWorkKept = stretch == Stretch.Recovery };
         DirectRunResult result;
 
         try
@@ -259,18 +272,15 @@ public sealed partial class DirectPathRunner
                 result = result with { Task = await TryBlockAfterSessionEndedAsync(run, session).ConfigureAwait(false) ?? result.Task };
         }
 
-        // An attempt the runtime could not carry out must not leave the workflow RUNNING: nothing is working on it. A continuation of human input is BLOCKED
-        // as recoverable work (the human's decision stands and 'aw continue' retries it); a first attempt has no such pending work, so it is BLOCKED by the
-        // runtime failure itself, with no recovery claimed.
+        // An attempt the runtime could not carry out must not leave the workflow RUNNING: nothing is working on it. Pending work (human input, new evidence, a due
+        // review or proof, or the task as given) is BLOCKED as recoverable ('aw continue' retries it); anything else is BLOCKED by the runtime failure itself.
         if (IsRuntimeFailure(result.Status))
         {
-            result = result with
-            {
-                // A reclassification recorded by this very run is pending work exactly as human input would be: the attempt is recoverable ('aw continue').
-                Task = (stretch == Stretch.Initial && !run.ReclassificationRecorded && !run.ReviewPhase && !run.ProvePhase
-                    ? await TryBlockFailedInitialAttemptAsync(run, result, sessionGone).ConfigureAwait(false)
-                    : await TryBlockStrandedContinuationAsync(run, result, sessionGone).ConfigureAwait(false)) ?? result.Task,
-            };
+            result = result with { Task = await TryBlockFailedAttemptAsync(run, result, sessionGone, stretch == Stretch.Initial).ConfigureAwait(false) ?? result.Task };
+        }
+        else if (result.Status == DirectRunStatus.ExecutionStrategyViolation)
+        {
+            result = result with { Task = await TryBlockExecutionStrategyAsync(run, result).ConfigureAwait(false) ?? result.Task };
         }
         else if (result.Status is DirectRunStatus.WhatStageViolation or DirectRunStatus.HowStageViolation)
         {
@@ -293,6 +303,10 @@ public sealed partial class DirectPathRunner
         else if (result.Status is DirectRunStatus.ProofUnresolved or DirectRunStatus.ProofContractMissing)
         {
             result = result with { Task = await TryBlockUnresolvedProofAsync(run, result).ConfigureAwait(false) ?? result.Task };
+        }
+        else if (result.Status == DirectRunStatus.UnchangedWithoutConclusion)
+        {
+            result = result with { Task = await TryBlockUnchangedAsync(run, result).ConfigureAwait(false) ?? result.Task };
         }
         else if (result.Status == DirectRunStatus.VerificationUnresolved)
         {
@@ -330,22 +344,24 @@ public sealed partial class DirectPathRunner
                 return Build(run, DirectRunStatus.Rejected, "no_human_input: the task has no unaddressed human request for changes or answer to a question", snapshot);
         }
 
-        var profile = snapshot.Task.GetBinding(definition.RootRole).Profile.Id;
+        var actor = ActorFor(snapshot.Task, definition);
 
-        // ---- 2. baseline of the workspace, then one persistent session ---------------------------------------
+        // ---- 2. baseline of the workspace, then one conversation at a time ------------------------------------
         var baseline = stretchBaseline ?? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
 
-        var request = new AgentSessionRequest(profile, definition.WorkspacePath, $"task {run.TaskId}")
+        // Where implementation must wait for a Proof Contract, the Primary needs a way to submit it and the runtime a way to hold it back until then.
+        if (!actor.IsWorker && snapshot.Task.IsProofContractMissing && !(CanSignal(actor) && CanGuard(actor)))
         {
-            ObservableChecks = _evidence is null ? [] : definition.Checks,
-        };
-
-        var mayAskForClarification = _clarifications is { } support && support.Signals.CanSignal(profile);
-        var mayProposeWhat = mayAskForClarification;
-        var mayProposeHow = mayAskForClarification;
+            return Build(
+                run,
+                DirectRunStatus.Rejected,
+                "proof_contract_unavailable: formal PROVE is required and its Proof Contract must exist before anything is implemented, but this runtime cannot "
+                + (CanSignal(actor) ? "keep the agent from changing the project until then" : "receive the agent's Proof Contract"),
+                snapshot);
+        }
 
         // A stage that must be approved cannot be approved if the agent has no way to propose it. Refused before anything starts, never silently skipped.
-        if (!snapshot.Task.WhatSatisfied && !mayProposeWhat)
+        if (!snapshot.Task.WhatSatisfied && !CanSignal(actor))
         {
             return Build(
                 run,
@@ -354,7 +370,7 @@ public sealed partial class DirectPathRunner
                 snapshot);
         }
 
-        if (!snapshot.Task.HowSatisfied && !mayProposeHow)
+        if (!snapshot.Task.HowSatisfied && !CanSignal(actor))
         {
             return Build(
                 run,
@@ -363,8 +379,18 @@ public sealed partial class DirectPathRunner
                 snapshot);
         }
 
-        // a recovered review is due. The implementer is not involved: a fresh reviewer reads the verified implementation. If it requires changes, the work that follows
-        // is the implementer repairing them, which is the ordinary resumed continuation below.
+        // Likewise a Worker only ever starts on the Primary's delegation, so where delegation is required a runtime that cannot receive it could never execute the task.
+        if (actor.MustDelegate && !CanSignal(actor))
+        {
+            return Build(
+                run,
+                DirectRunStatus.Rejected,
+                "delegation_unavailable: the task requires delegated execution, but this runtime cannot receive the Primary's delegation, so execution could never start",
+                snapshot);
+        }
+
+        // a recovered review is due. The working agent is not involved: a fresh reviewer reads the verified implementation. If it requires changes, the work that follows
+        // is the working agent repairing them, which is the ordinary resumed continuation below.
         // the same for a recovered proof (the prover died, or the contract was durable but the proof never began), and for a review recovered on a task that also requires one.
         if (humanInput is { Kind: HumanInputKind.ReviewPending or HumanInputKind.ProvePending })
         {
@@ -382,6 +408,8 @@ public sealed partial class DirectPathRunner
 
             if (humanInput is null)
                 return Build(run, DirectRunStatus.Rejected, "no_human_input: the recovered stage left no pending work to continue", snapshot);
+
+            actor = ActorFor(snapshot.Task, definition);
         }
 
         AgentSessionId session;
@@ -389,41 +417,59 @@ public sealed partial class DirectPathRunner
 
         if (humanInput is null)
         {
-            session = await StartNewConversationAsync(run, request, ct).ConfigureAwait(false);
-            prompt = DirectPathPrompts.Initial(snapshot.Task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow);
+            await KeepOriginalBaselineAsync(run, baseline, ct).ConfigureAwait(false);
+            session = await StartNewConversationAsync(run, RequestFor(run, definition, actor), actor, ct).ConfigureAwait(false);
+
+            var maySignal = CanSignal(actor);
+            prompt = DirectPathPrompts.Initial(snapshot.Task, definition, maySignal, maySignal, maySignal, actor.Audience);
         }
         else
         {
             var recovering = stretch == Stretch.Recovery;
 
             // What a fresh session would be told, decided before one is started: if it cannot be told everything, it is not started.
-            var history = HumanInputHistory.Of(snapshot.Task);
-            var freshHistoryFits = HumanInputHistory.TryRender(history, out var historyText) && history.Count > 0;
+            var freshHistoryFits = TryRenderHistory(snapshot.Task, out var historyText);
 
             run.Phase = Phases.Resuming;
             var findings = humanInput.Kind is HumanInputKind.ReviewFindings or HumanInputKind.ProofFindings;
             var (continued, resumed) = await ContinueConversationAsync(
                 run,
-                request,
+                RequestFor(run, definition, actor),
+                actor,
                 freshStartIsPossible: freshHistoryFits && !findings,
-                findings ? "implementer_conversation_unavailable: the independent review or proof did not pass, which only the original implementer conversation is resumed to repair; it cannot be resumed, and a fresh agent is not substituted. 'aw abort' cancels the run." : null,
+                findings ? "working_agent_conversation_unavailable: the independent review or proof did not pass, which only the original working conversation is resumed to repair; it cannot be resumed, and a fresh agent is not substituted. 'aw abort' cancels the run." : null,
                 ct).ConfigureAwait(false);
             session = continued;
-            prompt = resumed
-                ? ResumedPrompt(snapshot.Task, humanInput, recovering)
-                : DirectPathPrompts.FreshContinuation(snapshot.Task, definition, historyText, recovering, mayAskForClarification, mayProposeWhat, mayProposeHow);
+            prompt = await ContinuationPromptAsync(run, definition, actor, humanInput, baseline, resumed, recovering, historyText, ct).ConfigureAwait(false);
         }
+
+        // Starting the conversation recorded its instance, so the state in hand is that one.
+        snapshot = run.Snapshot!;
 
         var evaluator = new ExecutionEvidenceEvaluator(definition.Checks);
 
+        // The state a stage must leave untouched. A Primary that works after a Worker did is judged against the workspace as it found it.
+        var untouched = !actor.IsWorker && !run.Snapshot!.Task.Delegations.IsEmpty
+            ? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false)
+            : baseline;
+
+        // The first delegation of a semantic revision does not use up a turn of the work: it adds back the turn it took. A repeated one does, so that work handed
+        // back and delegated again cannot go on without bound.
+        var limit = definition.MaxAgentTurns;
+
         // ---- 3. the loop ----------------------------------------------------------------------------------------
-        for (var turn = 1; turn <= definition.MaxAgentTurns; turn++)
+        for (var turn = 1; turn <= limit; turn++)
         {
+            // A turn sent while a required Proof Contract is missing may read, diagnose and bind the contract; it may change nothing.
+            var locked = !actor.IsWorker && run.Snapshot!.Task.IsProofContractMissing;
+            await ApplyImplementationLockAsync(run, actor, session, locked, ct).ConfigureAwait(false);
+            var beforeLockedTurn = locked ? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false) : null;
+
             await BeginEvidenceWindowAsync(session, run, ct).ConfigureAwait(false);
 
             // What is known if this fails: before the send returns, the turn may or may not have reached the agent; after it, the turn was submitted.
             run.Phase = Phases.Sending;
-            var turnNumber = await _runtime.SendTurnAsync(session, prompt, ct).ConfigureAwait(false);
+            var turnNumber = await _runtime.SendTurnAsync(session, locked ? ProofPrompts.WithLockNote(run.Snapshot!.Task, prompt) : prompt, ct).ConfigureAwait(false);
 
             run.Phase = Phases.Waiting;
             var outcome = await _runtime.WaitForTurnAsync(session, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);
@@ -435,44 +481,116 @@ public sealed partial class DirectPathRunner
                 return stop;
 
             outcome = followed.Outcome;
+            var ended = outcome.Status is AgentTurnStatus.Done or AgentTurnStatus.Error;
 
             // a request for an independent review is additive and never ends the turn; it is recorded and the turn is processed as usual.
-            if (outcome.Status is AgentTurnStatus.Done or AgentTurnStatus.Error)
+            if (ended)
             {
-                await TryRecordReviewRequestAsync(run, profile, session, turnNumber, ct).ConfigureAwait(false);
+                await TryRecordReviewRequestAsync(run, actor, session, turnNumber, ct).ConfigureAwait(false);
 
                 // likewise for the Proof Contract: additive, recorded, and the turn is processed as usual.
-                await TryRecordProveRequestAsync(run, definition, profile, session, turnNumber, ct).ConfigureAwait(false);
+                await TryRecordProveRequestAsync(run, definition, actor, session, turnNumber, ct).ConfigureAwait(false);
             }
 
             snapshot = run.Snapshot!;
 
-            // New evidence the agent deliberately reported reroutes the task and the SAME conversation continues, with only the delta, to make the revised proposal.
-            // It is handled before any other signal: more than one signal in a turn fails safely, and nothing is observed, implemented or verified for this turn.
-            if (outcome.Status is AgentTurnStatus.Done or AgentTurnStatus.Error
-                && await TryReclassifyAsync(run, profile, session, turnNumber, turn, baseline, definition, ct).ConfigureAwait(false) is { } reclassified)
+            // The Primary's turn: where delegation is required it changes nothing, and delegating ends it.
+            if (ended && !actor.IsWorker)
             {
-                if (reclassified.Stop is { } reclassifyStop)
-                    return reclassifyStop;
+                if (actor.MustDelegate && await TryRefusePrimaryChangesAsync(run, definition, untouched, session, turn, ct).ConfigureAwait(false) is { } changedByPrimary)
+                    return changedByPrimary;
 
-                if (turn == definition.MaxAgentTurns)
+                if (beforeLockedTurn is not null && await TryRefuseWorkBeforeContractAsync(run, definition, beforeLockedTurn, session, turn, ct).ConfigureAwait(false) is { } beforeContract)
+                    return beforeContract;
+
+                if (await TryDelegateAsync(run, actor, definition, session, turnNumber, turn, ct).ConfigureAwait(false) is { } delegation)
+                {
+                    if (delegation.Stop is { } delegationStop)
+                        return delegationStop;
+
+                    snapshot = run.Snapshot!;
+
+                    if (delegation.Reminder is { } reminder)
+                    {
+                        if (turn == limit)
+                        {
+                            return Build(
+                                run,
+                                DirectRunStatus.ProofContractMissing,
+                                $"proof_contract_missing: formal PROVE is required and the Primary has no turn left to submit a Proof Contract in {limit} turn(s); execution was not delegated",
+                                snapshot);
+                        }
+
+                        prompt = reminder;
+                        continue;
+                    }
+
+                    if (snapshot.Task.Delegations.All(d => d.SemanticRevisionId != snapshot.Task.CurrentSemanticRevisionId))
+                        limit++;
+                    else if (turn == limit)
+                        return Build(run, DirectRunStatus.ExecutionFailure, $"delegation_unresolved: the Primary delegated again but no turn is left for the Worker in {limit} turn(s), so none was started", snapshot);
+
+                    (actor, session, var resumed) = await DelegateAsync(run, definition, delegation.Delegation!, ct).ConfigureAwait(false);
+                    prompt = await WorkerPromptAsync(run, definition, actor, baseline, resumed, recovering: false, ct).ConfigureAwait(false);
+                    snapshot = run.Snapshot!;
+                    continue;
+                }
+            }
+
+            // The Worker handing its delegation back ends its turn: nothing is observed or verified for it, and the Primary's conversation continues.
+            if (ended && actor.IsWorker && await TryHandBackAsync(run, actor, session, turnNumber, turn, ct).ConfigureAwait(false) is { } handback)
+            {
+                if (handback.Stop is { } handbackStop)
+                    return handbackStop;
+
+                if (turn == limit)
                 {
                     return Build(
                         run,
                         DirectRunStatus.ExecutionFailure,
-                        $"reclassification_unresolved: the reclassification was recorded but the agent had no turn left to make the revised proposal in {definition.MaxAgentTurns} turn(s)",
+                        $"handback_unresolved: the Worker handed the work back but the Primary has no turn left to act on it in {limit} turn(s)",
+                        run.Snapshot);
+                }
+
+                (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReturned(run.Snapshot!.Task.Delegations[^1].Handback!), ct).ConfigureAwait(false);
+                untouched = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+                snapshot = run.Snapshot!;
+                continue;
+            }
+
+            // New evidence the agent deliberately reported reroutes the task and the Primary's conversation continues, with only the delta, to make the revised
+            // proposal. It is handled before any other signal: more than one signal in a turn fails safely, and nothing is observed, implemented or verified for this turn.
+            if (ended && await TryReclassifyAsync(run, actor, session, turnNumber, turn, baseline, definition, ct).ConfigureAwait(false) is { } reclassified)
+            {
+                if (reclassified.Stop is { } reclassifyStop)
+                    return reclassifyStop;
+
+                if (turn == limit)
+                {
+                    return Build(
+                        run,
+                        DirectRunStatus.ExecutionFailure,
+                        $"reclassification_unresolved: the reclassification was recorded but the agent had no turn left to make the revised proposal in {limit} turn(s)",
                         run.Snapshot);
                 }
 
                 prompt = reclassified.Prompt!;
                 snapshot = run.Snapshot!;
+
+                // New evidence from a Worker is the Primary's to act on: its delegation ended with the semantic revision it was made for.
+                if (actor.IsWorker)
+                {
+                    (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1]), ct).ConfigureAwait(false);
+                    untouched = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+                    snapshot = run.Snapshot!;
+                }
+
                 continue;
             }
 
             // A question, a WHAT or a HOW the agent deliberately signalled ends the stretch here, before anything is observed, implemented or verified: nothing is
             // claimed about unfinished work. Only one such signal may end a turn.
-            if (outcome.Status is AgentTurnStatus.Done or AgentTurnStatus.Error
-                && await TryOpenSignalledGateAsync(run, profile, session, turnNumber, turn, baseline, definition, ct).ConfigureAwait(false) is { } signalled)
+            if (ended && await TryOpenSignalledGateAsync(run, actor, session, turnNumber, turn, baseline, untouched, definition, ct).ConfigureAwait(false) is { } signalled)
                 return signalled;
 
             if (outcome.Status != AgentTurnStatus.Done)
@@ -480,6 +598,25 @@ public sealed partial class DirectPathRunner
                 // Runtime status only: no verification is fabricated and the workflow state is left alone.
                 run.Turns.Add(new DirectTurnRecord(turn, session, outcome.Status, null, null, []));
                 return Build(run, ToStatus(outcome.Status), $"agent_{outcome.Status.ToString().ToLowerInvariant()}: {outcome.Reason ?? "no reason given"}", snapshot);
+            }
+
+            var conclusions = await ReadNoChangeReportsAsync(run, actor, session, turnNumber, ct).ConfigureAwait(false);
+
+            if (conclusions.Count > 1)
+                return Build(run, DirectRunStatus.ExecutionFailure, $"no_change_conflict: the Primary raised {conclusions.Count} no-change conclusions in one turn; none was recorded", snapshot);
+
+            // The turn in which a locked Primary bound the Proof Contract was spent on that: it is not one of the work's turns (once per semantic revision).
+            if (locked && !snapshot.Task.IsProofContractMissing)
+            {
+                if (run.ContractTurnGranted.Add(snapshot.Task.CurrentSemanticRevisionId))
+                    limit++;
+
+                if (snapshot.Task.MayImplement && conclusions.Count == 0 && turn < limit)
+                {
+                    run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
+                    prompt = ProofPrompts.ContractRecorded(actor.Audience);
+                    continue;
+                }
             }
 
             // Stop before implementation: while a pre-implementation stage is unsatisfied no implementation may exist. A turn that ended without a proposal
@@ -491,15 +628,53 @@ public sealed partial class DirectPathRunner
 
                 run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
-                var changedBefore = StageViolationPaths(snapshot.Task, baseline, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
+                var changedBefore = StageViolationPaths(snapshot.Task, untouched, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
                 if (changedBefore.Count > 0)
                     return Build(run, stage.Violation, WorkBeforeApprovalReason(stage, changedBefore), snapshot);
 
-                if (turn == definition.MaxAgentTurns)
-                    return Build(run, stage.Violation, $"{stage.Name}_not_proposed: the task needs a human-approved {stage.Label} and the agent did not propose one in {definition.MaxAgentTurns} turn(s)", snapshot);
+                if (turn == limit)
+                    return Build(run, stage.Violation, $"{stage.Name}_not_proposed: the task needs a human-approved {stage.Label} and the agent did not propose one in {limit} turn(s)", snapshot);
 
                 prompt = stage.IsHow ? DirectPathPrompts.HowReminder() : DirectPathPrompts.WhatReminder();
                 continue;
+            }
+
+            // Still no Proof Contract: nothing may be implemented, so there is nothing to observe. It is asked for once per semantic revision.
+            if (snapshot.Task.IsProofContractMissing)
+            {
+                run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
+
+                if (!run.ContractReminded.Add(snapshot.Task.CurrentSemanticRevisionId) || turn == limit)
+                    return Build(run, DirectRunStatus.ProofContractMissing, ContractMissingReason(run), snapshot);
+
+                prompt = ProofPrompts.ContractMissing(snapshot.Task, definition, run.ContractProblem);
+                continue;
+            }
+
+            // Where delegation is required the Primary never implements, so a turn that settles nothing and delegates nothing leaves nothing to observe. The one
+            // thing it may conclude itself, once a Worker handed the work back, is that the unchanged project already is the result.
+            ImplementationState? current = null;
+
+            if (actor.MustDelegate)
+            {
+                var refusal = snapshot.Task.NoChangeRefusal();
+
+                if (conclusions.Count == 1 && refusal is null)
+                    current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+
+                if (current is null || current.Fingerprint != UnimplementedState(snapshot.Task, baseline))
+                {
+                    run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
+
+                    if (conclusions.Count == 1)
+                        run.Notes.Add($"the Primary's no-change conclusion was not recorded: {refusal ?? "the project was changed"}");
+
+                    if (turn == limit)
+                        return Build(run, DirectRunStatus.ExecutionStrategyViolation, $"execution_not_delegated: the task requires delegated execution and the Primary did not delegate it in {limit} turn(s)", snapshot);
+
+                    prompt = RolePrompts.DelegationReminder();
+                    continue;
+                }
             }
 
             run.Phase = Phases.Observing;
@@ -508,12 +683,47 @@ public sealed partial class DirectPathRunner
             var observed = await CollectEvidenceAsync(session, run, ct).ConfigureAwait(false);
 
             // scope observation + exact fingerprint
-            var current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+            current ??= await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
             var violations = ObserveScope(definition.Scope, baseline, current);
 
-            // implementation revision (bound to the current semantic revision by Core)
-            if (NeedsNewImplementationRevision(snapshot.Task, current))
+            var noChangeProblem = conclusions.Count == 1
+                ? await TryRecordNoChangeAsync(run, conclusions[0], baseline, current, session, turnNumber, ct).ConfigureAwait(false)
+                : null;
+
+            if (noChangeProblem is not null)
+                run.Notes.Add($"the Primary's no-change conclusion was not recorded: {noChangeProblem}");
+
+            snapshot = run.Snapshot!;
+
+            // The implementation revision (bound to the current semantic revision by Core), unless the recorded conclusion already identifies this state. A
+            // recorded state of the current semantics that was left as it is (a repair turn that disputes a finding) is simply verified again.
+            var concluded = conclusions.Count == 1 && noChangeProblem is null;
+            var alreadyRecorded = snapshot.Task.IsImplementationCurrent && snapshot.Task.CurrentImplementationRevision!.Fingerprint == current.Fingerprint;
+
+            if (!concluded && !alreadyRecorded)
+            {
+                if (current.Fingerprint == UnimplementedState(snapshot.Task, baseline))
+                {
+                    // Nothing was implemented and nobody concluded that nothing should be: this is not a result, whatever the checks would say.
+                    run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, violations));
+
+                    if (!run.UnchangedReminded.Add(snapshot.Task.CurrentSemanticRevisionId) || turn == limit)
+                    {
+                        var conclusion = noChangeProblem is null ? "without concluding that no change is required" : $"and its no-change conclusion was not recorded ({noChangeProblem})";
+
+                        return Build(
+                            run,
+                            DirectRunStatus.UnchangedWithoutConclusion,
+                            $"no_project_change_observed: the agent ended its turn with the project unchanged, {conclusion}, so nothing was verified or completed",
+                            snapshot);
+                    }
+
+                    prompt = actor.IsWorker ? RolePrompts.WorkerLeftUnchanged() : DirectPathPrompts.NoChangeObserved(noChangeProblem);
+                    continue;
+                }
+
                 snapshot = await CommitAsync(run, () => _tasks.RecordImplementationRevisionAsync(snapshot, current.Fingerprint, ct)).ConfigureAwait(false);
+            }
 
             run.Snapshot = snapshot;
             var implementationId = snapshot.Task.CurrentImplementationRevisionId;
@@ -528,7 +738,7 @@ public sealed partial class DirectPathRunner
 
             foreach (var check in definition.Checks)
             {
-                var decision = evaluator.Evaluate(definition.WorkspacePath, check, observed, current.Fingerprint, usedActivities);
+                var decision = evaluator.Evaluate(definition.WorkspacePath, check, observed, current.OnDiskFingerprint, usedActivities);
                 decisions.Add(decision);
 
                 var diagnostic = decision.Reusable
@@ -554,13 +764,16 @@ public sealed partial class DirectPathRunner
             snapshot = await CommitAsync(run, () => _tasks.RecordLightweightVerificationAsync(snapshot, results, ct)).ConfigureAwait(false);
             run.Snapshot = snapshot;
 
-            var verification = snapshot.Task.CurrentVerification!.Outcome;
-            run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, implementationId, verification, violations));
+            var verification = snapshot.Task.CurrentVerification!;
+            run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, implementationId, verification.Outcome, violations));
 
-            if (verification == VerificationOutcome.Passed)
+            if (verification.AllowsJudgement(snapshot.Task.Acceptance))
             {
+                if (verification.Outcome == VerificationOutcome.Unavailable)
+                    run.Notes.Add("verification unavailable: the project defines no check, so the controller ran nothing; the work is not verified and only the human's ACCEPT can complete it");
+
                 // A task that requires an independent review and/or formal proof is judged by fresh independent conversations before it may complete or ask for ACCEPT.
-                // A review or proof that does not pass sends its findings, as a delta, to this same implementer conversation; the repair is verified again and NEW fresh
+                // A review or proof that does not pass sends its findings, as a delta, to this same working conversation; the repair is verified again and NEW fresh
                 // judges follow. A required Proof Contract that does not exist yet is asked for once.
                 var stages = await RunRequiredStagesAsync(run, definition, session, baseline, ct).ConfigureAwait(false);
 
@@ -571,12 +784,12 @@ public sealed partial class DirectPathRunner
 
                 if (stages.RepairPrompt is { } repair)
                 {
-                    if (turn == definition.MaxAgentTurns)
+                    if (turn == limit)
                     {
                         return Build(
                             run,
                             stages.UnresolvedStatus,
-                            $"turn_limit_reached: {stages.UnresolvedWhat} and the implementer has no turn left in {definition.MaxAgentTurns} turn(s)",
+                            $"turn_limit_reached: {stages.UnresolvedWhat} and the working agent has no turn left in {limit} turn(s)",
                             snapshot);
                     }
 
@@ -587,7 +800,7 @@ public sealed partial class DirectPathRunner
                 return await FinishVerifiedAsync(run, snapshot, ct).ConfigureAwait(false);
             }
 
-            if (turn == definition.MaxAgentTurns)
+            if (turn == limit)
                 break;
 
             // Same session, concise evidence, no other agent.
@@ -597,19 +810,20 @@ public sealed partial class DirectPathRunner
         return Build(
             run,
             DirectRunStatus.VerificationUnresolved,
-            $"turn_limit_reached: verification still failing after {definition.MaxAgentTurns} turn(s)",
+            $"turn_limit_reached: verification still failing after {limit} turn(s)",
             snapshot);
     }
 
     // ---- agent conversation: new, resumed or (explicitly) fresh ---------------------------------------------------------------
 
-    private async Task<AgentSessionId> StartNewConversationAsync(RunState run, AgentSessionRequest request, CancellationToken ct)
+    private async Task<AgentSessionId> StartNewConversationAsync(RunState run, AgentSessionRequest request, Actor actor, CancellationToken ct)
     {
         var session = await _runtime.StartSessionAsync(Attended(run, request), ct).ConfigureAwait(false);
         run.Session = session;
         run.Continuation = AgentContinuation.New;
 
-        await RecordConversationAsync(run, session, ct).ConfigureAwait(false);
+        await RecordConversationAsync(run, session, actor, ct).ConfigureAwait(false);
+        await RecordMaterializationAsync(run, actor, session, ct).ConfigureAwait(false);
         return session;
     }
 
@@ -617,17 +831,18 @@ public sealed partial class DirectPathRunner
     /// The resume-first policy for a continuation. Returns the session and whether it is the earlier conversation resumed (true) or a fresh session (false).
     /// Only conditions that positively mean "there is no conversation to resume" fall back; everything else surfaces as the failure it is.
     /// </summary>
-    private async Task<(AgentSessionId Session, bool Resumed)> ContinueConversationAsync(RunState run, AgentSessionRequest request, bool freshStartIsPossible, string? noFreshStartMessage, CancellationToken ct)
+    private async Task<(AgentSessionId Session, bool Resumed)> ContinueConversationAsync(RunState run, AgentSessionRequest request, Actor actor, bool freshStartIsPossible, string? noFreshStartMessage, CancellationToken ct)
     {
         string fallbackReason;
 
-        if (_conversations is not { } support || !support.Runtime.CanResume(request.Profile))
+        if (_conversations is not { } support || !support.Runtime.CanResume(request.Profile, request.Purpose))
         {
             fallbackReason = AgentContinuationReasons.ResumeUnsupported;
         }
         else
         {
-            var record = await FindRecordAsync(run, support, ct).ConfigureAwait(false);
+            var store = StoreFor(support, actor.IsWorker);
+            var record = store is null ? null : await FindRecordAsync(run, store, ct).ConfigureAwait(false);
 
             if (record is null)
             {
@@ -642,17 +857,14 @@ public sealed partial class DirectPathRunner
                 if (record.Conversation.Profile != request.Profile)
                     throw Invalid(run, $"the recorded conversation belongs to profile '{record.Conversation.Profile}', not '{request.Profile}'");
 
+                AgentSessionId? resumed = null;
+
                 try
                 {
-                    var resumedSession = await support.Runtime.ResumeSessionAsync(Attended(run, request), record.Conversation, ct).ConfigureAwait(false);
-                    run.Session = resumedSession;
-                    run.Continuation = AgentContinuation.Resumed;
-
-                    return (resumedSession, true);
+                    resumed = await support.Runtime.ResumeSessionAsync(Attended(run, request), record.Conversation, ct).ConfigureAwait(false);
                 }
                 catch (AgentConversationNotFoundException)
                 {
-                    fallbackReason = AgentContinuationReasons.ConversationNotFound;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -660,6 +872,19 @@ public sealed partial class DirectPathRunner
                     run.Continuation = new AgentContinuation(AgentContinuationKind.ResumeFailed);
                     throw;
                 }
+
+                if (resumed is { } resumedSession)
+                {
+                    run.Session = resumedSession;
+                    run.Continuation = AgentContinuation.Resumed;
+
+                    // Recorded only if it is not yet: the process may have ended after the conversation was kept and before its instance was recorded.
+                    await RecordMaterializationAsync(run, actor, resumedSession, ct).ConfigureAwait(false);
+
+                    return (resumedSession, true);
+                }
+
+                fallbackReason = AgentContinuationReasons.ConversationNotFound;
             }
         }
 
@@ -679,16 +904,17 @@ public sealed partial class DirectPathRunner
         run.Continuation = new AgentContinuation(AgentContinuationKind.FreshSession, fallbackReason);
         run.Notes.Add($"fresh agent session: the native conversation was not resumed ({fallbackReason}); this session does not remember the earlier one");
 
-        // The fresh session is now the run's conversation.
-        await RecordConversationAsync(run, fresh, ct).ConfigureAwait(false);
+        // The fresh session is now this role's conversation.
+        await RecordConversationAsync(run, fresh, actor, ct).ConfigureAwait(false);
+        await RecordMaterializationAsync(run, actor, fresh, ct).ConfigureAwait(false);
         return (fresh, false);
     }
 
-    private static async Task<AgentConversationRecord?> FindRecordAsync(RunState run, AgentConversationSupport support, CancellationToken ct)
+    private static async Task<AgentConversationRecord?> FindRecordAsync(RunState run, IAgentConversationStore store, CancellationToken ct)
     {
         try
         {
-            return await support.Store.FindAsync(run.TaskId, ct).ConfigureAwait(false);
+            return await store.FindAsync(run.TaskId, ct).ConfigureAwait(false);
         }
         catch (InvalidAgentConversationException e)
         {
@@ -703,22 +929,48 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// Keeps the run's resumable conversation durable beside the run. Never fails the run: if the reference cannot be kept, the only consequence is that a
+    /// Keeps the actor's resumable conversation durable beside the run. Never fails the run: if the reference cannot be kept, the only consequence is that a
     /// later continuation is an explicit fresh session.
     /// </summary>
-    private async Task RecordConversationAsync(RunState run, AgentSessionId session, CancellationToken ct)
+    private async Task RecordConversationAsync(RunState run, AgentSessionId session, Actor actor, CancellationToken ct)
     {
-        if (_conversations is not { } support || support.Runtime.ConversationOf(session) is not { } conversation)
+        if (_conversations is not { } support
+            || support.Runtime.ConversationOf(session) is not { } conversation
+            || StoreFor(support, actor.IsWorker) is not { } store)
             return;
 
         try
         {
-            await support.Store.SaveAsync(new AgentConversationRecord(run.TaskId, conversation), ct).ConfigureAwait(false);
+            await store.SaveAsync(new AgentConversationRecord(run.TaskId, conversation), ct).ConfigureAwait(false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             run.Notes.Add($"the agent conversation could not be recorded ({e.GetType().Name}: {e.Message}); a later request for changes will start a fresh session");
         }
+    }
+
+    private Task RecordMaterializationAsync(RunState run, Actor actor, AgentSessionId session, CancellationToken ct)
+    {
+        var identity = Bound(_conversations?.Runtime.ConversationOf(session)?.Reference ?? session.Value, RoleInstance.MaxSessionLength);
+
+        // What this session is recorded as is what a conclusion of it is signed with.
+        run.Identities[session] = identity;
+
+        return RecordMaterializationAsync(run, actor.IsWorker ? WellKnownRoles.Worker : WellKnownRoles.Primary, actor.Profile, identity, ct);
+    }
+
+    /// <summary>
+    /// Records, before anything is asked of it, that a started agent conversation is <paramref name="role"/>'s instance: from the first one on the role's binding is
+    /// fixed. A runtime that could not start the conversation never reaches this, and one already recorded is not recorded again.
+    /// </summary>
+    private async Task RecordMaterializationAsync(RunState run, RoleId role, ProfileId profile, string identity, CancellationToken ct)
+    {
+        var instance = new RoleInstance(role, profile, Bound(identity, RoleInstance.MaxSessionLength));
+
+        if (run.Snapshot!.Task.RoleInstances.Contains(instance))
+            return;
+
+        run.Snapshot = await CommitAsync(run, () => _tasks.RecordRoleMaterializationAsync(run.Snapshot!, instance, ct)).ConfigureAwait(false);
     }
 
     // ---- native human interaction ----------------------------------------------------------------------------------------
@@ -883,34 +1135,32 @@ public sealed partial class DirectPathRunner
             or DirectRunStatus.AgentCancelled
             or DirectRunStatus.Interrupted
             or DirectRunStatus.Rejected
+            or DirectRunStatus.WorkerUnbound
+            or DirectRunStatus.WorkerUnavailable
             or DirectRunStatus.ReviewerUnbound
             or DirectRunStatus.ProverUnbound;
 
     /// <summary>
-    /// Records RUNNING to BLOCKED for a continuation of the human's requested changes that could not be carried out, using the controller's own bounded budget
-    /// (the caller's token may be the reason we are here). The reload comes first: only a task that is still RUNNING with that request pending is moved, so a task
-    /// that moved on (or that something else already ended) is left exactly as it is. No decision, semantic revision or gate is recorded: the human's decision
-    /// stands and the same work can be retried. Never throws; a failure is reported as a note and the last confirmed state remains.
+    /// Records RUNNING to BLOCKED for an attempt that could not be carried out, using the controller's own bounded budget (the caller's token may be the reason we are
+    /// here). The reload comes first and decides what the block says: only a task that is still RUNNING is moved, so a task that moved on (or that something else
+    /// already ended) is left exactly as it is. With pending work (human input, new evidence, a due review or proof) or the task as given whose starting state was kept,
+    /// the block is the recoverable one: nothing is recorded again and the same work can be retried. A first attempt with nothing of that kind is BLOCKED by the
+    /// runtime failure itself, with no recovery promised. Never throws; a failure is reported as a note and the last confirmed state remains.
     /// </summary>
-    private Task<TaskSnapshot?> TryBlockStrandedContinuationAsync(RunState run, DirectRunResult result, bool sessionGone)
-        => TryBlockRunningAsync(
-            run,
-            RecoverableContinuation.IsWorkInProgress,
-            RecoverableContinuation.BlockedReason(run.Phase, result.Reason, sessionGone),
-            "after the continuation failed");
+    private Task<TaskSnapshot?> TryBlockFailedAttemptAsync(RunState run, DirectRunResult result, bool sessionGone, bool initial)
+    {
+        static bool HasPendingChange(WorkflowTask task) => PendingHumanInput.Find(task) is not null;
 
-    /// <summary>
-    /// Records RUNNING to BLOCKED for a first attempt that the runtime could not carry out: no live session works on the run, no gate is pending and nothing
-    /// was verified or completed, so the workflow must not keep claiming RUNNING. The same guards apply as for a stranded continuation (own budget, reload first,
-    /// only a task still RUNNING is moved, so nothing is recorded twice and a task that moved on is left alone), but the reason is not the recoverable one:
-    /// there is no recorded human input to retry, so no recovery command is promised.
-    /// </summary>
-    private Task<TaskSnapshot?> TryBlockFailedInitialAttemptAsync(RunState run, DirectRunResult result, bool sessionGone)
-        => TryBlockRunningAsync(
+        bool HasPendingOriginal(WorkflowTask task) => run.OriginalWorkKept && PendingHumanInput.FindOriginalTask(task) is not null;
+
+        return TryBlockRunningAsync(
             run,
-            task => task.WorkflowState == WorkflowState.Running,
-            RuntimeFailureBlock.BlockedReason(run.Phase, result.Reason, sessionGone),
-            "after the agent attempt failed");
+            task => task.WorkflowState == WorkflowState.Running && (initial || HasPendingChange(task) || HasPendingOriginal(task)),
+            task => HasPendingChange(task) || HasPendingOriginal(task)
+                ? RecoverableContinuation.BlockedReason(run.Phase, result.Reason, sessionGone, originalTask: !HasPendingChange(task))
+                : RuntimeFailureBlock.BlockedReason(run.Phase, result.Reason, sessionGone),
+            initial ? "after the agent attempt failed" : "after the continuation failed");
+    }
 
     /// <summary>
     /// Records RUNNING to BLOCKED for a run whose verification is still failing after the last permitted turn, with the same guards as the runtime-failure block
@@ -924,7 +1174,10 @@ public sealed partial class DirectPathRunner
             UnresolvedVerificationBlock.BlockedReason(result.Reason),
             "after verification stayed unresolved");
 
-    private async Task<TaskSnapshot?> TryBlockRunningAsync(RunState run, Func<WorkflowTask, bool> mayBlock, string reason, string when)
+    private Task<TaskSnapshot?> TryBlockRunningAsync(RunState run, Func<WorkflowTask, bool> mayBlock, string reason, string when)
+        => TryBlockRunningAsync(run, mayBlock, _ => reason, when);
+
+    private async Task<TaskSnapshot?> TryBlockRunningAsync(RunState run, Func<WorkflowTask, bool> mayBlock, Func<WorkflowTask, string> reason, string when)
     {
         using var budget = new CancellationTokenSource(_options.CleanupTimeout);
 
@@ -935,7 +1188,7 @@ public sealed partial class DirectPathRunner
             if (current is null || !mayBlock(current.Task))
                 return current;
 
-            return (await _tasks.ChangeWorkflowStateAsync(current, WorkflowState.Blocked, reason, budget.Token).ConfigureAwait(false)).Snapshot;
+            return (await _tasks.ChangeWorkflowStateAsync(current, WorkflowState.Blocked, reason(current.Task), budget.Token).ConfigureAwait(false)).Snapshot;
         }
         catch (Exception e)
         {
@@ -969,17 +1222,31 @@ public sealed partial class DirectPathRunner
         if (task.CompletionBoundary != CompletionBoundary.WorkingTree)
             return $"unsupported_completion_boundary: the direct path implements only '{CompletionBoundary.WorkingTree}', the task requires '{task.CompletionBoundary}'";
 
-        if (!task.RoleBindings.TryGetValue(definition.RootRole, out var binding))
-            return $"role_unbound: role '{definition.RootRole}' has no explicit profile binding";
+        if (BindingProblem(task, DirectPathRoles.PrimaryRoleId, definition.PrimaryProfile) is { } primaryProblem)
+            return primaryProblem;
 
-        if (binding.Profile.Id != definition.ExecutionProfile)
-            return $"profile_mismatch: role '{definition.RootRole}' is bound to '{binding.Profile.Id}', not '{definition.ExecutionProfile}'";
+        if (definition.WorkerProfile is { } worker && BindingProblem(task, DirectPathRoles.WorkerRoleId, worker) is { } workerProblem)
+            return workerProblem;
 
-        // Core refuses such a binding at creation; checked again because this is the gate before launching anything.
-        if (!binding.Profile.Capabilities.IsSupersetOf(binding.Role.RequiredCapabilities))
-            return $"profile_lacks_capabilities: profile '{binding.Profile.Id}' does not provide what role '{binding.Role.Id}' requires";
+        // With nothing to run the controller can never decide that the work is complete, so such a task is only started where a person decides.
+        if (definition.Checks.Count == 0 && task.Acceptance != AcceptanceRequirement.HumanRequired)
+            return $"{DirectCompletionReasons.VerificationUnavailable}: the project defines no verification check, so the controller cannot decide that the work is complete; require the human's ACCEPT (acceptance 'human') or define a check";
 
         return null;
+    }
+
+    private static string? BindingProblem(WorkflowTask task, RoleId role, ProfileId profile)
+    {
+        if (!task.RoleBindings.TryGetValue(role, out var binding))
+            return $"role_unbound: role '{role}' has no explicit profile binding";
+
+        if (binding.Profile.Id != profile)
+            return $"profile_mismatch: role '{role}' is bound to '{binding.Profile.Id}', not '{profile}'";
+
+        // Core refuses such a binding at creation; checked again because this is the gate before launching anything.
+        return binding.Profile.Capabilities.IsSupersetOf(binding.Role.RequiredCapabilities)
+            ? null
+            : $"profile_lacks_capabilities: profile '{binding.Profile.Id}' does not provide what role '{binding.Role.Id}' requires";
     }
 
     /// <summary>
@@ -989,7 +1256,8 @@ public sealed partial class DirectPathRunner
     /// </summary>
     private static PendingHumanInput? HumanInputOf(WorkflowTask task, bool recovering)
     {
-        if (PendingHumanInput.Find(task) is not { } input)
+        // The task as given is pending work only to a recovery of a first attempt.
+        if ((PendingHumanInput.Find(task) ?? (recovering ? PendingHumanInput.FindOriginalTask(task) : null)) is not { } input)
             return null;
 
         // The work a review leaves pending is only ever picked up by a recovery ('aw continue'): within a run the loop carries it.
@@ -998,6 +1266,31 @@ public sealed partial class DirectPathRunner
 
         var answered = task.CurrentImplementationRevision?.SemanticRevisionId == task.CurrentSemanticRevisionId;
         return answered && !recovering ? null : input;
+    }
+
+    /// <summary>The first turn of a continued or recovered stretch, for whoever acts in it and according to whether that conversation was resumed.</summary>
+    private async Task<string> ContinuationPromptAsync(RunState run, DirectTaskDefinition definition, Actor actor, PendingHumanInput input, ImplementationState baseline, bool resumed, bool recovering, string historyText, CancellationToken ct)
+    {
+        var task = run.Snapshot!.Task;
+        var maySignal = CanSignal(actor);
+
+        // A Worker is only ever told about the delegation it executes, except for findings on its own work.
+        if (actor.IsWorker && input.Kind is not (HumanInputKind.ReviewFindings or HumanInputKind.ProofFindings))
+            return await WorkerPromptAsync(run, definition, actor, baseline, resumed, recovering, ct).ConfigureAwait(false);
+
+        // A Primary whose attempt was interrupted may believe it delegated: with no delegation active, it is told that it did not.
+        var notDelegated = recovering && actor is { IsWorker: false, Delegation: not null } ? RolePrompts.NothingDelegated() : string.Empty;
+
+        // The interrupted attempt may never have received the task, so it is sent whole either way.
+        if (input.Kind == HumanInputKind.OriginalTask)
+            return DirectPathPrompts.Interrupted(DirectPathPrompts.Initial(task, definition, maySignal, maySignal, maySignal, actor.Audience)) + RolePrompts.HandbackNote(task) + notDelegated;
+
+        if (!resumed)
+            return DirectPathPrompts.FreshContinuation(task, definition, historyText, recovering, maySignal, maySignal, maySignal, actor.Audience) + RolePrompts.HandbackNote(task) + notDelegated;
+
+        var delta = ResumedPrompt(task, input, recovering);
+
+        return actor.IsWorker ? delta : RolePrompts.ForPrimary(task, input, delta, recovering, actor.Audience) + notDelegated;
     }
 
     private static string ResumedPrompt(WorkflowTask task, PendingHumanInput input, bool recovering)
@@ -1024,15 +1317,16 @@ public sealed partial class DirectPathRunner
     /// </summary>
     private async Task<DirectRunResult?> TryOpenSignalledGateAsync(
         RunState run,
-        ProfileId profile,
+        Actor actor,
         AgentSessionId session,
         AgentTurnNumber turnNumber,
         int turn,
         ImplementationState baseline,
+        ImplementationState untouched,
         DirectTaskDefinition definition,
         CancellationToken ct)
     {
-        if (_clarifications is not { } support || !support.Signals.CanSignal(profile))
+        if (_clarifications is not { } support || !CanSignal(actor))
             return null;
 
         var questions = await ReadSignalsAsync(run, "agent signals", () => support.Signals.CollectClarificationsAsync(session, turnNumber, ct)).ConfigureAwait(false);
@@ -1045,12 +1339,14 @@ public sealed partial class DirectPathRunner
 
         run.Phase = Phases.Recording;
 
-        if (kinds > 1)
+        var conclusions = (await ReadNoChangeReportsAsync(run, actor, session, turnNumber, ct).ConfigureAwait(false)).Count;
+
+        if (kinds > 1 || conclusions > 0)
         {
             return Build(
                 run,
                 DirectRunStatus.ExecutionFailure,
-                $"signal_conflict: the agent raised more than one workflow signal in one turn ({questions.Count} question(s), {whats.Count} WHAT proposal(s), {hows.Count} HOW proposal(s)); none was recorded",
+                $"signal_conflict: the agent raised more than one workflow signal in one turn ({questions.Count} question(s), {whats.Count} WHAT proposal(s), {hows.Count} HOW proposal(s), {conclusions} no-change conclusion(s)); none was recorded",
                 run.Snapshot);
         }
 
@@ -1060,7 +1356,7 @@ public sealed partial class DirectPathRunner
         if (whats.Count > 0)
         {
             return await OpenProposalAsync(
-                run, support, session, turnNumber, turn, baseline, definition, ProposalStage.What, whats.Count,
+                run, support, session, turnNumber, turn, baseline, untouched, definition, ProposalStage.What, whats.Count,
                 () => new WhatProposal(whats[0].Objective, whats[0].RequiredBehavior, whats[0].Scope, whats[0].Constraints, whats[0].NonGoals, whats[0].AcceptanceConditions, whats[0].Rationale, turnNumber.Value),
                 (basis, gateId, proposal) => _tasks.OpenWhatGateAsync(basis, gateId, proposal, ct),
                 ct).ConfigureAwait(false);
@@ -1075,7 +1371,7 @@ public sealed partial class DirectPathRunner
         }
 
         return await OpenProposalAsync(
-            run, support, session, turnNumber, turn, baseline, definition, ProposalStage.How, hows.Count,
+            run, support, session, turnNumber, turn, baseline, untouched, definition, ProposalStage.How, hows.Count,
             () => new HowProposal(hows[0].Strategy, hows[0].Components, hows[0].DataAndControlFlow, hows[0].Compatibility, hows[0].RisksAndTradeoffs, hows[0].VerificationApproach, hows[0].Rationale, turnNumber.Value),
             (basis, gateId, proposal) => _tasks.OpenHowGateAsync(basis, gateId, proposal, ct),
             ct).ConfigureAwait(false);
@@ -1093,7 +1389,7 @@ public sealed partial class DirectPathRunner
     /// </summary>
     private async Task<ReclassificationStep?> TryReclassifyAsync(
         RunState run,
-        ProfileId profile,
+        Actor actor,
         AgentSessionId session,
         AgentTurnNumber turnNumber,
         int turn,
@@ -1101,7 +1397,7 @@ public sealed partial class DirectPathRunner
         DirectTaskDefinition definition,
         CancellationToken ct)
     {
-        if (_clarifications is not { } support || !support.Signals.CanSignal(profile))
+        if (_clarifications is not { } support || !CanSignal(actor))
             return null;
 
         var reports = await ReadSignalsAsync(run, "agent reclassifications", () => support.Signals.CollectReclassificationsAsync(session, turnNumber, ct)).ConfigureAwait(false);
@@ -1112,7 +1408,8 @@ public sealed partial class DirectPathRunner
 
         var others = (await ReadSignalsAsync(run, "agent signals", () => support.Signals.CollectClarificationsAsync(session, turnNumber, ct)).ConfigureAwait(false)).Count
                      + (await ReadSignalsAsync(run, "agent WHAT proposals", () => support.Signals.CollectWhatProposalsAsync(session, turnNumber, ct)).ConfigureAwait(false)).Count
-                     + (await ReadSignalsAsync(run, "agent HOW proposals", () => support.Signals.CollectHowProposalsAsync(session, turnNumber, ct)).ConfigureAwait(false)).Count;
+                     + (await ReadSignalsAsync(run, "agent HOW proposals", () => support.Signals.CollectHowProposalsAsync(session, turnNumber, ct)).ConfigureAwait(false)).Count
+                     + (await ReadNoChangeReportsAsync(run, actor, session, turnNumber, ct).ConfigureAwait(false)).Count;
 
         if (reports.Count > 1 || others > 0)
         {
@@ -1174,7 +1471,6 @@ public sealed partial class DirectPathRunner
             return Stopped(run, $"reclassification_invalid: {stop.Message} Nothing was recorded.");
         }
 
-        run.ReclassificationRecorded = true;
         run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
         return new ReclassificationStep(null, DirectPathPrompts.ReclassificationRecorded(run.Snapshot.Task.Reclassifications[^1]));
@@ -1254,7 +1550,7 @@ public sealed partial class DirectPathRunner
 
     /// <summary>
     /// Validates the agent's WHAT or HOW proposal, enforces the stop-before-implementation invariant, records it durably and ends the stretch: the workspace must
-    /// still be exactly the state the stretch began with (reading and diagnostics change nothing; any edit does, and is refused as the stage's violation), the baseline
+    /// still be exactly <paramref name="untouched"/> (the state the stretch began with, or the one the Primary found) (reading and diagnostics change nothing; any edit does, and is refused as the stage's violation), the baseline
     /// is saved first (keyed by the gate it is about to belong to), then the gate is opened under the current semantic revision and the workflow becomes
     /// AWAITING_HUMAN. Nothing is claimed about the unfinished work: no implementation revision, no verification, no ACCEPT gate. A malformed, conflicting or
     /// unrecordable proposal ends the run as an execution failure with nothing recorded; the agent's own conversation is untouched either way.
@@ -1266,6 +1562,7 @@ public sealed partial class DirectPathRunner
         AgentTurnNumber turnNumber,
         int turn,
         ImplementationState baseline,
+        ImplementationState untouched,
         DirectTaskDefinition definition,
         ProposalStage stage,
         int proposed,
@@ -1293,7 +1590,7 @@ public sealed partial class DirectPathRunner
         }
 
         // Stop before implementation: a proposal describes work not yet done. If the agent already changed the workspace, it is refused, not recorded.
-        var changed = StageViolationPaths(run.Snapshot!.Task, baseline, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
+        var changed = StageViolationPaths(run.Snapshot!.Task, untouched, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
         if (changed.Count > 0)
         {
             run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
@@ -1350,7 +1647,10 @@ public sealed partial class DirectPathRunner
     }
 
     private static string WorkBeforeApprovalReason(ProposalStage stage, IReadOnlyList<string> changed)
-        => $"work_before_{stage.Name}_approval: the agent changed the workspace before the {stage.Label} was approved ({string.Join(", ", changed.Take(5))}{(changed.Count > 5 ? $", and {changed.Count - 5} more" : string.Empty)})";
+        => $"work_before_{stage.Name}_approval: the agent changed the workspace before the {stage.Label} was approved ({ListPaths(changed)})";
+
+    private static string ListPaths(IReadOnlyList<string> paths)
+        => $"{string.Join(", ", paths.Take(5))}{(paths.Count > 5 ? $", and {paths.Count - 5} more" : string.Empty)}";
 
     /// <summary>
     /// Records RUNNING to BLOCKED for a broken WHAT or HOW stage, with the same guards as the other blocks (own budget, reload first, only a task still RUNNING is
@@ -1369,16 +1669,6 @@ public sealed partial class DirectPathRunner
 
     // ---- workspace observation -------------------------------------------------------------------------------------
 
-    private static bool NeedsNewImplementationRevision(WorkflowTask task, ImplementationState current)
-    {
-        var existing = task.CurrentImplementationRevision;
-
-        // A revision that targets an older semantic revision cannot serve the current one even if the files are
-        // unchanged, so the state observed after this turn is recorded against the current semantic revision.
-        return existing is null
-               || existing.Fingerprint != current.Fingerprint
-               || existing.SemanticRevisionId != task.CurrentSemanticRevisionId;
-    }
 
     private static IReadOnlyList<ScopeViolation> ObserveScope(WorkspaceScope scope, ImplementationState baseline, ImplementationState current)
     {
@@ -1627,6 +1917,9 @@ public sealed partial class DirectPathRunner
         public const string Proving = "starting the independent prover";
         public const string WaitingForProver = "waiting for the independent prover";
         public const string RecordingProof = "recording the independent proof";
+        public const string Delegating = "recording the Primary's delegation";
+        public const string Returning = "recording the Worker's handback";
+        public const string HandingOver = "handing the work to the next agent conversation";
     }
 
     private sealed class RunState(TaskId taskId, INativeInteractionObserver? observer)
@@ -1646,19 +1939,22 @@ public sealed partial class DirectPathRunner
         /// <summary>True from the moment AWAITING_HUMAN was recorded until the workflow returned to RUNNING.</summary>
         public bool AwaitingHuman { get; set; }
 
-        /// <summary>True once this run recorded an agent reclassification: the work that follows is a recoverable continuation, not a first attempt.</summary>
-        public bool ReclassificationRecorded { get; set; }
+        /// <summary>True when the state the original task started from is kept, so its failed first attempt can be recovered.</summary>
+        public bool OriginalWorkKept { get; set; }
 
-        /// <summary>True once the run entered the independent review phase: whatever fails from here on is recoverable work (a fresh review, or the repair of its findings), not a first attempt.</summary>
-        public bool ReviewPhase { get; set; }
+        /// <summary>The semantic revisions for which the contract writer was reminded, in this run, that PROVE is required and has no Proof Contract: that one reminder is spent.</summary>
+        public HashSet<SemanticRevisionId> ContractReminded { get; } = [];
 
-        /// <summary>True once the run entered the independent proof phase: whatever fails from here on is recoverable work (a fresh proof, or the repair of its findings), not a first attempt.</summary>
-        public bool ProvePhase { get; set; }
+        /// <summary>The semantic revisions for which the turn that bound the Proof Contract was already added back to the turn limit.</summary>
+        public HashSet<SemanticRevisionId> ContractTurnGranted { get; } = [];
 
-        /// <summary>True once the implementer was reminded, in this run, that PROVE is required and it has no Proof Contract: the one reminder is spent.</summary>
-        public bool ContractReminded { get; set; }
+        /// <summary>The semantic revisions for which an agent that left the project unchanged without a conclusion was reminded: that one reminder is spent.</summary>
+        public HashSet<SemanticRevisionId> UnchangedReminded { get; } = [];
 
-        /// <summary>Why the last Proof Contract the agent submitted was not recorded (bounded display text), or null; told to the implementer in the one reminder.</summary>
+        /// <summary>The identity each Primary or Worker session of this run is recorded as.</summary>
+        public Dictionary<AgentSessionId, string> Identities { get; } = [];
+
+        /// <summary>Why the last Proof Contract the agent submitted was not recorded (bounded display text), or null; told to the working agent in the one reminder.</summary>
         public string? ContractProblem { get; set; }
 
         /// <summary>The reviewer or prover session this run already stopped itself (after an unanswerable native interaction), so it is not stopped twice.</summary>
