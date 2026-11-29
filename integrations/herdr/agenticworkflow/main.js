@@ -13,6 +13,7 @@ import { randomUUID } from "crypto";
 import { AwClient, explain, KIND } from "./lib/aw.js";
 import { rowOf, sortRows, detailOf } from "./lib/model.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
+import { fileSections } from "./lib/specification.js";
 import { bindRequest, withDisplay } from "./lib/commands.js";
 import { agentsOfTask, jumpCommand, renamePlan } from "./lib/agents.js";
 import { newTaskContext, newTaskRequest, validateNewTask } from "./lib/forms.js";
@@ -68,6 +69,8 @@ export default class Cockpit extends View {
     // The open task's project profiles, and the role whose profile is being changed.
     this.taskProfiles = null;
     this.profilePicker = null;
+    // The files of the WHAT the person opened to read: {gateId, sections}, sections null while they are being read.
+    this.specification = null;
     this.catalog = loadingCatalog();
     this.scroll = ScrollHandle.new();
     // The inputs on screen by field key, and the fields of each row of the scroll area: where a failed submit takes the person.
@@ -284,6 +287,7 @@ export default class Cockpit extends View {
     this.described = null;
     this.taskProfiles = null;
     this.profilePicker = null;
+    this.specification = null;
     this.taskOpenedAt = Date.now();
     this.flash = null;
     this.gateInputKey = null;
@@ -299,6 +303,7 @@ export default class Cockpit extends View {
     this.screen = "list";
     this.taskId = null;
     this.task = null;
+    this.specification = null;
     this.poller?.closeTask();
     this.flash = null;
     this.scroll.scroll_to_item(0);
@@ -1181,6 +1186,7 @@ export default class Cockpit extends View {
     const kids = [];
     if (panel.staleNote) kids.push(notice(panel.staleNote, "attention"));
     panel.content.forEach((c, i) => kids.push(cardSection(`dec-${i}`, c.heading, c.text)));
+    if (panel.specification) kids.push(...this.renderSpecification(task, panel.specification));
     const needsAnswer = panel.inputs.some((i) => i.id === "answer");
     const needsFeedback = panel.inputs.some((i) => i.id === "feedback");
     if (needsAnswer) kids.push(field("Your answer", this.answerInput, { multiline: true }));
@@ -1205,6 +1211,38 @@ export default class Cockpit extends View {
     for (const w of why) kids.push(para(w, { dim: true, size: 11.5 }));
     kids.push(para("This is a workflow decision, made with these buttons. Nothing typed elsewhere counts as approval.", { dim: true, size: 11 }));
     return card("decision", { tone: "attention", title: panel.title, children: kids });
+  }
+
+  /** The files of a WHAT, closed until the person asks for them. */
+  renderSpecification(task, specification) {
+    const open = this.specification?.gateId === specification.gateId;
+    const label = open ? "Hide the specification files" : "Read the specification files";
+    const kids = [h_flex().child(button("spec-toggle", label, { style: "secondary", onClick: () => this.toggleSpecification(task.taskId, specification) }))];
+    if (!open) return kids;
+    if (!this.specification.sections) return [...kids, para("Reading the specification files…", { dim: true, size: 11.5 })];
+    return [...kids, ...this.specification.sections.map((s, i) => cardSection(`spec-${i}`, s.heading, s.text))];
+  }
+
+  /** Opens (or closes) the files of one WHAT gate, read afresh from the task's preserved copies. */
+  toggleSpecification(taskId, specification) {
+    if (this.specification?.gateId === specification.gateId) {
+      this.specification = null;
+      this.cx.notify();
+      return;
+    }
+    const reading = (this.specification = { gateId: specification.gateId, sections: null });
+    this.cx.spawn(async (cx) => {
+      const files = [];
+      for (const path of specification.paths) {
+        if (reading !== this.specification) return;
+        const res = await this.client.showSpecification(taskId, specification.gateId, path);
+        files.push(res.ok ? { path, text: res.value } : { path, error: explain(res.error) });
+      }
+      if (reading !== this.specification) return;
+      reading.sections = fileSections(files);
+      cx.notify();
+    });
+    this.cx.notify();
   }
 
   shownAgents(task) {

@@ -101,25 +101,33 @@ internal sealed class ContinuationBaselineStore(RunStore store, IClock clock)
         if (!string.Equals(record.GateId, gate.ToString(), StringComparison.OrdinalIgnoreCase))
             return (null, $"'{FileName}' was recorded for another decision (gate {record.GateId}), not for gate {gate}");
 
-        if (string.IsNullOrWhiteSpace(record.BaseIdentity) || string.IsNullOrWhiteSpace(record.Fingerprint) || record.PathDigests is null)
-            return (null, $"'{FileName}' is incomplete");
+        var (baseline, problem) = Restore(record.BaseIdentity, record.Fingerprint, record.PathDigests, record.Specification);
+
+        return baseline is null ? (null, $"'{FileName}' {problem}") : (baseline, null);
+    }
+
+    /// <summary>The workspace state a record holds, or null plus what is wrong with it. Shared with every record that keeps one.</summary>
+    internal static (ImplementationState? State, string? Problem) Restore(string? baseIdentity, string? fingerprint, Dictionary<string, string>? pathDigests, SpecificationBaselineRecord? recorded)
+    {
+        if (string.IsNullOrWhiteSpace(baseIdentity) || string.IsNullOrWhiteSpace(fingerprint) || pathDigests is null)
+            return (null, "is incomplete");
 
         SpecificationManifest? specification;
 
         try
         {
-            specification = record.Specification?.Restore();
+            specification = recorded?.Restore();
         }
         catch (ArgumentException e)
         {
-            return (null, $"'{FileName}' lists specification artifacts that cannot be trusted ({e.Message})");
+            return (null, $"lists specification artifacts that cannot be trusted ({e.Message})");
         }
 
-        var baseline = new ImplementationState(new ImplementationFingerprint(record.Fingerprint), record.BaseIdentity, new Dictionary<string, string>(record.PathDigests, StringComparer.Ordinal))
+        var state = new ImplementationState(new ImplementationFingerprint(fingerprint), baseIdentity, new Dictionary<string, string>(pathDigests, StringComparer.Ordinal))
         {
             Specification = specification,
         };
 
-        return (baseline, null);
+        return (state, null);
     }
 }

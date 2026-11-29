@@ -63,7 +63,7 @@ A project is set up when `.aw\agenticworkflow.json` exists in its workspace. No 
 | `acceptance` | no | `none` (default): the controller completes verified work itself. `human`: the task waits at an ACCEPT gate. Override per task with `--acceptance` or the cockpit's *ACCEPT* choice; the value is stored with the task when it starts. Without any verification check only `human` is accepted. |
 | `maxTurns` | no | 1–20, default 3. The initial turn plus repair turns after a failed verification. Delegating uses none of them the first time within a semantic revision. |
 | `verification` | yes | The controller-run checks (below). At least one, except in a `custom` project with `acceptance: human`, which may start with `[]` ([no predefined checks](#no-predefined-checks)). |
-| `scope.writable` | yes | Paths the task's work may change: `dir/**`, a file, or `**` for everywhere not protected. |
+| `scope.writable` | yes | Paths the task's work may change: `dir/**`, a file, or `**` for everywhere not protected. The files of a task's own [WHAT](concepts.md#the-what-as-project-files) need not be listed. |
 | `scope.protected` | no | Paths that must not change. Protected wins over writable. A change to one, like a change outside the writable paths, [fails verification](concepts.md#verification-and-evidence). [AgenticWorkflow's own files](#agenticworkflows-own-files-are-protected) are always protected and need not be listed. |
 | `allowCommands` | no | Extra narrow command prefixes the agent may run without asking, e.g. `dart format`. Git, `aw` itself, shells and other command launchers, and wildcards are rejected, and no entry allows a [command no agent session runs](#commands-no-agent-session-runs). |
 | `operatingNotes` | no | Extra project guidance appended to the toolchain's defaults, if it has any (at most 4000 characters). |
@@ -336,6 +336,8 @@ Everything AgenticWorkflow records is on your computer, under the state root: `%
 | `metadata.json` | The workspace and configuration paths, the creation time and digests. |
 | `execution-settings.json` | The immutable snapshot of the effective [execution settings](#defaults-and-started-tasks) the task works from, including check commands and operating notes. |
 | `outcome.json` | How the latest stretch of work ended and why. |
+| `approved-artifacts\` | An exact copy of every [specification file](concepts.md#the-what-as-project-files) a WHAT proposal of the task offered. Absent for a task that proposed none. |
+| `unjudged-turn.json` | On a task with a [WHAT stage](concepts.md#the-what-as-project-files), while a turn has not been judged: the paths and digests it started from, no file content. |
 | other files | The agents' native conversation references and operational records (what is working on the task, where it is shown, a pending native prompt, continuation notes) and lock files. |
 
 Beside `runs`, `controller\controller.log` holds the controller's one-line events, and `projects\` records the configuration changes the product saved and the

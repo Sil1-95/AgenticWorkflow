@@ -53,7 +53,7 @@ internal sealed class AnswerCommand(CliServices services)
         var store = new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData));
 
         var tasks = await store.OpenExistingAsync(runId, cancellationToken).ConfigureAwait(false);
-        var clarifications = new ClarificationService(tasks);
+        var clarifications = new ClarificationService(tasks, services.SpecificationDocuments);
 
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         // Is this the run's open, current question? (Reads only; the same check is made again atomically when the answer is recorded.)
@@ -64,9 +64,13 @@ internal sealed class AnswerCommand(CliServices services)
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
+        // The answer would let the work go on under the approved WHAT, if there is one: refused before the workspace is asked anything more.
+        await clarifications.RequireStandingWhatAsync(runId, questionId, settings.Workspace, cancellationToken).ConfigureAwait(false);
+
         // The workspace baseline recorded when the agent asked (before the question was opened). Without it the scope of the work that follows cannot be
         // judged against the state before the agent worked, and a fresh capture would absorb whatever it had already changed.
-        var (baseline, baselineProblem) = new ContinuationBaselineStore(store, services.Clock).Find(runId, questionId);
+        var layout = settings.Specification?.InForceFor(snapshot.Task);
+        var (baseline, baselineProblem) = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, questionId));
 
         if (baseline is null)
         {
@@ -77,7 +81,7 @@ internal sealed class AnswerCommand(CliServices services)
         }
 
         // The workspace must be usable (a workspace that cannot be fingerprinted cannot be worked in).
-        await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
+        await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, cancellationToken).ConfigureAwait(false);
 
         // One process continues a run at a time; a second answer (or a live run) fails here and records nothing.
         var liveLock = TryAcquireLiveLock(store, runId);
@@ -85,7 +89,7 @@ internal sealed class AnswerCommand(CliServices services)
         try
         {
             // ---- the answer: question closed as answered, RUNNING, new semantic revision (one atomic append) ---------------------
-            var outcome = await clarifications.AnswerAsync(runId, questionId, request.Text, cancellationToken).ConfigureAwait(false);
+            var outcome = await clarifications.AnswerAsync(runId, questionId, request.Text, settings.Workspace, cancellationToken).ConfigureAwait(false);
 
             banner.WriteLine($"Run: {runId}");
             banner.WriteLine($"Question {outcome.Gate.Id} answered (not an approval: nothing is accepted).");

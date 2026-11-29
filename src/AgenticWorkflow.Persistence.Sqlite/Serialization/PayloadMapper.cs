@@ -7,6 +7,7 @@ using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Reviews;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core.Roles;
+using AgenticWorkflow.Core.Specifications;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Serialization;
@@ -48,6 +49,12 @@ internal static class PayloadMapper
         Specification = reclassification.Specification?.Value,
         ProvisionalWork = reclassification.ProvisionalWork,
         InvalidatedGates = [.. reclassification.InvalidatedGates.Select(g => Text(g.Value))],
+        Origin = reclassification.Origin switch
+        {
+            ReclassificationOrigin.Agent => "agent",
+            ReclassificationOrigin.Controller => "controller",
+            _ => throw new NotSupportedException($"The persistence codec has no name for reclassification origin {reclassification.Origin}."),
+        },
     };
 
     public static ReviewRequestDto ToDto(ReviewRequest request) => new()
@@ -366,19 +373,7 @@ internal static class PayloadMapper
         Clarification = gate.Clarification is { } clarification
             ? new ClarificationDto { Question = clarification.Question, Reason = clarification.Reason, Turn = clarification.Turn }
             : null,
-        What = gate.What is { } what
-            ? new WhatDto
-            {
-                Objective = what.Objective,
-                RequiredBehavior = what.RequiredBehavior,
-                Scope = what.Scope,
-                Constraints = what.Constraints,
-                NonGoals = what.NonGoals,
-                AcceptanceConditions = what.AcceptanceConditions,
-                Rationale = what.Rationale,
-                Turn = what.Turn,
-            }
-            : null,
+        What = gate.What is { } what ? ToDto(what) : null,
         How = gate.How is { } how
             ? new HowDto
             {
@@ -393,6 +388,62 @@ internal static class PayloadMapper
             }
             : null,
     };
+
+    private static WhatDto ToDto(WhatProposal what) => new()
+    {
+        Root = what.Artifacts.Change.Root,
+        Change = what.Artifacts.Change.Change,
+        Identity = what.Artifacts.Identity.Value,
+        Artifacts =
+        [
+            .. what.Artifacts.Artifacts.Select(a => new WhatArtifactDto
+            {
+                Path = a.Path,
+                Role = WhatRoleName(a.Role),
+                BytesDigest = a.BytesDigest,
+                TextDigest = a.TextDigest,
+            }),
+        ],
+        Summary = what.Surface.Summary,
+        Decisions = [.. what.Surface.Decisions.Select(d => new WhatDecisionDto { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })],
+        Turn = what.Turn,
+    };
+
+    private static string WhatRoleName(WhatArtifactRole role) => role switch
+    {
+        WhatArtifactRole.CurrentWhat => "current_what",
+        WhatArtifactRole.ChangeProposal => "change_proposal",
+        WhatArtifactRole.ChangeWhat => "change_what",
+        WhatArtifactRole.ChangeMetadata => "change_metadata",
+        _ => throw new NotSupportedException($"The persistence codec has no name for WHAT artifact role {role}."),
+    };
+
+    private static WhatArtifactRole ParseWhatRole(string name) => name switch
+    {
+        "current_what" => WhatArtifactRole.CurrentWhat,
+        "change_proposal" => WhatArtifactRole.ChangeProposal,
+        "change_what" => WhatArtifactRole.ChangeWhat,
+        "change_metadata" => WhatArtifactRole.ChangeMetadata,
+        _ => throw new FormatException($"Unknown WHAT artifact role '{name}'."),
+    };
+
+    private static WhatProposal ToDomain(WhatDto dto)
+    {
+        var artifacts = new WhatArtifactSet(
+            new SpecificationChange(dto.Root, dto.Change),
+            dto.Artifacts.Select(a => a is null
+                ? throw new FormatException("A WHAT artifact is the JSON literal null.")
+                : new WhatArtifact(a.Path, ParseWhatRole(a.Role), a.BytesDigest, a.TextDigest)));
+
+        if (artifacts.Identity.Value != dto.Identity)
+            throw new FormatException($"The recorded WHAT identity '{dto.Identity}' is not the identity of the recorded files.");
+
+        var decisions = dto.Decisions.Select(d => d is null
+            ? throw new FormatException("A WHAT decision is the JSON literal null.")
+            : new WhatDecision(d.Choice, d.Artifact, d.Section));
+
+        return new WhatProposal(artifacts, new WhatDecisionSurface(dto.Summary, decisions.ToList()), dto.Turn);
+    }
 
     public static GateDecisionDto ToDto(GateDecision decision) => new()
     {
@@ -499,7 +550,13 @@ internal static class PayloadMapper
         new ImplementationFingerprint(dto.Workspace),
         dto.ProvisionalWork,
         dto.InvalidatedGates.Select(g => new GateId(ParseGuid(g))),
-        ToSpecification(dto.Specification));
+        ToSpecification(dto.Specification),
+        dto.Origin switch
+        {
+            "agent" => ReclassificationOrigin.Agent,
+            "controller" => ReclassificationOrigin.Controller,
+            _ => throw new FormatException($"Unknown reclassification origin '{dto.Origin}'."),
+        });
 
     public static ReviewRequest ToDomain(ReviewRequestDto dto) => new(
         new ReviewRequestId(ParseGuid(dto.Id)),
@@ -676,17 +733,7 @@ internal static class PayloadMapper
         dto.VerificationRunId is null ? null : new VerificationRunId(ParseGuid(dto.VerificationRunId)),
         ParseInstant(dto.OpenedAt),
         dto.Clarification is null ? null : new ClarificationRequest(dto.Clarification.Question, dto.Clarification.Reason, dto.Clarification.Turn),
-        dto.What is null
-            ? null
-            : new WhatProposal(
-                dto.What.Objective,
-                dto.What.RequiredBehavior,
-                dto.What.Scope,
-                dto.What.Constraints,
-                dto.What.NonGoals,
-                dto.What.AcceptanceConditions,
-                dto.What.Rationale,
-                dto.What.Turn),
+        dto.What is null ? null : ToDomain(dto.What),
         dto.How is null
             ? null
             : new HowProposal(

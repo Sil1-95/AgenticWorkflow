@@ -208,13 +208,13 @@ internal sealed class SemanticRevisionCreatedV1
     public required SemanticRevisionDto Revision { get; init; }
 }
 
-internal sealed class ImplementationRevisionRecordedV1
+internal sealed class ImplementationRevisionRecordedV2
 {
     [JsonPropertyName("revision")]
     public required ImplementationRevisionDto Revision { get; init; }
 }
 
-// ---- no_change_reported, payload version 1 ----------------------------------------------------------------------------
+// ---- no_change_reported, payload version 2 ----------------------------------------------------------------------------
 
 internal sealed class NoChangeDispositionDto
 {
@@ -244,7 +244,7 @@ internal sealed class NoChangeDispositionDto
     public required string ImplementationRevisionId { get; init; }
 }
 
-internal sealed class NoChangeReportedV1
+internal sealed class NoChangeReportedV2
 {
     [JsonPropertyName("disposition")]
     public required NoChangeDispositionDto Disposition { get; init; }
@@ -375,7 +375,7 @@ internal sealed class VerificationRecordedV3
     public required VerificationRunV3Dto Run { get; init; }
 }
 
-// ---- gate_opened / gate_decided, payload version 1 --------------------------------------------------------------
+// ---- gate_opened, payload version 2 / gate_decided, payload version 1 ---------------------------------------------
 
 internal sealed class GateDto
 {
@@ -443,31 +443,58 @@ internal sealed class HowDto
     public required int Turn { get; init; }
 }
 
+/// <summary>The subject of a <c>what</c> gate: which specification files were offered, by identity, and the decision surface. Never their text.</summary>
 internal sealed class WhatDto
 {
-    [JsonPropertyName("objective")]
-    public required string Objective { get; init; }
+    [JsonPropertyName("root")]
+    public required string Root { get; init; }
 
-    [JsonPropertyName("required_behavior")]
-    public required string RequiredBehavior { get; init; }
+    [JsonPropertyName("change")]
+    public required string Change { get; init; }
 
-    [JsonPropertyName("scope")]
-    public required string Scope { get; init; }
+    /// <summary>The set's identity as it was recorded; it must be the one the recorded files compute to.</summary>
+    [JsonPropertyName("identity")]
+    public required string Identity { get; init; }
 
-    [JsonPropertyName("constraints")]
-    public string? Constraints { get; init; }
+    [JsonPropertyName("artifacts")]
+    public required List<WhatArtifactDto> Artifacts { get; init; }
 
-    [JsonPropertyName("non_goals")]
-    public string? NonGoals { get; init; }
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
 
-    [JsonPropertyName("acceptance_conditions")]
-    public required string AcceptanceConditions { get; init; }
-
-    [JsonPropertyName("rationale")]
-    public required string Rationale { get; init; }
+    [JsonPropertyName("decisions")]
+    public required List<WhatDecisionDto> Decisions { get; init; }
 
     [JsonPropertyName("turn")]
     public required int Turn { get; init; }
+}
+
+internal sealed class WhatArtifactDto
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary><c>current_what</c>, <c>change_proposal</c>, <c>change_what</c> or <c>change_metadata</c>.</summary>
+    [JsonPropertyName("role")]
+    public required string Role { get; init; }
+
+    [JsonPropertyName("bytes_digest")]
+    public required string BytesDigest { get; init; }
+
+    [JsonPropertyName("text_digest")]
+    public required string TextDigest { get; init; }
+}
+
+internal sealed class WhatDecisionDto
+{
+    [JsonPropertyName("choice")]
+    public required string Choice { get; init; }
+
+    [JsonPropertyName("artifact")]
+    public required string Artifact { get; init; }
+
+    [JsonPropertyName("section")]
+    public string? Section { get; init; }
 }
 
 internal sealed class ClarificationDto
@@ -482,7 +509,7 @@ internal sealed class ClarificationDto
     public required int Turn { get; init; }
 }
 
-internal sealed class GateOpenedV1
+internal sealed class GateOpenedV2
 {
     [JsonPropertyName("gate")]
     public required GateDto Gate { get; init; }
@@ -515,7 +542,7 @@ internal sealed class GateDecidedV1
     public required GateDecisionDto Decision { get; init; }
 }
 
-// ---- reclassification_recorded, payload version 1 -------------------------------------------------------------------
+// ---- reclassification_recorded, payload version 2 -------------------------------------------------------------------
 
 internal sealed class ReclassificationDto
 {
@@ -555,9 +582,13 @@ internal sealed class ReclassificationDto
 
     [JsonPropertyName("invalidated_gates")]
     public required List<string> InvalidatedGates { get; init; }
+
+    /// <summary><c>agent</c> (reported by the working agent) or <c>controller</c> (the approved WHAT no longer matched the project files).</summary>
+    [JsonPropertyName("origin")]
+    public required string Origin { get; init; }
 }
 
-internal sealed class ReclassificationRecordedV1
+internal sealed class ReclassificationRecordedV2
 {
     [JsonPropertyName("reclassification")]
     public required ReclassificationDto Reclassification { get; init; }

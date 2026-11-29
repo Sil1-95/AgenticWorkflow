@@ -333,9 +333,9 @@ internal static class WorkflowRefusals
         GateRefusal.AlreadyDecided => ControllerErrorCodes.AlreadyDecided,
         GateRefusal.NotCurrent => ControllerErrorCodes.StaleGate,
         GateRefusal.WrongGateKind => ControllerErrorCodes.WrongGateKind,
-        GateRefusal.WorkspaceChanged => ControllerErrorCodes.WorkspaceChanged,
+        GateRefusal.WorkspaceChanged or GateRefusal.WhatChanged => ControllerErrorCodes.WorkspaceChanged,
         GateRefusal.StateMoved => ControllerErrorCodes.StateMoved,
-        GateRefusal.WorkspaceUnavailable or GateRefusal.ConversationUnusable => ControllerErrorCodes.PreconditionFailed,
+        GateRefusal.WorkspaceUnavailable or GateRefusal.ConversationUnusable or GateRefusal.WhatSnapshotUnavailable => ControllerErrorCodes.PreconditionFailed,
         _ => ControllerErrorCodes.IllegalState,
     };
 

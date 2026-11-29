@@ -51,7 +51,7 @@ internal sealed class RequestChangesCommand(CliServices services)
 
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
-        var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
+        var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, settings.Specification?.InForceFor(snapshot.Task), cancellationToken).ConfigureAwait(false);
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 

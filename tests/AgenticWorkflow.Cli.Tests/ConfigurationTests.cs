@@ -6,6 +6,7 @@ using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Runtime.Herdr;
+using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Cli.Tests;
 
@@ -115,7 +116,9 @@ public sealed class ConfigurationTests
     {
         using var harness = new CliHarness(WithRoles("""{ "primary": "strong" }"""));
         var run = new TaskId(Guid.NewGuid());
-        byte[] Recorded() => RunSettingsFile.Serialize(run, ProjectResolver.Resolve(harness.Workspace, harness.Workspace).Settings);
+        byte[] Recorded() => RunSettingsFile.Serialize(
+            run,
+            ProjectResolver.Resolve(harness.Workspace, harness.Workspace).Settings with { Specification = SpecificationLayout.ForTask(run) });
 
         var before = Recorded();
         File.WriteAllText(

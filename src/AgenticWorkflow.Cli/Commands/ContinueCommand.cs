@@ -63,13 +63,14 @@ internal sealed class ContinueCommand(CliServices services)
             : await recovery.InspectAsync(runId, cancellationToken).ConfigureAwait(false);
 
         var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
-        var current = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
+        var layout = settings.Specification?.InForceFor(snapshot.Task);
+        var current = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, cancellationToken).ConfigureAwait(false);
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
         // The baseline the whole request is judged against, recorded when it was made: not a fresh capture, which would absorb whatever the interrupted
         // attempt already changed (or anything changed since) and so hide it from the scope rules.
-        var (baseline, baselineProblem) = new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey);
+        var (baseline, baselineProblem) = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey));
 
         // A pending REVIEW has no stored baseline (nothing was changed when it became due, and a reviewer needs none to be judged): the workspace as it is now is the
         // reference, which is only used to list the changed files for the reviewer. A repair's baseline is stored with its findings and is required as for any continuation.
@@ -194,7 +195,7 @@ internal sealed class ContinueCommand(CliServices services)
         if (reclassified is not null)
             banner.WriteLine($"Evidence: {Format.Bounded(reclassified.Evidence, 300)}");
         else if (approval)
-            banner.WriteLine($"Approved WHAT objective: {Format.Bounded(pending.What?.Objective, 200)}");
+            banner.WriteLine($"Approved WHAT: {RunReportRenderer.WhatLine(pending.What!)}");
         else if (howApproval)
             banner.WriteLine($"Approved HOW strategy: {Format.Bounded(pending.How?.Strategy, 200)}");
         else if (proofFindings && pending.Proof is { } proven)

@@ -237,7 +237,7 @@ public sealed class RunSettingsCliTests
         {
             var implement = harness.Factory.Runtime.Turn;
             harness.Factory.Runtime.Turn = (turn, workspace, cancellationToken) => turn == 1 ? Task.FromResult(AgentTurnOutcome.Done) : implement(turn, workspace, cancellationToken);
-            harness.Factory.Signals!.WhatByTurn[1] = new AgentWhatSignal("Add the symbol.", "It is present.", "src/ only.", "No new files.", "No refactoring.", "A search finds it.", "The task names no file.");
+            harness.Factory.Signals!.WhatByTurn[1] = ScriptedWhat.Signal("Add the symbol.");
             Assert.Equal(20, await harness.RunAsync("run", "task", "--require", "what"));
             runId = harness.PrintedRunId();
             continuation = ["approve", runId.ToString(), "--gate", harness.PrintedWhatId().ToString()];

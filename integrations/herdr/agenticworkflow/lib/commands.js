@@ -4,6 +4,8 @@
 // model currently shows, and refuses (fails closed, with a reason) when the model does not offer that decision. The controller checks the same bindings again and refuses
 // a stale one; nothing here is a substitute for that check, it only means the cockpit never sends a decision the model does not offer.
 
+import { approvedProblem, filesProblem } from "./specification.js";
+
 const refuse = (reason) => ({ ok: false, reason });
 const accept = (request) => ({ ok: true, request });
 
@@ -31,6 +33,8 @@ export function approveRequest(task) {
   const { pending, gate } = found;
   if (!allows(pending, "approve")) return refuse("Approving is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This proposal is no longer current and cannot be approved.");
+  const files = gate.type === "what" ? filesProblem(task, gate) : null;
+  if (files) return refuse(`${files} Send it back, or abort.`);
   const proposal = gate.type === "what" ? gate.what : gate.how;
   if (!proposal?.contentHash) return refuse("The proposal's content is not available to approve.");
   return accept({
@@ -76,6 +80,8 @@ export function acceptRequest(task) {
   if (!allows(pending, "accept")) return refuse("Accepting is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This result is no longer current and cannot be accepted.");
   if (task.operational?.workingTree === "changed") return refuse("The working tree changed after this result was recorded, so it cannot be accepted. Send it back, or abort.");
+  const specification = approvedProblem(task);
+  if (specification) return refuse(`${specification} Send it back, or abort.`);
   const { semanticRevisionId, implementationRevisionId, verificationRunId } = gate.binding;
   if (!implementationRevisionId || !verificationRunId) return refuse("The gate does not name the implementation and verification to accept.");
   return accept({ operation: "accept", taskId: task.taskId, gateId: gate.id, semanticRevisionId, implementationRevisionId, verificationRunId });

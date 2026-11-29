@@ -1,3 +1,4 @@
+using AgenticWorkflow.Core.Tests;
 using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
@@ -116,7 +117,7 @@ public sealed class HowPersistenceTests : IDisposable
     public async Task A_combined_WHAT_then_HOW_history_round_trips_in_order()
     {
         var stream = TaskStream.Create(TaskOne, "t", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, whatRequired: true, howRequired: true, strategy: ExecutionStrategy.PrimaryOnly);
-        var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), new WhatProposal("o", "b", "s", null, null, "c", "r", 1), At(1));
+        var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), WhatTestData.Offer(), At(1));
         stream.ApproveWhat(what.Id, At(2));
         var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), Proposal(), At(3));
         stream.ApproveHow(how.Id, At(4));

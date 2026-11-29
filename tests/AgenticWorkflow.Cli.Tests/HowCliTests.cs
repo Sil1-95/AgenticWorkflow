@@ -20,8 +20,7 @@ public sealed class HowCliTests
     private static AgentHowSignal How(string strategy = Strategy)
         => new(strategy, "One helper owns the write.", "The caller invokes the helper once.", "The file format does not change.", "A helper is one more indirection for a one-line write.", "The symbol is present afterwards.", "A helper and an inline write are both plausible.");
 
-    private static AgentWhatSignal What()
-        => new("Expose AW_SCRIPTED_SYMBOL from src/Feature.txt.", "The symbol is present.", "src/ only.", null, null, "The symbol is present under src/.", "The task names no file.");
+    private static AgentWhatSignal What() => ScriptedWhat.Signal();
 
     private static Func<int, string, CancellationToken, Task<AgentTurnOutcome>> Writes(string content = CliHarness.Symbol)
         => (_, workspace, _) =>

@@ -15,9 +15,9 @@ using AgenticWorkflow.Execution.Local;
 namespace AgenticWorkflow.Cli.Tests;
 
 /// <summary>
-/// A continuation of a task with a specification layout, over what is really kept between processes: a Git repository, the run's event store and its
-/// <c>continuation.json</c>. No command selects a layout yet, so the controller is composed here as <c>RunExecutor</c> composes it. Every artifact is ignored by
-/// the project, so only what the persisted baseline lists can show what became of it.
+/// A continuation of a task with a specification layout, over what is really kept between processes: a Git repository, the run's event store, its approved
+/// snapshots and its <c>continuation.json</c>. The controller is composed here as <c>RunExecutor</c> composes it, over a layout the test names. Every artifact is
+/// ignored by the project, so only what the persisted baseline lists can show what became of it.
 /// </summary>
 public sealed class SpecificationContinuationTests : IDisposable
 {
@@ -83,7 +83,7 @@ public sealed class SpecificationContinuationTests : IDisposable
             _services.Workspace,
             _services.Verifier,
             conversations: new AgentConversationSupport(new ScriptedConversations(_runtime), new RunConversationStore(_store, _services.Clock)),
-            clarifications: new AgentClarificationSupport(_signals, new ContinuationBaselineSink(Baselines())),
+            clarifications: new AgentClarificationSupport(_signals, new ContinuationBaselineSink(Baselines()), new RunWhatSnapshotStore(_store), new RunUnjudgedTurnStore(_store, _services.Clock)),
             guard: _runtime);
 
     /// <summary>The first stretch: the active change is authored and a WHAT proposed, then approved. Returns the gate the kept baseline belongs to.</summary>
@@ -97,13 +97,13 @@ public sealed class SpecificationContinuationTests : IDisposable
         await tasks.BindRoleAsync(created.Snapshot, DirectPathRoles.Primary, profile, new ExecutionConfiguration("claude-code", null, null, "fingerprint"));
 
         _turns.Enqueue(() => Edit(Proposal));
-        _signals.WhatByTurn[1] = new AgentWhatSignal("Log in.", "Users log in.", "Login.", "None.", "Nothing else.", "The tests pass.", "Asked for.");
+        _signals.WhatByTurn[1] = new AgentWhatSignal([CurrentSpec], null, [new AgentWhatDecision("Do users log in?", Proposal)]);
 
         var result = await Runner(tasks).RunAsync(Run, Definition(_harness, Layout));
 
         Assert.True(result.Status == DirectRunStatus.AwaitingWhat, result.Reason);
         var gate = (await tasks.LoadAsync(Run)).Task.PendingGate!.Id;
-        await new WhatService(tasks).ApproveAsync(Run, gate);
+        await new WhatService(tasks, _services.SpecificationDocuments, new RunWhatSnapshotStore(_store)).ApproveAsync(Run, gate, _harness.Workspace);
 
         return gate;
     }
@@ -122,24 +122,14 @@ public sealed class SpecificationContinuationTests : IDisposable
         return await Runner(tasks).ContinueAfterHumanInputAsync(Run, Definition(_harness, layout ?? Layout), instead ?? baseline!);
     }
 
-    public static TheoryData<string> Covered => ["edit", "create", "delete", "rename"];
-
     [Theory]
-    [MemberData(nameof(Covered))]
-    public async Task An_ignored_artifact_of_the_active_change_is_authored_across_the_approval(string write)
+    [InlineData("design.md")]
+    [InlineData("tasks.md")]
+    public async Task What_the_approved_WHAT_does_not_hold_is_still_authored_across_the_approval(string file)
     {
         var gate = await WhatApprovedAsync();
 
-        var result = await ContinueAsync(gate, () =>
-        {
-            switch (write)
-            {
-                case "edit": Edit(Delta); break;
-                case "create": Edit(Change + "design.md"); break;
-                case "delete": Delete(Delta); break;
-                default: Move(Delta, Change + "specs/login/spec.md"); break;
-            }
-        });
+        var result = await ContinueAsync(gate, () => Edit(Change + file));
 
         Assert.Equal(DirectRunStatus.AwaitingHow, result.Status);
     }
@@ -148,8 +138,12 @@ public sealed class SpecificationContinuationTests : IDisposable
     [InlineData("edit", "(" + CurrentSpec + ")")]
     [InlineData("delete", "(" + CurrentSpec + ")")]
     [InlineData("rename", "(" + CurrentSpec + ", openspec/specs/login/spec.md)")]
-    [InlineData("accept", "(openspec/specs/login/spec.md)")]
+    [InlineData("accept", "(" + Delta + ", openspec/specs/login/spec.md)")]
     [InlineData("implement", "(" + Source + ")")]
+    [InlineData("edit the proposal", "(" + Proposal + ")")]
+    [InlineData("edit approved", "(" + Delta + ")")]
+    [InlineData("delete approved", "(" + Delta + ")")]
+    [InlineData("rename approved", "(" + Delta + ", " + Change + "specs/login/spec.md)")]
     public async Task Anything_else_changed_across_the_approval_is_still_detected(string write, string named)
     {
         var gate = await WhatApprovedAsync();
@@ -162,6 +156,10 @@ public sealed class SpecificationContinuationTests : IDisposable
                 case "delete": Delete(CurrentSpec); break;
                 case "rename": Move(CurrentSpec, "openspec/specs/login/spec.md"); break;
                 case "accept": Move(Delta, "openspec/specs/login/spec.md"); break;
+                case "edit the proposal": _harness.Write(Proposal, "another requirement\n"); break;
+                case "edit approved": Edit(Delta); break;
+                case "delete approved": Delete(Delta); break;
+                case "rename approved": Move(Delta, Change + "specs/login/spec.md"); break;
                 default: Edit(Source); break;
             }
         });
@@ -230,9 +228,9 @@ public sealed class SpecificationContinuationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("absent")]
-    [InlineData("of another change")]
-    public async Task A_continuation_whose_baseline_does_not_list_the_tasks_artifacts_does_not_start(string artifacts)
+    [InlineData("absent", "specification_baseline_unavailable")]
+    [InlineData("of another change", "specification_layout_mismatch")]
+    public async Task A_continuation_whose_baseline_or_layout_is_not_the_tasks_does_not_start(string artifacts, string reason)
     {
         var gate = await WhatApprovedAsync();
         var layout = artifacts == "absent" ? Layout : new SpecificationLayout(activeChange: "add-logout");
@@ -245,7 +243,7 @@ public sealed class SpecificationContinuationTests : IDisposable
         var result = await ContinueAsync(gate, () => { }, layout);
 
         Assert.Equal(DirectRunStatus.Rejected, result.Status);
-        Assert.StartsWith("specification_baseline_unavailable", result.Reason, StringComparison.Ordinal);
+        Assert.StartsWith(reason, result.Reason, StringComparison.Ordinal);
         Assert.Equal(prompts, _runtime.Prompts.Count);
     }
 }

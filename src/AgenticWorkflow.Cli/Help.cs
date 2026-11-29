@@ -7,6 +7,7 @@ internal static class Help
         "run" => Run,
         "status" => Status,
         "show" => Show,
+        "spec" => Spec,
         "runs" => Runs,
         "abort" => Abort,
         "accept" => Accept,
@@ -31,6 +32,7 @@ internal static class Help
           aw run [--workspace <dir>] [--acceptance none|human] [--require what] [--interactive | --non-interactive] --task-file <file>
           aw runs [--limit <n>]
           aw status <run-id> [--json]
+          aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]
           aw accept <run-id> [--gate <gate-id>]
           aw approve <run-id> --gate <gate-id> [--interactive | --non-interactive]
           aw request-changes <run-id> --feedback "<what to change>" [--gate <gate-id>] [--interactive | --non-interactive]
@@ -53,6 +55,7 @@ internal static class Help
           run              Start a run: agent works, the controller verifies, then the run completes (acceptance none, the default) or the ACCEPT gate opens (acceptance human).
           runs             List the most recent runs (id, state, start time, workspace, task) to find a run id again. Reads the durable state only.
           status           Replay a run's durable event stream and show its state and pending gate (works from any later process).
+          spec             Read the WHAT a run proposed: its decisions and files, and their content exactly as offered ('spec show'). Read-only.
           accept           ACCEPT the result at the run's gate (acceptance human only); the run completes. No agent or model is involved.
           approve          APPROVE the agent's WHAT proposal (the requirements) or HOW proposal (the implementation strategy); the agent then continues in its own conversation. Completes nothing.
           request-changes  Do not accept / approve: close the gate, give feedback, and continue the work in the agent's own native conversation (resumed when possible).
@@ -74,7 +77,8 @@ internal static class Help
         question and awaits your ANSWER; 20 the agent proposed the WHAT and awaits your APPROVAL; 21 the WHAT stage was violated (blocked);
         22 the agent proposed the HOW and awaits your APPROVAL; 23 the HOW stage was violated (blocked); 24 an independent REVIEW is required but no reviewer profile is bound (blocked); 25 the reviewer modified the workspace (blocked);
         26 the independent review still requires changes after the last turn; 27 formal PROVE is required but no prover profile is bound (blocked); 28 the prover modified the workspace (blocked);
-        29 the proof still fails after the last turn; 30 PROVE is required but no Proof Contract was submitted (blocked); 33 doctor found a failing check; 34 the execution strategy was violated (blocked); 35 execution was delegated and no Worker profile is bound (blocked); 36 execution was delegated and the selected Worker could not be started (blocked); 130 cancelled. After an agent reclassification the WHAT/HOW
+        29 the proof still fails after the last turn; 30 PROVE is required but no Proof Contract was submitted (blocked); 33 doctor found a failing check; 34 the execution strategy was violated (blocked); 35 execution was delegated and no Worker profile is bound (blocked); 36 execution was delegated and the selected Worker could not be started (blocked); 37 nothing was changed and no
+        no-change conclusion was given (blocked); 38 current specifications or the approved WHAT were changed during a turn, an interrupted one included (blocked); 130 cancelled. After an agent reclassification the WHAT/HOW
         proposal is revised and the run ends with exit 20 / 22 again ('aw status' shows 'reclassified').
         See docs/cli.md for the command reference and docs/concepts.md for the workflow.
 
@@ -114,10 +118,12 @@ internal static class Help
                  exits with 17. The gate is durable; decide it later, from any process, with 'aw accept' or 'aw request-changes'. For work you want to review.
         Only a run with acceptance human can have changes requested: a run that completed without acceptance cannot be reopened.
 
-        --require what makes the WHAT stage mandatory for this run: before anything is implemented, the agent must propose the requirements contract (objective,
-        required behavior, scope, constraints, non-goals, acceptance conditions) and you must approve it with 'aw approve' (exit 20 when it is waiting). The choice is
-        recorded with the run and cannot be removed later. Without it the agent may still propose a WHAT, but only when the outcome of the task is genuinely open;
-        a simple task is never held up. Nothing is changed in the workspace before approval; if it is, the run is BLOCKED (exit 21).
+        --require what makes the WHAT stage mandatory for this run: before anything is implemented, the agent writes the requirements as files of this run's change
+        (openspec/changes/aw-<run id>/proposal.md and specs/<capability>/spec.md) and proposes them with the decisions that are yours; you approve those files with
+        'aw approve' (exit 20 when it is waiting; 'aw spec show' reads them). The choice is recorded with the run and cannot be removed later. Without it the agent may
+        still report that a person must decide the requirements, but only when the outcome of the task is genuinely open; it is then told where to write them. A simple
+        task is never held up, creates no such files and has nothing under openspec/ observed or protected. Before approval nothing but the change's own files may be
+        written; if anything else is, the run is BLOCKED (exit 21).
 
         --require review makes an independent REVIEW mandatory: after the ordinary verification passes, a FRESH reviewer session (a new native conversation that never sees the
         working conversation's transcript) reads the implementation against the approved task and reports PASS or CHANGES_REQUIRED with structured findings. It needs a reviewer
@@ -216,7 +222,8 @@ internal static class Help
         refused (exit 18), because that run completes by itself and no gate exists. Works from any process, after the run's own process and agent session
         ended; it makes no model call. The decision is the command: nothing else on the line is read as approval.
         It is refused (exit 18, nothing recorded) if there is no open gate, the gate is unknown to the run or already decided, it is stale (the run moved
-        past what it describes), or the working tree is no longer exactly the state the gate describes. --gate pins the decision to the gate you reviewed.
+        past what it describes), the working tree is no longer exactly the state the gate describes, or the files of the approved WHAT changed or cannot be read. --gate pins the decision to
+        the gate you reviewed.
 
         """;
 
@@ -227,9 +234,11 @@ internal static class Help
         records a human_how_approval semantic revision and resumes the same conversation with the approved HOW; it does not implement or complete anything by itself. The gate id is required: an approval is
         always about a named proposal, so a stale or wrong one cannot be applied by accident, and nothing else on the line is read as approval.
         Records the approval and a new semantic revision (human_what_approval) in one step, returns the run to RUNNING and continues the work in the agent's own
-        native conversation, resumed in a new process and sent the approved WHAT. Approving implements, verifies and completes nothing by itself: the agent
+        native conversation, resumed in a new process and pointed at what was approved. Approving implements, verifies and completes nothing by itself: the agent
         implements afterwards and the controller verifies it (the run completes with acceptance none, or its ACCEPT gate opens with acceptance human).
-        Refused (exit 18, nothing recorded) when the gate is unknown to the run, already decided, stale, not a WHAT or HOW proposal, or not the run's open gate.
+        Refused (exit 18, nothing recorded) when the gate is unknown to the run, already decided, stale, not a WHAT or HOW proposal, or not the run's open gate; for a
+        WHAT, when its files no longer say what was offered ('aw spec show') or the preserved copy of them cannot be read; for a HOW, when the files of the approved
+        WHAT no longer say what was approved or cannot be read.
         If the runtime fails after your approval was recorded, the run is BLOCKED and 'aw continue' retries the same work. To send the proposal back instead use
         'aw request-changes'; to stop, 'aw abort'. The run works from the settings recorded when it started, whatever the project's configuration says now.
 
@@ -259,7 +268,8 @@ internal static class Help
         native conversation, resumed in a new process and sent only the question and your answer. Only when it cannot be resumed (an explicit, reported
         fallback) is a fresh session started, which is sent the task and everything people added so far, in order; if that does not fit its bound it is refused.
         Then the controller verifies: the run completes (acceptance none, exit 0) or its ACCEPT gate opens (acceptance human, exit 17).
-        Refused (exit 18, nothing recorded) when the question is unknown to the run, already answered, stale, or is not the run's open question; the answer
+        Refused (exit 18, nothing recorded) when the question is unknown to the run, already answered, stale, or is not the run's open question, or when the files of
+        an approved WHAT no longer say what was approved or cannot be read (restore them, or cancel the run); the answer
         is bounded (2000 characters). If the runtime fails after your answer was recorded, the run is BLOCKED and 'aw continue' retries the same work.
         The run works from the settings recorded when it started, whatever the project's configuration says now. Cancel the run instead with 'aw abort'.
 
@@ -276,7 +286,8 @@ internal static class Help
         state results and opens a new ACCEPT gate (exit 17). A failure again leaves the run BLOCKED and retryable.
         Only that one state is recoverable: a run that is RUNNING, AWAITING_HUMAN, COMPLETED or CANCELLED, or BLOCKED for another reason (for example a native
         interaction nobody answered), is refused (exit 18, nothing recorded). The run works from the settings recorded when it started, whatever the project's configuration
-        says now; a run whose record cannot be used is not continued (exit 4). Cancel instead with 'aw abort'.
+        says now; a run whose record cannot be used is not continued (exit 4). If the interrupted turn changed current specifications or the files of an approved WHAT,
+        nothing is started and the run is BLOCKED as a specification violation (exit 38). Cancel instead with 'aw abort'.
 
         """;
 
@@ -298,6 +309,22 @@ internal static class Help
         Cancels a BLOCKED run (the usual result of exit 15: its agent session ended; or one whose continuation failed and that 'aw continue' could retry), one left AWAITING_HUMAN by a dead process, or a run waiting at the
         ACCEPT gate (the gate is closed without acceptance). The workflow becomes CANCELLED. It answers nothing the agent asked. A run that is still live
         in another process is answered in the agent's own session there (or stopped with Ctrl+C), not here.
+
+        """;
+
+    private const string Spec = """
+        Usage: aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]
+
+        A WHAT is written as files in the project (openspec/changes/<change>/proposal.md and specs/<capability>/spec.md, beside the current specifications under
+        openspec/specs). The proposal you decide binds those files by their identity, with the decisions the agent left to you. Without options this prints that
+        proposal: its decisions, the files it binds, its identity and whether the project files still say it. Without --gate it is the proposal awaiting a decision,
+        else the latest one.
+
+          --artifact <path>   Print one of its files, exactly as it was offered (from the run's preserved copy), and nothing else.
+          --all               Print all of its files as offered, each under its path.
+          --working           With --artifact or --all: print what the project holds now instead.
+
+        Read-only: nothing is decided or recorded. A preserved copy that is missing or damaged is reported (exit 4) and nothing is shown in its place.
 
         """;
 

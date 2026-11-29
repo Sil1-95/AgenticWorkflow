@@ -17,8 +17,7 @@ public sealed class WhatCliTests
     private const string Objective = "Expose AW_SCRIPTED_SYMBOL from src/Feature.txt.";
     private const string Revised = "Expose AW_SCRIPTED_SYMBOL from src/Feature.txt only; touch nothing else.";
 
-    private static AgentWhatSignal What(string objective = Objective)
-        => new(objective, "src/Feature.txt contains the symbol.", "src/ only.", "No new files.", "No refactoring.", "The symbol is present under src/.", "The task names no file; two are plausible.");
+    private static AgentWhatSignal What(string objective = Objective) => ScriptedWhat.Signal(objective);
 
     private static Func<int, string, CancellationToken, Task<AgentTurnOutcome>> Writes(string content = CliHarness.Symbol)
         => (_, workspace, _) =>
@@ -57,7 +56,7 @@ public sealed class WhatCliTests
     // ---- the proposal ---------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_forced_run_ends_at_the_WHAT_gate_with_the_sections_the_rationale_and_the_three_actions_and_no_attach_hint()
+    public async Task A_forced_run_ends_at_the_WHAT_gate_with_the_decisions_the_bound_files_and_the_three_actions_and_no_attach_hint()
     {
         var harness = NewHarness();
         using var _ = harness;
@@ -69,10 +68,14 @@ public sealed class WhatCliTests
         Assert.Equal(20, exit);
         Assert.Contains("Required: WHAT approval", output);
         Assert.Contains("WHAT PROPOSED - AWAITING YOUR APPROVAL", output);
-        foreach (var section in new[] { "Objective", "Required behavior", "Scope", "Constraints", "Non-goals", "Acceptance conditions" })
-            Assert.Contains(section, output);
+        var change = $"openspec/changes/aw-{harness.PrintedRunId().Value:N}";
+        Assert.Contains($"Change: {change}", output);
+        Assert.Contains("Decisions for you:", output);
         Assert.Contains(Objective, output);
-        Assert.Contains("The task names no file; two are plausible.", output);
+        Assert.Contains($"{change}/proposal.md", output);
+        Assert.Contains($"{change}/specs/feature/spec.md", output);
+        Assert.Contains($"aw spec show {harness.PrintedRunId()} --gate {harness.PrintedWhatId()} --all", output);
+        Assert.DoesNotContain(ScriptedWhat.Requirement, output);   // the specification stays in its files
         Assert.Contains("aw approve", output);
         Assert.Contains("aw request-changes", output);
         Assert.Contains("aw abort", output);
@@ -137,7 +140,7 @@ public sealed class WhatCliTests
     // ---- status and runs, from a fresh process --------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Status_shows_the_pending_WHAT_its_sections_why_and_exactly_the_three_actions()
+    public async Task Status_shows_the_pending_WHAT_its_decisions_whether_its_files_stand_and_exactly_the_three_actions()
     {
         var (harness, runId, whatId) = await ProposedAsync();
         using var _ = harness;
@@ -148,7 +151,7 @@ public sealed class WhatCliTests
         Assert.Contains("AWAITING_HUMAN", status);
         Assert.Contains("WHAT", status);
         Assert.Contains(Objective, status);
-        Assert.Contains("The task names no file; two are plausible.", status);
+        Assert.Contains("WHAT files: as offered", status);
         Assert.Contains($"aw approve {runId} --gate {whatId}", status);
         Assert.Contains($"aw request-changes {runId} --gate {whatId}", status);
         Assert.Contains($"aw abort {runId}", status);
@@ -193,9 +196,12 @@ public sealed class WhatCliTests
 
         var prompt = harness.Factory.Runtime.Prompts[^1];
         Assert.StartsWith("The WHAT proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains(Objective, prompt);
-
         var task = await LoadAsync(harness, runId);
+        var approved = task.ApprovedWhat!;
+        Assert.Contains($"WHAT set: {approved.Artifacts.Identity}", prompt);
+        Assert.All(approved.Artifacts.Artifacts, artifact => Assert.Contains($"- {artifact.Path} (", prompt));
+        Assert.DoesNotContain(ScriptedWhat.Requirement, prompt);   // an agent reads the files
+
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
         Assert.Equal(GateStatus.Approved, task.StatusOf(task.Gates[0]));
         Assert.Single(task.GateDecisions);
@@ -299,8 +305,8 @@ public sealed class WhatCliTests
         Assert.NotEqual(v1, v2);
         var mid = await LoadAsync(harness, runId);
         Assert.Equal(GateStatus.ChangesRequested, mid.StatusOf(mid.Gates[0]));
-        Assert.Equal(Objective, mid.Gates[0].What!.Objective);   // v1 is preserved
-        Assert.Equal(Revised, mid.PendingGate!.What!.Objective);   // v2 is current
+        Assert.Equal(Objective, mid.Gates[0].What!.Surface.Decisions[0].Choice);   // v1 is preserved
+        Assert.Equal(Revised, mid.PendingGate!.What!.Surface.Decisions[0].Choice);   // v2 is current
         Assert.Empty(mid.ImplementationRevisions);
 
         harness.ResetOutput();
@@ -421,7 +427,8 @@ public sealed class WhatCliTests
     {
         var harness = NewHarness();
         using var _ = harness;
-        harness.Factory.Signals!.WhatByTurn[1] = What();
+        harness.Factory.Signals!.ReclassByTurn[1] = new AgentReclassificationSignal("Callers disagree about the new name.", ReclassificationStage.What, "The outcome is open.");
+        harness.Factory.Signals.WhatByTurn[2] = What();   // the report of turn 1 is read first, and proposals beside it
 
         Assert.Equal(20, await harness.RunAsync("run", "task"));
 

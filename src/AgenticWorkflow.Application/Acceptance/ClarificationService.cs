@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 
@@ -9,19 +10,23 @@ namespace AgenticWorkflow.Application.Acceptance;
 /// <para>
 /// An answer is explicit about <em>which</em> question it answers: the caller must name the question (gate) id, and the answer is refused unless that is the
 /// run's open CLARIFY gate and it is still current (asked under the current semantic revision). Free text is valid here because it is an answer to a named
-/// question, not an approval; no text is ever read as a decision. A refusal records nothing, so a repeated or stale answer can never add a second decision or
-/// a second revision. Cancelling a question is <see cref="AcceptGateService.CancelAsync"/> (<c>aw abort</c>).
+/// question, not an approval; no text is ever read as a decision. An answer lets the work go on, so where a WHAT is approved it is also refused unless the project
+/// files still say it. A refusal records nothing, so a repeated or stale answer can never add a second decision or a second revision. Cancelling a question is
+/// <see cref="AcceptGateService.CancelAsync"/> (<c>aw abort</c>).
 /// </para>
 /// </summary>
 public sealed class ClarificationService
 {
     private readonly WorkflowTaskService _tasks;
+    private readonly ISpecificationDocumentReader _specifications;
 
-    public ClarificationService(WorkflowTaskService tasks)
+    public ClarificationService(WorkflowTaskService tasks, ISpecificationDocumentReader specifications)
     {
         ArgumentNullException.ThrowIfNull(tasks);
+        ArgumentNullException.ThrowIfNull(specifications);
 
         _tasks = tasks;
+        _specifications = specifications;
     }
 
     /// <summary>Checks, without recording anything, that <paramref name="questionId"/> is this run's open and current question. Returns it.</summary>
@@ -32,11 +37,24 @@ public sealed class ClarificationService
         return RequireAnswerable(snapshot.Task, questionId);
     }
 
+    /// <summary>Checks, without recording anything, that the project files still say the WHAT the work would go on under, if the run has one.</summary>
+    /// <param name="workspacePath">Where the approved files are.</param>
+    public async Task RequireStandingWhatAsync(TaskId taskId, GateId questionId, string workspacePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
+
+        var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
+
+        await RequireStandingWhatAsync(snapshot.Task, RequireAnswerable(snapshot.Task, questionId), workspacePath, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <param name="questionId">The question being answered. Required: an answer never defaults to "the open question".</param>
     /// <param name="answer">The human's answer, bounded by <see cref="GateDecision.MaxAnswerLength"/>. Recorded trimmed, otherwise exactly as given.</param>
-    public async Task<GateOutcome> AnswerAsync(TaskId taskId, GateId questionId, string answer, CancellationToken cancellationToken = default)
+    /// <param name="workspacePath">Where the files of the approved WHAT are, if the run has one; they must still say what was approved.</param>
+    public async Task<GateOutcome> AnswerAsync(TaskId taskId, GateId questionId, string answer, string workspacePath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(answer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
 
         var trimmed = answer.Trim();
         if (trimmed.Length > GateDecision.MaxAnswerLength)
@@ -45,9 +63,20 @@ public sealed class ClarificationService
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = RequireAnswerable(snapshot.Task, questionId);
 
+        await RequireStandingWhatAsync(snapshot.Task, gate, workspacePath, cancellationToken).ConfigureAwait(false);
+
         var change = await AcceptGateService.DecideAsync(() => _tasks.AnswerClarificationAsync(snapshot, gate.Id, trimmed, cancellationToken)).ConfigureAwait(false);
         return new GateOutcome(gate, change);
     }
+
+    private Task RequireStandingWhatAsync(Core.Lifecycle.WorkflowTask task, Gate gate, string workspacePath, CancellationToken cancellationToken)
+        => ApprovedWhatRequirement.RequireAsync(
+            _specifications,
+            task,
+            workspacePath,
+            $"question {gate.Id} was not answered",
+            "cancel the run",
+            cancellationToken);
 
     private static Gate RequireAnswerable(Core.Lifecycle.WorkflowTask task, GateId questionId)
     {

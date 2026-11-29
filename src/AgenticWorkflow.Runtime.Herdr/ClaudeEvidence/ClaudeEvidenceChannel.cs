@@ -448,7 +448,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
             fromTicks,
             beforeTicks,
             record => record is { Kind: ClaudeEvidenceFormat.KindWhat, What: { } what }
-                ? new AgentWhatSignal(what.Objective, what.RequiredBehavior, what.Scope, what.Constraints, what.NonGoals, what.AcceptanceConditions, what.Rationale)
+                ? new AgentWhatSignal(what.BaseSpecs, what.Summary, [.. what.Decisions.Select(d => new AgentWhatDecision(d.Decision, d.Artifact, d.Section))])
                 : null);
 
     /// <summary>
@@ -615,15 +615,15 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     }
 
     /// <summary>
-    /// Records that the controller sends this session a turn at <paramref name="ticks"/>. A reviewer or prover accepts one structured report per turn: the controller
-    /// may refuse a report and ask for one correction in the same conversation, and only a later turn lets the session's report tool accept another. A session that submits
-    /// nothing structured has no use for the record, so none is written.
+    /// Records that the controller sends this session a turn at <paramref name="ticks"/>. A reviewer or prover accepts one structured report, and an author one WHAT
+    /// proposal, per turn: the controller may refuse one and ask for a correction in the same conversation, and only a later turn lets the session's tool accept
+    /// another. A session that submits nothing of the kind has no use for the record, so none is written.
     /// </summary>
     public void MarkSubmissionTurn(long ticks)
     {
         ThrowIfDisposed();
 
-        if (!_review && !_prove)
+        if (!_review && !_prove && !_what)
             return;
 
         File.WriteAllText(Path.Combine(_directory, ClaudeEvidenceFormat.TurnFileName(ticks)), string.Empty);

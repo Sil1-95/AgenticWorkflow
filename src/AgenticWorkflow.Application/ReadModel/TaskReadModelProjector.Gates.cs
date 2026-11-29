@@ -39,20 +39,7 @@ public static partial class TaskReadModelProjector
             Clarification = gate.Clarification is { } asked
                 ? new ClarificationView { Question = asked.Question, Reason = asked.Reason, Turn = asked.Turn }
                 : null,
-            What = gate.What is { } what
-                ? new WhatProposalView
-                {
-                    Objective = what.Objective,
-                    RequiredBehavior = what.RequiredBehavior,
-                    Scope = what.Scope,
-                    Constraints = what.Constraints,
-                    NonGoals = what.NonGoals,
-                    AcceptanceConditions = what.AcceptanceConditions,
-                    Rationale = what.Rationale,
-                    ContentHash = what.ContentHash,
-                    Turn = what.Turn,
-                }
-                : null,
+            What = gate.What is { } what ? What(what) : null,
             How = gate.How is { } how
                 ? new HowProposalView
                 {
@@ -72,6 +59,18 @@ public static partial class TaskReadModelProjector
                 : new GateDecisionView { Action = decision.Action, DecidedAt = decision.DecidedAt, Feedback = decision.Feedback, Answer = decision.Answer },
         };
     }
+
+    private static WhatProposalView What(WhatProposal what) => new()
+    {
+        Root = what.Artifacts.Change.Root,
+        Change = what.Artifacts.Change.Change,
+        Identity = what.Artifacts.Identity.Value,
+        Artifacts = [.. what.Artifacts.Artifacts.Select(a => new WhatArtifactView { Path = a.Path, Role = a.Role, TextDigest = a.TextDigest, BytesDigest = a.BytesDigest })],
+        Summary = what.Surface.Summary,
+        Decisions = [.. what.Surface.Decisions.Select(d => new WhatDecisionView { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })],
+        ContentHash = what.ContentHash,
+        Turn = what.Turn,
+    };
 
     /// <summary>
     /// Each reason a gate no longer describes the task, one per clause of <c>WorkflowTask.IsCurrent</c>. <see cref="GateView.IsCurrent"/> is that predicate itself; the list only
@@ -177,6 +176,7 @@ public static partial class TaskReadModelProjector
             : WhatStageBlock.IsBlockedBy(task) ? BlockKind.WhatStageViolated
             : HowStageBlock.IsBlockedBy(task) ? BlockKind.HowStageViolated
             : ExecutionStrategyBlock.IsBlockedBy(task) ? BlockKind.ExecutionStrategyViolated
+            : SpecificationBlock.IsBlockedBy(task) ? BlockKind.SpecificationViolated
             : ReviewerWorkspaceBlock.IsBlockedBy(task) ? BlockKind.ReviewerModifiedWorkspace
             : ReviewUnresolvedBlock.IsBlockedBy(task) ? BlockKind.ReviewUnresolved
             : ProverWorkspaceBlock.IsBlockedBy(task) ? BlockKind.ProverModifiedWorkspace

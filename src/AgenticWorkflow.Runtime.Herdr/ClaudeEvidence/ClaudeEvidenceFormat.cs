@@ -240,29 +240,30 @@ internal sealed class RawCall
     public string? AgentId { get; init; }
 }
 
-/// <summary>The sections of a WHAT proposal as the hook recorded them.</summary>
+/// <summary>A WHAT proposal as the hook recorded it (already validated against Core's bounds): paths and the decision surface, no specification text.</summary>
 internal sealed class RawWhat
 {
-    [JsonPropertyName("objective")]
-    public required string Objective { get; init; }
+    [JsonPropertyName("base_specs")]
+    public required IReadOnlyList<string> BaseSpecs { get; init; }
 
-    [JsonPropertyName("required_behavior")]
-    public required string RequiredBehavior { get; init; }
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
 
-    [JsonPropertyName("scope")]
-    public required string Scope { get; init; }
+    [JsonPropertyName("decisions")]
+    public required IReadOnlyList<RawWhatDecision> Decisions { get; init; }
+}
 
-    [JsonPropertyName("constraints")]
-    public string? Constraints { get; init; }
+/// <summary>One decision of a WHAT proposal as the hook recorded it.</summary>
+internal sealed class RawWhatDecision
+{
+    [JsonPropertyName("decision")]
+    public required string Decision { get; init; }
 
-    [JsonPropertyName("non_goals")]
-    public string? NonGoals { get; init; }
+    [JsonPropertyName("artifact")]
+    public required string Artifact { get; init; }
 
-    [JsonPropertyName("acceptance_conditions")]
-    public required string AcceptanceConditions { get; init; }
-
-    [JsonPropertyName("rationale")]
-    public required string Rationale { get; init; }
+    [JsonPropertyName("section")]
+    public string? Section { get; init; }
 }
 
 /// <summary>A no-change conclusion as the hook recorded it (already validated against Core's bounds).</summary>

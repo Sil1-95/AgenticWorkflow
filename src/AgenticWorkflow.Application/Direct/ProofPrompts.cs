@@ -40,7 +40,7 @@ internal static class ProofPrompts
         text.AppendLine();
         text.AppendLine($"Semantic revision {task.CurrentSemanticRevision.Ordinal} ({task.CurrentSemanticRevision.Kind}): {task.CurrentSemanticRevision.Explanation.Trim()}");
 
-        AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Render(what) : null);
+        AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Anchor(what, forWork: false) : null);
         AppendApprovedStage(text, "HOW", task.LatestHowGate, task, g => g.How is { } how ? HowText.Render(how) : null);
 
         text.AppendLine();
@@ -173,8 +173,12 @@ internal static class ProofPrompts
         if (!task.MayImplement)
             return prompt;
 
+        var writable = authority.Frozen is null
+            ? "proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md"
+            : "design.md and tasks.md (its WHAT is approved)";
+
         var locked = authority.Authoring is { } layout
-            ? $"Changes are locked until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. The one exception: your file tools may create or edit the specification artifacts of the change `{layout.ActiveChange}` (proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md under {layout.Root}/changes/{layout.ActiveChange}/)."
+            ? $"Changes are locked until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. The one exception: your file tools may create or edit the specification artifacts of the change `{layout.ActiveChange}` ({writable} under {layout.Root}/changes/{layout.ActiveChange}/)."
             : $"Changes are locked: no file can be created, edited or deleted until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics.";
 
         return $"{prompt}{Environment.NewLine}{Environment.NewLine}{locked} Inspect what you need, then call it.";

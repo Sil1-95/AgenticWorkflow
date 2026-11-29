@@ -13,7 +13,7 @@ namespace AgenticWorkflow.Application.Tests;
 
 /// <summary>
 /// The controller's write authority over a task whose caller selected a specification layout: what the Primary may write before implementation, how it is held to
-/// it, and that nothing changes for a task without a layout or once implementation is permitted.
+/// it, and that nothing changes for a task without a layout or without a WHAT stage.
 /// </summary>
 public sealed class SpecificationAuthoringRunnerTests
 {
@@ -38,25 +38,25 @@ public sealed class SpecificationAuthoringRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public DirectTaskDefinition Definition(int maxTurns = 3, bool layout = true)
             => H.Definition(maxTurns, new WorkspaceScope(protectedPaths: ["Fixture.sln"])) with { Specification = layout ? Layout : null };
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3, bool layout = true) => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, layout));
 
-        public Task<DirectRunResult> ContinueAsync(ImplementationState baseline) => Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, Definition(), baseline);
+        public Task<DirectRunResult> ContinueAsync(ImplementationState baseline, int maxTurns = 3) => Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, Definition(maxTurns), baseline);
 
         public async Task ApproveWhatAsync()
         {
             var task = (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
-            await new WhatService(H.Service).ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+            await H.Whats.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, @"C:\fixture");
         }
 
         public async Task ApproveHowAsync()
         {
             var task = (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
-            await new HowService(H.Service).ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+            await H.Hows.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, DirectHarness.WorkspacePath);
         }
 
         public async Task<WorkflowTask> LoadAsync() => (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
@@ -76,11 +76,11 @@ public sealed class SpecificationAuthoringRunnerTests
             acceptance: accept ? AcceptanceRequirement.HumanRequired : AcceptanceRequirement.NotRequired, whatRequired: what, howRequired: how, proveRequired: prove, proverProfile: prove ? "claude-prover" : null, strategy: strategy);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime) };
         rig.Baselines.Observe(h);
+        WhatFixtures.Seed(h.Workspace, Layout);
         return rig;
     }
 
-    private static AgentWhatSignal What()
-        => new("Rename GetMeal() to GetFood().", "Callers use GetFood().", "The greeting.", "None.", "Nothing else.", "The tests pass.", "Asked for.");
+    private static AgentWhatSignal What() => WhatFixtures.Signal(layout: Layout);
 
     private static AgentHowSignal How()
         => new("Rename in place.", "The greeting.", "Unchanged.", "None.", "None.", "The tests.", "Smallest change.");
@@ -93,6 +93,20 @@ public sealed class SpecificationAuthoringRunnerTests
 
     private static AgentProofSubmission Pass()
         => new("The claim holds.", [new AgentProofClaimResult("c1", "pass", ["verification:tests"], "Established.")]);
+
+    /// <summary>
+    /// Proposes and approves a WHAT in the first turn, which puts the task's specification files in force; the next turn is turn 2. Returns the kept baseline.
+    /// </summary>
+    private static async Task<ImplementationState> ApprovedAsync(Rig rig)
+    {
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        rig.Signals.RaiseWhat(1, What());
+        await rig.RunAsync();
+        var baseline = Assert.Single(rig.Baselines.Saved).Baseline;
+        await rig.ApproveWhatAsync();
+
+        return baseline;
+    }
 
     // ---- before WHAT and HOW approval ------------------------------------------------------------------------------------
 
@@ -140,16 +154,15 @@ public sealed class SpecificationAuthoringRunnerTests
     }
 
     [Fact]
-    public async Task Without_a_layout_an_openspec_artifact_written_before_approval_violates_the_stage_as_before()
+    public async Task A_task_that_requires_a_WHAT_cannot_run_without_a_place_for_its_files()
     {
         var rig = await NewRigAsync(what: true);
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal));
-        rig.Signals.RaiseWhat(1, What());
 
         var result = await rig.RunAsync(layout: false);
 
-        Assert.Equal(DirectRunStatus.WhatStageViolation, result.Status);
-        Assert.Contains(Proposal, result.Reason);
+        Assert.Equal(DirectRunStatus.Rejected, result.Status);
+        Assert.StartsWith("what_unavailable", result.Reason, StringComparison.Ordinal);
+        Assert.Empty(rig.H.Runtime.Starts);
         Assert.Equal(0, rig.H.Workspace.SpecificationCaptures);
     }
 
@@ -249,29 +262,34 @@ public sealed class SpecificationAuthoringRunnerTests
     [Fact]
     public async Task The_turn_before_the_Proof_Contract_is_locked_to_specification_authoring_and_the_work_after_it_is_not()
     {
-        var rig = await NewRigAsync(prove: true);
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal, Tasks), rig.H.Renames(), DirectHarness.DoesNothing());
-        rig.Signals.RaiseProveRequest(1, Contract());
+        var rig = await NewRigAsync(what: true, prove: true);
+        var baseline = await ApprovedAsync(rig);
+        rig.H.Runtime.Enqueue(rig.Writes(Tasks), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(2, Contract());
         rig.Signals.RaiseProof(1, Pass());
 
-        var result = await rig.RunAsync();
+        var result = await rig.ContinueAsync(baseline);
 
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
-        var locked = rig.H.Runtime.SendAuthorities[0];
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        var locked = rig.H.Runtime.SendAuthorities[1];
         Assert.Equal("rename-food", locked.Authoring!.ActiveChange);
         Assert.Equal(["Fixture.sln"], locked.ProtectedPaths);
-        Assert.Same(WriteAuthority.Implementation, rig.H.Runtime.SendAuthorities[1]);
-        Assert.Contains("openspec/changes/rename-food/", rig.H.Runtime.Sends[0].Prompt);
+        Assert.False(locked.Permits(Source));
+        var implementing = rig.H.Runtime.SendAuthorities[2];
+        Assert.True(implementing.Permits(Source));
+        Assert.False(implementing.Permits(Proposal));
+        Assert.Contains("openspec/changes/rename-food/", rig.H.Runtime.Sends[1].Prompt);
     }
 
     [Fact]
     public async Task A_locked_turn_that_wrote_implementation_beside_an_artifact_is_refused_and_names_only_the_implementation()
     {
-        var rig = await NewRigAsync(prove: true);
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal, Source));
-        rig.Signals.RaiseProveRequest(1, Contract());
+        var rig = await NewRigAsync(what: true, prove: true);
+        var baseline = await ApprovedAsync(rig);
+        rig.H.Runtime.Enqueue(rig.Writes(Tasks, Source));
+        rig.Signals.RaiseProveRequest(2, Contract());
 
-        var result = await rig.RunAsync();
+        var result = await rig.ContinueAsync(baseline);
 
         Assert.Equal(DirectRunStatus.ProofContractMissing, result.Status);
         Assert.StartsWith("work_before_proof_contract", result.Reason, StringComparison.Ordinal);
@@ -296,11 +314,12 @@ public sealed class SpecificationAuthoringRunnerTests
     [Fact]
     public async Task Artifacts_written_in_the_contract_turn_are_not_recorded_as_implementation()
     {
-        var rig = await NewRigAsync(prove: true);
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
-        rig.Signals.RaiseProveRequest(1, Contract());
+        var rig = await NewRigAsync(what: true, prove: true);
+        var baseline = await ApprovedAsync(rig);
+        rig.H.Runtime.Enqueue(rig.Writes(Tasks), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(2, Contract());
 
-        var result = await rig.RunAsync(maxTurns: 1);
+        var result = await rig.ContinueAsync(baseline, maxTurns: 1);
 
         Assert.Equal(DirectRunStatus.UnchangedWithoutConclusion, result.Status);
         Assert.Empty((await rig.LoadAsync()).ImplementationRevisions);
@@ -309,17 +328,26 @@ public sealed class SpecificationAuthoringRunnerTests
     // ---- who never authors, and implementation ---------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_Primary_that_must_delegate_writes_no_artifact()
+    public async Task A_Primary_that_must_delegate_authors_the_WHAT_and_nothing_else()
     {
-        var rig = await NewRigAsync(what: true, strategy: ExecutionStrategy.DelegateExecution);
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal));
-        rig.Signals.RaiseWhat(1, What());
+        var authoring = await NewRigAsync(what: true, strategy: ExecutionStrategy.DelegateExecution);
+        authoring.H.Runtime.Enqueue(authoring.Writes(Proposal));
+        authoring.Signals.RaiseWhat(1, What());
 
-        var result = await rig.RunAsync();
+        var proposed = await authoring.RunAsync();
 
-        Assert.NotEqual(DirectRunStatus.AwaitingWhat, result.Status);
-        Assert.Contains(Proposal, result.Reason);
-        Assert.Empty((await rig.LoadAsync()).Gates);
+        Assert.Equal(DirectRunStatus.AwaitingWhat, proposed.Status);
+        Assert.False(Assert.Single(authoring.H.Runtime.SendAuthorities).Permits(Source));
+
+        var implementing = await NewRigAsync(what: true, strategy: ExecutionStrategy.DelegateExecution);
+        implementing.H.Runtime.Enqueue(implementing.Writes(Proposal, Source));
+        implementing.Signals.RaiseWhat(1, What());
+
+        var refused = await implementing.RunAsync();
+
+        Assert.Equal(DirectRunStatus.WhatStageViolation, refused.Status);
+        Assert.EndsWith($"({Source})", refused.Reason, StringComparison.Ordinal);
+        Assert.Empty((await implementing.LoadAsync()).Gates);
     }
 
     [Fact]
@@ -368,49 +396,47 @@ public sealed class SpecificationAuthoringRunnerTests
     }
 
     [Theory]
-    [InlineData(CurrentSpec, false)]
-    [InlineData(CurrentSpec, true)]
-    [InlineData(Proposal, false)]
-    [InlineData(Proposal, true)]
-    public async Task A_written_artifact_is_never_concluded_to_be_no_change(string path, bool ignored)
+    [InlineData(CurrentSpec)]
+    [InlineData(Proposal)]
+    public async Task Without_a_WHAT_stage_a_written_artifact_is_never_concluded_to_be_no_change(string path)
     {
-        var rig = await HidingAsync(path, ignored);
+        var rig = await NewRigAsync();
         rig.H.Workspace.RenameToGetFood();
         rig.H.Runtime.Enqueue(rig.Writes(path));
         rig.Signals.RaiseNoChange(1, NoChange());
 
         var result = await rig.RunAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
         var task = await rig.LoadAsync();
         Assert.Empty(task.NoChanges);
         Assert.Single(task.ImplementationRevisions);
         Assert.Contains(result.Notes, n => n.Contains("no-change conclusion was not recorded", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_current_truth_edit_during_implementation_is_work_like_any_other(bool ignored)
+    [Fact]
+    public async Task Without_a_WHAT_stage_a_current_truth_edit_is_ordinary_work()
     {
-        var rig = await HidingAsync(CurrentSpec, ignored);
+        var rig = await NewRigAsync();
         rig.H.Workspace.RenameToGetFood();
         rig.H.Runtime.Enqueue(rig.Writes(CurrentSpec));
 
         var result = await rig.RunAsync();
 
         Assert.Equal(DirectRunStatus.Completed, result.Status);
-        Assert.Single((await rig.LoadAsync()).ImplementationRevisions);
+        Assert.Null(Assert.Single((await rig.LoadAsync()).ImplementationRevisions).Specification);
+        Assert.Equal(0, rig.H.Workspace.SpecificationCaptures);
     }
 
     [Theory]
-    [InlineData(CurrentSpec, false)]
-    [InlineData(CurrentSpec, true)]
-    [InlineData(Proposal, false)]
-    [InlineData(Proposal, true)]
+    [InlineData(Design, false)]
+    [InlineData(Design, true)]
+    [InlineData(Tasks, false)]
+    [InlineData(Tasks, true)]
     public async Task A_protected_artifact_is_held_to_the_scope_like_any_protected_path(string path, bool ignored)
     {
-        var rig = await HidingAsync(path, ignored);
+        var rig = await HidingAsync(path, ignored, what: true);
+        var baseline = await ApprovedAsync(rig);
         rig.H.Runtime.Enqueue(new TurnScript(() =>
         {
             rig.H.Workspace.RenameToGetFood();
@@ -418,7 +444,7 @@ public sealed class SpecificationAuthoringRunnerTests
         }));
         var definition = rig.H.Definition(1, new WorkspaceScope(protectedPaths: [path])) with { Specification = Layout };
 
-        var result = await rig.Runner().RunAsync(Fixture.TaskOne, definition);
+        var result = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, definition, baseline);
 
         Assert.NotEqual(DirectRunStatus.Completed, result.Status);
         Assert.Equal([path], Assert.Single(result.Turns).ScopeViolations.Select(v => v.Path));
@@ -429,29 +455,35 @@ public sealed class SpecificationAuthoringRunnerTests
     [InlineData(true)]
     public async Task An_artifact_that_moves_while_the_checks_run_fails_that_verification(bool ignored)
     {
-        var rig = await HidingAsync(CurrentSpec, ignored);
+        var rig = await HidingAsync(Design, ignored, what: true);
+        var baseline = await ApprovedAsync(rig);
         var moved = false;
         rig.H.Verifier.Override = _ =>
         {
             if (!moved)
-                rig.Write(CurrentSpec);
+                rig.Write(Design, "moved\n");
 
             moved = true;
             return new CheckExecution(0, false, TimeSpan.FromMilliseconds(5), "Passed!", string.Empty);
         };
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
 
-        var result = await rig.RunAsync();
+        var result = await rig.ContinueAsync(baseline);
 
         Assert.Equal(VerificationOutcome.Failed, result.Turns[0].Verification);
         Assert.Equal(DirectRunStatus.Completed, result.Status);
         Assert.Equal(2, (await rig.LoadAsync()).ImplementationRevisions.Length);
     }
 
-    /// <summary>An implementation awaiting ACCEPT, for which a person asked for changes: new semantics, judged against the workspace at that decision.</summary>
-    private static async Task<ImplementationState> ChangesRequestedAsync(Rig rig)
+    /// <summary>
+    /// An implementation of an approved WHAT awaiting ACCEPT, for which a person asked for changes: new semantics, judged against the workspace at that decision.
+    /// The next turn is turn 3.
+    /// </summary>
+    private static async Task<ImplementationState> ChangesRequestedAsync(Rig rig, TurnScript implementation)
     {
-        await rig.RunAsync();
+        var approved = await ApprovedAsync(rig);
+        rig.H.Runtime.Enqueue(implementation);
+        await rig.ContinueAsync(approved);
         var snapshot = await rig.H.Service.LoadAsync(Fixture.TaskOne);
         await rig.H.Service.RequestChangesAsync(snapshot, snapshot.Task.PendingGate!.Id, "Look at the description too.");
 
@@ -463,14 +495,14 @@ public sealed class SpecificationAuthoringRunnerTests
     [InlineData(true)]
     public async Task Under_new_semantics_a_written_artifact_is_work_and_not_the_unchanged_earlier_state(bool ignored)
     {
-        var rig = await HidingAsync(CurrentSpec, ignored, accept: true);
-        rig.H.Runtime.Enqueue(rig.H.Renames(), rig.Writes(CurrentSpec));
-        var baseline = await ChangesRequestedAsync(rig);
-        rig.Signals.RaiseNoChange(2, NoChange());
+        var rig = await HidingAsync(Design, ignored, what: true, accept: true);
+        var baseline = await ChangesRequestedAsync(rig, rig.H.Renames());
+        rig.H.Runtime.Enqueue(rig.Writes(Design));
+        rig.Signals.RaiseNoChange(3, NoChange());
 
         var result = await rig.ContinueAsync(baseline);
 
-        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         var task = await rig.LoadAsync();
         Assert.Empty(task.NoChanges);
         Assert.Equal(2, task.ImplementationRevisions.Length);
@@ -481,20 +513,18 @@ public sealed class SpecificationAuthoringRunnerTests
     [InlineData(true)]
     public async Task Under_new_semantics_the_untouched_earlier_state_may_still_be_concluded_unchanged(bool ignored)
     {
-        var rig = await HidingAsync(CurrentSpec, ignored, accept: true);
-        rig.H.Runtime.Enqueue(
-            new TurnScript(() =>
-            {
-                rig.H.Workspace.RenameToGetFood();
-                rig.Write(CurrentSpec);
-            }),
-            DirectHarness.DoesNothing());
-        var baseline = await ChangesRequestedAsync(rig);
-        rig.Signals.RaiseNoChange(2, NoChange());
+        var rig = await HidingAsync(Design, ignored, what: true, accept: true);
+        var baseline = await ChangesRequestedAsync(rig, new TurnScript(() =>
+        {
+            rig.H.Workspace.RenameToGetFood();
+            rig.Write(Design);
+        }));
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        rig.Signals.RaiseNoChange(3, NoChange());
 
         var result = await rig.ContinueAsync(baseline);
 
-        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Single((await rig.LoadAsync()).NoChanges);
     }
 
@@ -524,10 +554,10 @@ public sealed class SpecificationAuthoringRunnerTests
     }
 
     [Theory]
-    [InlineData(false, Proposal)]
-    [InlineData(true, Proposal)]
-    [InlineData(false, CurrentSpec)]
-    [InlineData(true, CurrentSpec)]
+    [InlineData(false, Tasks)]
+    [InlineData(true, Tasks)]
+    [InlineData(false, Design)]
+    [InlineData(true, Design)]
     [InlineData(true, Source)]
     public async Task Provisional_work_reported_with_new_evidence_is_kept(bool ignored, string path)
     {
@@ -540,49 +570,44 @@ public sealed class SpecificationAuthoringRunnerTests
     [Theory]
     [InlineData(false, Proposal)]
     [InlineData(true, Proposal)]
-    [InlineData(false, CurrentSpec)]
-    [InlineData(true, CurrentSpec)]
     [InlineData(false, Delta)]
     [InlineData(true, Delta)]
-    [InlineData(true, Source)]
-    public async Task Nothing_may_change_after_new_evidence_was_accepted(bool ignored, string later)
+    [InlineData(false, CurrentSpec)]
+    [InlineData(true, CurrentSpec)]
+    public async Task The_approved_WHAT_and_current_truth_cannot_be_provisional_work(bool ignored, string path)
     {
-        var (rig, result) = await ReclassifiedAsync(ignored, provisional: Proposal, later);
+        var (rig, result) = await ReclassifiedAsync(ignored, provisional: path, later: null);
 
-        Assert.Equal(DirectRunStatus.WhatStageViolation, result.Status);
-        Assert.Single((await rig.LoadAsync()).Gates, g => g.Type == GateType.What);
+        Assert.Equal(DirectRunStatus.SpecificationViolation, result.Status);
+        Assert.Contains(path, result.Reason, StringComparison.Ordinal);
+        var task = await rig.LoadAsync();
+        Assert.Empty(task.Reclassifications);
+        Assert.Empty(task.ImplementationRevisions);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task The_freeze_holds_across_the_approval_of_the_revised_WHAT(bool ignored)
+    [InlineData(false, Proposal)]
+    [InlineData(true, Proposal)]
+    [InlineData(false, Delta)]
+    [InlineData(true, Delta)]
+    public async Task A_WHAT_reopened_by_new_evidence_is_revised_in_its_own_files(bool ignored, string later)
     {
-        var rig = await HidingAsync(Proposal, ignored, what: true, how: true);
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-        rig.Signals.RaiseWhat(1, What());
-        await rig.RunAsync();
-        await rig.ApproveWhatAsync();
+        var (rig, result) = await ReclassifiedAsync(ignored, provisional: Design, later);
 
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-        rig.Signals.RaiseHow(2, How());
-        await rig.ContinueAsync(rig.Baselines.Saved[^1].Baseline);
-        await rig.ApproveHowAsync();
+        Assert.Equal(DirectRunStatus.AwaitingWhat, result.Status);
+        Assert.Equal(2, (await rig.LoadAsync()).Gates.Count(g => g.Type == GateType.What));
+    }
 
-        rig.H.Runtime.Enqueue(rig.Writes(Proposal), DirectHarness.DoesNothing());
-        rig.Signals.RaiseReclassification(3, Evidence());
-        rig.Signals.RaiseWhat(4, What());
-        await rig.ContinueAsync(rig.Baselines.Saved[^1].Baseline);
-        await rig.ApproveWhatAsync();
+    [Theory]
+    [InlineData(false, CurrentSpec)]
+    [InlineData(true, CurrentSpec)]
+    [InlineData(true, Source)]
+    public async Task Nothing_else_may_change_after_new_evidence_was_accepted(bool ignored, string later)
+    {
+        var (rig, result) = await ReclassifiedAsync(ignored, provisional: Design, later);
 
-        // Edited while the decision was pending.
-        rig.Write(Proposal, "edited afterwards\n");
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-        rig.Signals.RaiseHow(5, How());
-
-        var result = await rig.ContinueAsync(rig.Baselines.Saved[^1].Baseline);
-
-        Assert.Equal(DirectRunStatus.HowStageViolation, result.Status);
+        Assert.Equal(DirectRunStatus.WhatStageViolation, result.Status);
+        Assert.Single((await rig.LoadAsync()).Gates, g => g.Type == GateType.What);
     }
 
     // ---- the selection ---------------------------------------------------------------------------------------------------
@@ -607,7 +632,6 @@ public sealed class SpecificationAuthoringRunnerTests
 
         Assert.Throws<ArgumentException>(() => rig.H.Definition() with { Specification = new SpecificationLayout() });
         Assert.Throws<ArgumentException>(() => WriteAuthority.SpecificationAuthoring(new SpecificationLayout()));
-        Assert.Null(rig.H.Definition().Specification);
     }
 
     private sealed class PlainWorkspace(FakeWorkspace workspace) : IImplementationStateProvider

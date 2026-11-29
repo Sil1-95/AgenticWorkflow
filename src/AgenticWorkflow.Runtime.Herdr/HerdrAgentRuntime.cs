@@ -223,6 +223,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         if (launch.LaunchProblem?.Invoke() is { } unlaunchable)
             throw new AgentRuntimeException($"profile '{request.Profile}' cannot be launched for {PurposeText(request.Purpose)}: {unlaunchable}");
 
+        launch = launch.For(request);
+
         if (resume is not null)
             ValidateResumable(launch, request, resume);
 
@@ -639,7 +641,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     // ---- IImplementationGuard --------------------------------------------------------------------------------------
 
     public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose)
-        => _profiles.TryGetValue((profile, purpose), out var launch) && launch.Evidence is { Guarded: true };
+        => _profiles.TryGetValue((profile, purpose), out var launch)
+           && (launch.Evidence is { Guarded: true } || launch.KeepingSpecification?.Evidence is { Guarded: true });
 
     public Task SetWriteAuthorityAsync(AgentSessionId session, WriteAuthority authority, CancellationToken cancellationToken = default)
     {
@@ -647,7 +650,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
 
         if (Find(session).Evidence is not { IsGuarded: true } channel)
         {
-            return !authority.IsImplementation
+            return !authority.IsImplementation && authority.RestrictsCommands
                 ? throw new AgentRuntimeException($"session {session} has no workflow channel that could keep it from changing the project")
                 : Task.CompletedTask;
         }

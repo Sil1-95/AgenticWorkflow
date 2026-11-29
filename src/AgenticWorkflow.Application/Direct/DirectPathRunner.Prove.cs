@@ -26,6 +26,11 @@ public sealed partial class DirectPathRunner
     {
         public static StageResult Passed { get; } = new(null, null, DirectRunStatus.Completed, string.Empty);
 
+        /// <summary>Set when the approved WHAT stopped matching the project files: nothing further was judged and its new proposal is asked for.</summary>
+        public ReclassificationStep? Reopened { get; init; }
+
+        public static StageResult ReopenedWhat(ReclassificationStep step) => step.Stop is { } stop ? Stopped(stop) : Passed with { Reopened = step };
+
         public static StageResult Stopped(DirectRunResult stop) => new(stop, null, DirectRunStatus.Completed, string.Empty);
 
         public static StageResult Repair(string prompt, DirectRunStatus unresolvedStatus, string what) => new(null, prompt, unresolvedStatus, what);
@@ -36,13 +41,17 @@ public sealed partial class DirectPathRunner
     /// independent PROVE (when required). Each leaves the work either satisfied, stopped or for the working agent to repair; a repair is verified again and every later stage is
     /// judged afresh by a NEW independent conversation. <paramref name="session"/> is the working agent's live session, or null when a recovered stage runs without one.
     /// </summary>
-    private async Task<StageResult> RunRequiredStagesAsync(RunState run, DirectTaskDefinition definition, AgentSessionId? session, ImplementationState baseline, CancellationToken ct)
+    private async Task<StageResult> RunRequiredStagesAsync(RunState run, DirectTaskDefinition definition, AgentSessionId? session, ImplementationState baseline, int turn, CancellationToken ct)
     {
         var task = run.Snapshot!.Task;
 
         // No implementation is recorded without the contract, so one is never missing here; a review is never spent on work that could not then be proved.
         if (task.IsProofContractMissing)
             return StageResult.Stopped(Build(run, DirectRunStatus.ProofContractMissing, ContractMissingReason(run), run.Snapshot));
+
+        // No judge is started on, and nothing is completed on, an approved WHAT the files no longer say.
+        if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeStages)
+            return StageResult.ReopenedWhat(beforeStages);
 
         if (task.IsReviewDue)
         {
@@ -58,6 +67,9 @@ public sealed partial class DirectPathRunner
 
         if (run.Snapshot!.Task.IsProveDue)
         {
+            if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeProof)
+                return StageResult.ReopenedWhat(beforeProof);
+
             var workingAgentIdentity = await WorkingAgentIdentityAsync(run, session, ct).ConfigureAwait(false);
             var proved = await RunIndependentProofAsync(run, definition, workingAgentIdentity, baseline, ct).ConfigureAwait(false);
 
@@ -68,7 +80,9 @@ public sealed partial class DirectPathRunner
                 return StageResult.Repair(ProofPrompts.Findings(run.Snapshot.Task.CurrentProof!), DirectRunStatus.ProofUnresolved, "the formal proof did not pass");
         }
 
-        return StageResult.Passed;
+        return await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeCompletion
+            ? StageResult.ReopenedWhat(beforeCompletion)
+            : StageResult.Passed;
     }
 
     private static string ContractMissingReason(RunState run)
@@ -190,7 +204,7 @@ public sealed partial class DirectPathRunner
         }
 
         var task = run.Snapshot!.Task;
-        var before = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
         var changed = WorkspaceChanges.Between(runBaseline, before);
         var prompt = ProofPrompts.Prover(task, definition, changed);
 
@@ -221,7 +235,7 @@ public sealed partial class DirectPathRunner
 
             for (var attempt = 1; attempt <= ProverTurns; attempt++)
             {
-                var submitted = await CollectProofSubmissionAsync(run, support, prover, prompt, ct).ConfigureAwait(false);
+                var submitted = await CollectProofSubmissionAsync(run, support, definition, before, prover, prompt, ct).ConfigureAwait(false);
                 if (submitted.Stop is { } stopped)
                     return new ReviewStep(stopped);
 
@@ -279,7 +293,7 @@ public sealed partial class DirectPathRunner
             active.Stop();
 
             // Read-only is checked, never assumed: the workspace must be exactly what it was when the prover started.
-            var after = await ObserveAsync(definition, ct).ConfigureAwait(false);
+            var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
             if (WorkspaceChanges.Any(before, after))
             {
                 var paths = WorkspaceChanges.Between(before, after);
@@ -336,8 +350,17 @@ public sealed partial class DirectPathRunner
     /// interaction or more than one submission in a turn ends the run with nothing recorded. Nothing is read from the terminal or a transcript. No submission is returned as
     /// null: the caller decides whether one reminder remains.
     /// </summary>
-    private async Task<ProofSubmissionResult> CollectProofSubmissionAsync(RunState run, AgentClarificationSupport support, AgentSessionId prover, string prompt, CancellationToken ct)
+    private async Task<ProofSubmissionResult> CollectProofSubmissionAsync(
+        RunState run,
+        AgentClarificationSupport support,
+        DirectTaskDefinition definition,
+        ImplementationState before,
+        AgentSessionId prover,
+        string prompt,
+        CancellationToken ct)
     {
+        await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
+
         run.Phase = Phases.Sending;
         var turnNumber = await _runtime.SendTurnAsync(prover, prompt, ct).ConfigureAwait(false);
 
@@ -349,6 +372,7 @@ public sealed partial class DirectPathRunner
             return new ProofSubmissionResult(await EndStageWaitAsync(run, prover, nativeStop).ConfigureAwait(false), null);
 
         outcome = followed.Outcome;
+        await SettleEndedReadOnlyTurnAsync(run, definition, before, outcome, ct).ConfigureAwait(false);
 
         if (outcome.Status != AgentTurnStatus.Done)
         {

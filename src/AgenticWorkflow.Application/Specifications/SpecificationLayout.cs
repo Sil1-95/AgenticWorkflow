@@ -1,4 +1,7 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Specifications;
 
 namespace AgenticWorkflow.Application.Specifications;
 
@@ -31,6 +34,8 @@ public sealed class SpecificationLayout
     /// <summary>Characters no segment may hold: separators, drive and stream markers, wildcards and what Windows refuses in a name.</summary>
     private const string ForbiddenCharacters = "/\\:*?\"<>|";
 
+    private const string TaskChangePrefix = "aw-";
+
     private readonly string[] _rootSegments;
 
     /// <param name="root">The workspace-relative directory the specifications are in. It may never be the workspace itself, leave it, or lie in a reserved directory.</param>
@@ -46,6 +51,33 @@ public sealed class SpecificationLayout
         ActiveChange = activeChange;
     }
 
+    /// <summary>
+    /// The layout the controller reserves for a task: the default root and a change of its own, named by the task's immutable identity, so that it is the same for
+    /// the task in every process and no two tasks of a project share one. Nothing is created in the project by naming it, and it takes effect only once the task
+    /// has a WHAT stage (<see cref="InForceFor"/>).
+    /// </summary>
+    public static SpecificationLayout ForTask(TaskId taskId) => new(DefaultRoot, $"{TaskChangePrefix}{taskId.Value:N}");
+
+    /// <summary>The layout of a recorded change.</summary>
+    public static SpecificationLayout For(SpecificationChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        return new SpecificationLayout(change.Root, change.Change);
+    }
+
+    /// <summary>
+    /// This layout once <paramref name="task"/> has a WHAT stage (required from its start, opened by new evidence, or proposed earlier in its history), and null
+    /// until then. Without one nothing about specifications applies to the task: its files are not listed or judged apart, nothing is recorded about them and no
+    /// authority to write them exists. A stage never disappears, so a layout in force stays in force.
+    /// </summary>
+    public SpecificationLayout? InForceFor(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.HasWhatStage ? this : null;
+    }
+
     /// <summary>How names of files are compared: as the file system does, without regard to case on Windows.</summary>
     public static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
@@ -53,6 +85,43 @@ public sealed class SpecificationLayout
     public string Root { get; }
 
     public string? ActiveChange { get; }
+
+    /// <summary>The identity of this layout's active change, as it is recorded. Throws <see cref="InvalidOperationException"/> when the layout has none.</summary>
+    public SpecificationChange Change => ActiveChange is { } change
+        ? new SpecificationChange(Root, change)
+        : throw new InvalidOperationException("The specification layout names no active change.");
+
+    /// <summary>Whether <paramref name="change"/> is this layout's active one.</summary>
+    public bool Is(SpecificationChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        return SameName(Root, change.Root) && ActiveChange is not null && SameName(ActiveChange, change.Change);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="relativePath"/> is controller-owned for a task with a WHAT once implementation is permitted: anything under current truth, whatever
+    /// it is called, and the active change's proposal, specifications and metadata. Its design and work list are not.
+    /// </summary>
+    public bool IsApprovedWhatOrCurrentTruth(string relativePath)
+    {
+        ArgumentNullException.ThrowIfNull(relativePath);
+
+        return IsCurrentTruth(relativePath)
+               || Classify(relativePath) is SpecificationArtifactRole.ChangeProposal or SpecificationArtifactRole.ChangeWhat or SpecificationArtifactRole.ChangeMetadata;
+    }
+
+    /// <summary>Whether <paramref name="relativePath"/> is under current truth, whatever it is called.</summary>
+    public bool IsCurrentTruth(string relativePath)
+    {
+        ArgumentNullException.ThrowIfNull(relativePath);
+
+        var segments = relativePath.Split('/');
+
+        return segments.Length > _rootSegments.Length + 1
+               && _rootSegments.Zip(segments).All(pair => SameName(pair.First, pair.Second))
+               && SameName(segments[_rootSegments.Length], SpecsDirectory);
+    }
 
     /// <summary>The workspace-relative directories under which every artifact of this layout lies.</summary>
     public IReadOnlyList<string> ArtifactDirectories => ActiveChange is null

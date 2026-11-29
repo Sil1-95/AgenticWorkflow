@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\AgenticWorkflow.Core.Tests\WhatTestData.cs" Link="WhatTestData.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AgenticWorkflow.Application\AgenticWorkflow.Application.csproj" />
     <ProjectReference Include="..\..\src\AgenticWorkflow.Core\AgenticWorkflow.Core.csproj" />
     <ProjectReference Include="..\..\src\AgenticWorkflow.Persistence.Sqlite\AgenticWorkflow.Persistence.Sqlite.csproj" />

@@ -37,7 +37,7 @@ public sealed class NoChangeRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(DirectTaskDefinition? definition = null)
             => Runner().RunAsync(Fixture.TaskOne, definition ?? H.Definition());
@@ -77,7 +77,7 @@ public sealed class NoChangeRunnerTests
     private static DirectTaskDefinition WithoutChecks(DirectHarness h)
     {
         var good = h.Definition();
-        return new DirectTaskDefinition(good.Objective, good.WorkspacePath, good.PrimaryProfile, good.Scope, [], good.MaxAgentTurns);
+        return new DirectTaskDefinition(good.Objective, good.WorkspacePath, good.PrimaryProfile, good.Scope, [], good.MaxAgentTurns) { Specification = good.Specification };
     }
 
     private static void AssertNeverSucceeded(Rig rig, WorkflowTask task)

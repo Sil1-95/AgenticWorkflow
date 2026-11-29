@@ -15,7 +15,7 @@ export const binding = (role, profile, harness, model = null, reasoning = null) 
 
 export function task(overrides = {}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     taskId: TASK_ID,
     intent: "Add a retry to the uploader",
     createdAt: "2026-01-01T10:00:00Z",
@@ -47,7 +47,7 @@ export function task(overrides = {}) {
     recovery: null,
     bindings: [binding("primary", "claude-default", "claude-code")],
     missingBindings: [],
-    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/.aw/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, unavailable: [] },
+    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/.aw/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, whatFiles: null, unavailable: [] },
     ...overrides,
   };
 }
@@ -78,7 +78,19 @@ export const clarifyTask = (o = {}) =>
     ...o,
   });
 
-export const WHAT = { objective: "Retry failed uploads", requiredBehavior: "Retry 3 times", scope: "uploader only", constraints: null, nonGoals: null, acceptanceConditions: "tests pass", rationale: "flaky network", contentHash: "hash-what-1", turn: 1 };
+export const WHAT = {
+  root: "openspec",
+  change: "aw-1",
+  identity: "what-sha256:abc",
+  artifacts: [
+    { path: "openspec/changes/aw-1/proposal.md", role: "change_proposal", textDigest: "text-sha256:p", bytesDigest: "sha256:p" },
+    { path: "openspec/changes/aw-1/specs/uploader/spec.md", role: "change_what", textDigest: "text-sha256:d", bytesDigest: "sha256:d" },
+  ],
+  summary: "Retry failed uploads",
+  decisions: [{ choice: "Retry 3 times?", artifact: "openspec/changes/aw-1/proposal.md", section: "What Changes" }],
+  contentHash: "hash-what-1",
+  turn: 1,
+};
 export const HOW = { strategy: "Wrap the call in a retry loop", components: "Uploader", dataAndControlFlow: null, compatibility: null, risksAndTradeoffs: "latency", verificationApproach: null, rationale: "simple", contentHash: "hash-how-1", turn: 1 };
 
 export const whatTask = (o = {}) =>

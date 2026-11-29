@@ -106,6 +106,29 @@ public static class WhatStageBlock
 }
 
 /// <summary>
+/// The BLOCKED recorded when an agent changed specification files that are the controller's while it was implementing: current specifications, or the files of an
+/// approved WHAT. Nothing is absorbed or reverted. Like <see cref="WhatStageBlock"/> it is not recoverable work.
+/// </summary>
+public static class SpecificationBlock
+{
+    /// <summary>What the reason of the RUNNING to BLOCKED transition starts with. Part of the persisted history: do not change it.</summary>
+    public const string BlockedReasonPrefix = "Specification files violated";
+
+    private const int CauseLimit = 240;
+
+    public static string BlockedReason(string cause)
+        => $"{BlockedReasonPrefix}: {BoundedText.Line(cause, CauseLimit)} "
+           + "No implementation was recorded for that turn. Nothing is working on this run and no in-place recovery command is available; the working tree keeps what the agent did.";
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
 /// The BLOCKED recorded when the HOW stage was broken: the task needs a human-approved HOW before any implementation, and the agent changed the workspace
 /// without one or finished without proposing one. Not recoverable work, exactly as for <see cref="WhatStageBlock"/>: no human decision is pending and
 /// <c>aw continue</c> refuses it.

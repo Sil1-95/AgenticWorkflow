@@ -38,8 +38,8 @@ public static class WorkspaceChanges
     }
 
     /// <summary>
-    /// The paths of <see cref="Between"/> that <paramref name="authority"/> does not cover. Under <see cref="WriteAuthority.Implementation"/> there are none: the
-    /// rules of execution judge those.
+    /// The paths of <see cref="Between"/> that <paramref name="authority"/> does not cover. Under implementation authority the rules of execution judge the
+    /// changes, so only controller-owned specification files are listed (none under <see cref="WriteAuthority.Implementation"/>).
     /// <para>
     /// Under specification authoring a change is covered only when the authority permits the path and the two observations show nothing but an artifact there: at
     /// least one of them lists it, and the other lists it or shows no file. A deletion is therefore recognised from the earlier list, never from the deleted name.
@@ -50,10 +50,13 @@ public static class WorkspaceChanges
     {
         ArgumentNullException.ThrowIfNull(authority);
 
-        if (authority.IsImplementation)
+        if (authority.IsUnrestricted)
             return [];
 
         var changed = Between(before, after);
+
+        if (authority.IsImplementation)
+            return changed.Where(path => path != RepositoryHistory && !authority.Permits(path)).ToList();
 
         if (authority.Authoring is not { } layout || !Lists(before, layout) || !Lists(after, layout))
             return changed;
@@ -81,12 +84,18 @@ public static class WorkspaceChanges
         return state.Fingerprint == implementation && state.SpecificationIdentity == specification;
     }
 
-    /// <summary>Whether the workspace is exactly the one <paramref name="recorded"/> records.</summary>
+    /// <summary>
+    /// Whether the workspace is exactly the one <paramref name="recorded"/> records. A revision recorded before the task had a WHAT stage lists no specification
+    /// files, so it is the implementation alone that says.
+    /// </summary>
     public static bool IsAt(ImplementationState state, ImplementationRevision recorded)
     {
+        ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(recorded);
 
-        return IsAt(state, recorded.Fingerprint, recorded.Specification);
+        return recorded.Specification is null
+            ? state.Fingerprint == recorded.Fingerprint
+            : IsAt(state, recorded.Fingerprint, recorded.Specification);
     }
 
     /// <summary>

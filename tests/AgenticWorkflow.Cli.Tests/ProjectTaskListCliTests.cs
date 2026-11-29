@@ -6,6 +6,7 @@ using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Cli.Tests;
 
@@ -38,7 +39,7 @@ public sealed class ProjectTaskListCliTests : IDisposable
     {
         var id = new TaskId(Guid.NewGuid());
         var created = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(++_runs);
-        var settings = ProjectResolver.Resolve(_harness.Workspace, _harness.Workspace).Settings with { Workspace = workspace };
+        var settings = ProjectResolver.Resolve(_harness.Workspace, _harness.Workspace).Settings with { Workspace = workspace, Specification = SpecificationLayout.ForTask(id) };
         new RunStore(_harness.Home).Create(id, new RunMetadata(RunMetadata.CurrentVersion, id.ToString(), workspace, created, ProjectConfigLocation.Of(workspace), "0"), settings);
 
         return id.Value.ToString("D");

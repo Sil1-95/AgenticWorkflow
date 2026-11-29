@@ -1,5 +1,6 @@
 using System.Text;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Reviews;
@@ -17,7 +18,7 @@ internal static class RolePrompts
 {
     /// <summary>Appended to what a resumed Primary is told where the task requires delegation: the work it asks for is done by a Worker.</summary>
     private const string DelegatingDirective =
-        $"This task requires delegated execution: do not create, edit or delete any file. Where this asks you to implement, repair or continue the work, delegate it instead: once everything the task requires is approved, call the {AgentDelegationSignal.ToolName} tool once with a brief, then stop.";
+        $"This task requires delegated execution: implement nothing yourself; the only files you may write are specification files you are asked to write. Where this asks you to implement, repair or continue the work, delegate it instead: once everything the task requires is approved, call the {AgentDelegationSignal.ToolName} tool once with a brief, then stop.";
 
     /// <summary><paramref name="delta"/> as a resumed Primary is sent it, with the rule its task imposes.</summary>
     public static string WithDirective(PromptAudience audience, string delta)
@@ -97,10 +98,10 @@ internal static class RolePrompts
     /// What a resumed Primary is sent for pending work: the delta it would be sent anyway, attributed truthfully when it was the Worker who asked or reported, with
     /// a handback it has not acted on, and followed by the rule its task imposes.
     /// </summary>
-    public static string ForPrimary(WorkflowTask task, PendingHumanInput input, string delta, bool recovering, PromptAudience audience)
+    public static string ForPrimary(WorkflowTask task, PendingHumanInput input, string delta, SpecificationLayout? layout, bool recovering, PromptAudience audience)
     {
-        if (input.Reclassification is { } reported && WasWorking(task, reported.PriorSemanticRevisionId))
-            return WithDirective(audience, WorkerReclassified(reported, recovering));
+        if (input.Reclassification is { Origin: ReclassificationOrigin.Agent } reported && WasWorking(task, reported.PriorSemanticRevisionId))
+            return WithDirective(audience, WorkerReclassified(reported, layout, recovering));
 
         var askedByWorker = input.Kind == HumanInputKind.Clarification
             && task.Gates.FirstOrDefault(g => g.Id == input.Decision!.GateId) is { } gate
@@ -136,7 +137,7 @@ internal static class RolePrompts
     }
 
     /// <summary>The turn sent to the Primary when its Worker reported new evidence: the evidence itself, which the Primary has not seen, and what it invalidated.</summary>
-    public static string WorkerReclassified(Reclassification reclassification, bool recovering = false)
+    public static string WorkerReclassified(Reclassification reclassification, SpecificationLayout? layout, bool recovering = false)
     {
         var text = new StringBuilder();
 
@@ -151,14 +152,14 @@ internal static class RolePrompts
         text.AppendLine(">>>");
         text.AppendLine($"Its reason: {reclassification.Reason.Trim()}");
         text.AppendLine();
-        text.Append(DirectPathPrompts.ReclassificationConsequences(reclassification));
+        text.Append(DirectPathPrompts.ReclassificationConsequences(reclassification, layout));
 
         return text.ToString();
     }
 
     /// <summary>The turn sent when a Primary that must delegate ended a turn that left nothing to approve without delegating.</summary>
     public static string DelegationReminder()
-        => $"You finished without delegating execution, so nothing is being done. This task requires delegated execution: do not create, edit or delete any file. Call the {AgentDelegationSignal.ToolName} tool now, once, with a brief for the Worker (even if you expect little or no change), then stop. If something must still be asked or approved first, use the matching workflow signal instead. Only if a Worker already handed the work back with evidence that no project change is required, and you agree, conclude it with {AgentNoChangeSignal.ToolName}.";
+        => $"You finished without delegating execution, so nothing is being done. This task requires delegated execution: implement nothing and change no file yourself. Call the {AgentDelegationSignal.ToolName} tool now, once, with a brief for the Worker (even if you expect little or no change), then stop. If something must still be asked or approved first, use the matching workflow signal instead. Only if a Worker already handed the work back with evidence that no project change is required, and you agree, conclude it with {AgentNoChangeSignal.ToolName}.";
 
     /// <summary>The one reminder sent to a Worker whose turn ended with nothing changed: the task-level conclusion is not its to draw.</summary>
     public static string WorkerLeftUnchanged()
@@ -174,8 +175,8 @@ internal static class RolePrompts
 
     private static void AppendApprovedStages(StringBuilder text, WorkflowTask task)
     {
-        if (task.WhatApproved && task.LatestWhatGate?.What is { } what)
-            AppendBlock(text, "Approved WHAT:", WhatText.Render(what));
+        if (task.ApprovedWhat is { } what)
+            AppendBlock(text, "Approved WHAT:", WhatText.Anchor(what, forWork: true));
 
         if (task.HowApproved && task.LatestHowGate?.How is { } how)
             AppendBlock(text, "Approved HOW:", HowText.Render(how));

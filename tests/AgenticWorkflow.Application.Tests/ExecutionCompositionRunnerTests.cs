@@ -92,6 +92,7 @@ public sealed class ExecutionCompositionRunnerTests
 
             return new DirectTaskDefinition(good.Objective, good.WorkspacePath, new ProfileId(Primary), good.Scope, good.Checks, maxTurns)
             {
+                Specification = good.Specification,
                 WorkerProfile = Worker is null ? null : new ProfileId(Worker),
             };
         }
@@ -106,7 +107,7 @@ public sealed class ExecutionCompositionRunnerTests
                 options: null,
                 evidence: null,
                 new AgentConversationSupport(Conversations, PrimaryStore) { WorkerStore = WorkerStore },
-                new AgentClarificationSupport(Signals, Baselines),
+                new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns),
                 guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns));
@@ -139,6 +140,8 @@ public sealed class ExecutionCompositionRunnerTests
             proverProfile: proverProfile,
             strategy: strategy);
 
+        WhatFixtures.Seed(h.Workspace);
+
         h.Snapshot = (await h.Service.BindRoleAsync(h.Snapshot, DirectPathRoles.Primary, Profile(primary), Fixture.Launch)).Snapshot;
 
         if (worker is not null)
@@ -156,8 +159,7 @@ public sealed class ExecutionCompositionRunnerTests
     /// <summary>What a Primary that must delegate sends: a brief alone, the reason being the person's.</summary>
     private static AgentDelegationSignal ForcedDelegation(string brief = Brief) => new(brief);
 
-    private static AgentWhatSignal What()
-        => new("Rename the method.", "GetFood() replaces GetMeal().", "src and tests.", null, null, "Tests pass.", "The name is user visible.");
+    private static AgentWhatSignal What() => WhatFixtures.Signal();
 
     private static AgentHowSignal How()
         => new("Rename in place.", "Greeting and its tests.", null, null, "Callers must follow.", null, "Two strategies are plausible.");
@@ -940,7 +942,9 @@ public sealed class ExecutionCompositionRunnerTests
         Assert.Equal(AgentSessionPurpose.Primary, resume.Request.Purpose);
         Assert.Contains("delegate_execution", rig.Prompt(3), StringComparison.Ordinal);
         Assert.Contains("Approved WHAT:", rig.Prompt(4), StringComparison.Ordinal);
-        Assert.Contains("GetFood() replaces GetMeal().", rig.Prompt(4), StringComparison.Ordinal);
+        Assert.Contains(task.Task.PendingGate!.What!.Artifacts.Identity.Value, rig.Prompt(4), StringComparison.Ordinal);
+        Assert.Contains(WhatFixtures.Delta, rig.Prompt(4), StringComparison.Ordinal);
+        Assert.DoesNotContain("The method SHALL be GetFood().", rig.Prompt(4), StringComparison.Ordinal);
     }
 
     // ---- no project change ---------------------------------------------------------------------------------------------------------------

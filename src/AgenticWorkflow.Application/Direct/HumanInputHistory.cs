@@ -19,8 +19,8 @@ namespace AgenticWorkflow.Application.Direct;
 internal static class HumanInputHistory
 {
     /// <summary>
-    /// The most characters the rendered history may take. Bounded input (feedback 2000, answer 2000, question and reason 500 each, a WHAT proposal 6000 at most and
-    /// typically far less) makes this a few rounds. A history that does not fit is refused, never cut.
+    /// The most characters the rendered history may take. Bounded input (feedback 2000, answer 2000, question and reason 500 each, a HOW proposal bounded and
+    /// typically far smaller; a WHAT is only referred to, never repeated) makes this a few rounds. A history that does not fit is refused, never cut.
     /// </summary>
     public const int MaxCharacters = 12_000;
 
@@ -117,10 +117,8 @@ internal static class HumanInputHistory
 
             if (entry.Kind == HumanInputKind.WhatApproved)
             {
-                builder.AppendLine($"{i + 1}. Human approved the WHAT {proposed} (semantic revision {entry.Revision}). The approved WHAT:");
-                builder.AppendLine("<<<");
-                builder.AppendLine(entry.What is null ? string.Empty : WhatText.Render(entry.What));
-                builder.AppendLine(">>>");
+                // The specification is in the project's files; what is in force is anchored separately, and an earlier version is never replayed.
+                builder.AppendLine($"{i + 1}. Human approved the WHAT {proposed} (semantic revision {entry.Revision}){SetOf(entry)}.");
                 continue;
             }
 
@@ -143,11 +141,7 @@ internal static class HumanInputHistory
             }
             else if (entry.Kind == HumanInputKind.WhatChangesRequested)
             {
-                builder.AppendLine($"{i + 1}. Human sent the WHAT {proposed} back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
-                builder.AppendLine("<<<");
-                builder.AppendLine(entry.What is null ? string.Empty : WhatText.Render(entry.What));
-                builder.AppendLine(">>>");
-                builder.AppendLine("   Feedback, verbatim:");
+                builder.AppendLine($"{i + 1}. Human sent the WHAT {proposed} back for changes (semantic revision {entry.Revision}){SetOf(entry)}. Feedback, verbatim:");
             }
             else if (entry.Kind == HumanInputKind.Clarification)
             {
@@ -169,6 +163,9 @@ internal static class HumanInputHistory
         text = builder.ToString().TrimEnd();
         return text.Length <= MaxCharacters;
     }
+
+    private static string SetOf(Entry entry)
+        => entry.What is { } what ? $": the files of {what.Artifacts.Change.Directory} as {what.Artifacts.Identity}" : string.Empty;
 
     internal sealed record Entry(HumanInputKind Kind, int Revision, string Text, ClarificationRequest? Question, WhatProposal? What = null, HowProposal? How = null, Reclassification? Reclassification = null);
 }

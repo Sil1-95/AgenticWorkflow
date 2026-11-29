@@ -39,9 +39,9 @@ public sealed class PiHarnessTests : IDisposable
     private ClaudeEvidenceOptions Options(string? hook = null)
         => new() { HookExecutable = hook ?? _hookExe, EvidenceRoot = Path.Combine(_root, "evidence"), OfferClarification = true, OfferWhat = true, OfferHow = true, OfferReclassification = true, OfferReviewRequest = true, OfferProveRequest = true };
 
-    private AgentLaunchProfile PiProfile(string? model = Model, string? reasoning = "low", TimeSpan? reportTimeout = null, string? hook = null, bool readOnly = false)
+    private AgentLaunchProfile PiProfile(string? model = Model, string? reasoning = "low", TimeSpan? reportTimeout = null, string? hook = null, PiToolSet tools = PiToolSet.All)
     {
-        var profile = PiLaunch.Profile(Profile, Program, Options(hook), model: model, reasoning: reasoning, readOnly: readOnly);
+        var profile = PiLaunch.Profile(Profile, Program, Options(hook), model: model, reasoning: reasoning, tools: tools);
 
         if (reportTimeout is null)
             return profile;
@@ -75,11 +75,20 @@ public sealed class PiHarnessTests : IDisposable
     [Fact]
     public void A_reviewer_or_prover_gets_the_read_only_built_in_tools_and_nothing_that_edits_or_runs_commands()
     {
-        var argv = PiProfile(readOnly: true).Argv;
+        var argv = PiProfile(tools: PiToolSet.ReadOnly).Argv;
 
         Assert.Equal(["--tools", "read,grep,find,ls"], argv.SkipWhile(a => a != "--tools").ToArray());
         Assert.DoesNotContain("bash", string.Join(' ', argv));
         Assert.DoesNotContain("edit", string.Join(' ', argv.SkipWhile(a => a != "--tools")));
+    }
+
+    [Fact]
+    public void A_Primary_that_must_delegate_gets_the_file_tools_and_nothing_that_runs_commands()
+    {
+        var argv = PiProfile(tools: PiToolSet.ReadAndWriteFiles).Argv;
+
+        Assert.Equal(["--tools", "read,grep,find,ls,write,edit"], argv.SkipWhile(a => a != "--tools").ToArray());
+        Assert.DoesNotContain("bash", string.Join(' ', argv));
     }
 
     [Theory]

@@ -142,6 +142,10 @@ When the workflow needs you, the task shows a **gate** in the cockpit. Read what
 
 An approval applies to exactly what you were shown; if the proposal changed meanwhile, the cockpit refuses the decision and refreshes. Typed text is never an approval.
 
+A **WHAT** is written as [files in your project](concepts.md#the-what-as-project-files), under `openspec/`. The card shows the decisions you are asked to take and the files your approval
+binds: read them (in your editor, with **Read the specification files**, or with `aw spec show <run-id> --all`) before approving. If they change afterwards, the approval no longer holds and
+you are asked again, and nothing that rests on it can be approved or accepted meanwhile. A task without a WHAT stage creates no such files and observes nothing under `openspec/`.
+
 ## 8. Answer the agent's own prompts
 
 Claude Code or Pi may itself need you: a permission, a "trust this folder", a login. That is a **native prompt**, not a workflow gate. The task card shows it, and **Go to agent** takes you to the

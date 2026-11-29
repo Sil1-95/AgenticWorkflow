@@ -21,7 +21,7 @@ public sealed class TaskReadModelTests
 
     private static VerificationCheckResult Fail() => new(new VerificationCheckId("tests"), VerificationOutcome.Failed, "broken", 1);
 
-    private static WhatProposal What() => new("Rename GetMeal() to GetFood().", "GetFood() behaves as GetMeal() did.", "src/ and tests/.", null, null, "The tests pass.", "Two readings are plausible.", 1);
+    private static WhatProposal What() => WhatFixtures.Offer();
 
     private static HowProposal How() => new("Rename with the IDE refactoring.", "Meal.cs and its callers.", null, null, "A reflection caller would be missed.", null, "A strategy is worth a decision.", 1);
 

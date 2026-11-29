@@ -273,7 +273,8 @@ public sealed class ClaudeHowTests : IDisposable
         }));
         await RunHook(channel, Payload(channel.SessionId, new Dictionary<string, object?>
         {
-            ["objective"] = "o", ["required_behavior"] = "b", ["scope"] = "s", ["acceptance_conditions"] = "c", ["rationale"] = "r",
+            ["base_specs"] = Array.Empty<string>(),
+            ["decisions"] = new[] { new Dictionary<string, object?> { ["decision"] = "Ship it?", ["artifact"] = "openspec/changes/c/proposal.md" } },
         }, tool: WhatFull, id: "toolu_w"));
         await RunHook(channel, Payload(channel.SessionId, id: "toolu_h2"));
 

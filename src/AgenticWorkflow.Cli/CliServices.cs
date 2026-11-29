@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.Runtime;
@@ -44,6 +45,9 @@ internal sealed class CliServices
     public required ICommandTrust CommandTrust { get; init; }
 
     public required IImplementationStateProvider Workspace { get; init; }
+
+    /// <summary>The specification files of a workspace, read by the same provider that observes it, so both always describe the same tree.</summary>
+    public ISpecificationDocumentReader SpecificationDocuments => (ISpecificationDocumentReader)Workspace;
 
     public required IClock Clock { get; init; }
 

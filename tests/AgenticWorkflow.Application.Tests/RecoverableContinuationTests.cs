@@ -67,7 +67,7 @@ public sealed class RecoverableContinuationTests
         var first = await rig.RunAsync();
         Assert.Equal(DirectRunStatus.AwaitingAcceptance, first.Status);
 
-        rig.Baseline = await rig.H.Workspace.CaptureAsync(@"C:\fixture");
+        rig.Baseline = await rig.H.CaptureAsync();
         await rig.H.Service.RequestChangesAsync(first.Task!, first.Task!.Task.PendingGate!.Id, Feedback);
 
         return rig;
@@ -168,7 +168,7 @@ public sealed class RecoverableContinuationTests
         Assert.Equal(DirectRunStatus.Completed, done.Status);
         Assert.Equal(0, rig.Events<GateOpened>());
 
-        rig.Baseline = await rig.H.Workspace.CaptureAsync(@"C:ixture");
+        rig.Baseline = await rig.H.CaptureAsync();
         var refused = await rig.ContinueAsync();
         Assert.Equal(DirectRunStatus.Rejected, refused.Status);
         Assert.Equal(WorkflowState.Completed, (await rig.LoadAsync()).WorkflowState);

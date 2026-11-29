@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core.Roles;
@@ -22,23 +23,21 @@ public sealed record AgentClarificationSignal(string Question, string Reason)
     public const string ToolName = "request_clarification";
 }
 
+/// <summary>One decision of a WHAT proposal as the agent wrote it: what is to be decided, the specification file that states it and, optionally, the section.</summary>
+public sealed record AgentWhatDecision(string Decision, string Artifact, string? Section = null);
+
 /// <summary>
-/// The agent deliberately proposed the WHAT of the task: a structured statement of what is to be achieved, which a human approves before anything is
-/// implemented. Every member is display text bounded by Core when the gate is opened (<c>WhatProposal</c>); none is authority. It is a distinct signal from
-/// <see cref="AgentClarificationSignal"/>: a question asks for missing information, a proposal asks for approval of a contract.
+/// The agent says the WHAT it wrote in the task's change files is ready for a person to approve. It names the current specifications that are relevant to it
+/// (<see cref="BaseSpecs"/>) and the decisions that are the person's to make. It carries no specification text and no identity of any file: the controller reads
+/// the files and computes those itself. Every member is bounded and checked when the gate is opened; none is authority. It is a distinct signal from
+/// <see cref="AgentClarificationSignal"/>: a question asks for missing information, a proposal asks for approval of a specification.
 /// </summary>
-public sealed record AgentWhatSignal(
-    string Objective,
-    string RequiredBehavior,
-    string Scope,
-    string? Constraints,
-    string? NonGoals,
-    string AcceptanceConditions,
-    string Rationale)
+public sealed record AgentWhatSignal(IReadOnlyList<string> BaseSpecs, string? Summary, IReadOnlyList<AgentWhatDecision> Decisions)
 {
     /// <summary>
     /// The name of the capability as the agent sees it. Part of the provider-neutral contract: a runtime must expose a tool of exactly this name (under whatever
-    /// prefix its own harness adds), taking the members of this record, and the direct-path instructions refer to it by this name.
+    /// prefix its own harness adds), taking a <c>base_specs</c> list, an optional <c>summary</c> and a <c>decisions</c> list of <c>decision</c>, <c>artifact</c> and
+    /// optional <c>section</c>, and the direct-path instructions refer to it by this name.
     /// </summary>
     public const string ToolName = "propose_what";
 }
@@ -271,5 +270,8 @@ public interface IContinuationBaselineSink
     Task SaveAsync(TaskId task, GateId gate, ImplementationState baseline, CancellationToken cancellationToken = default);
 }
 
-/// <summary>The optional agent-signal capabilities bundled for the runner (the CLARIFY question, the WHAT proposal and the HOW proposal): how a signal arrives, and where the baseline of the wait is kept.</summary>
-public sealed record AgentClarificationSupport(IAgentSignalSource Signals, IContinuationBaselineSink Baselines);
+/// <summary>
+/// The optional agent-signal capabilities bundled for the runner (the CLARIFY question, the WHAT proposal and the HOW proposal): how a signal arrives, and what
+/// the controller keeps outside the process for it, which is the baseline of a wait, the files a WHAT offered and the start of a turn not yet judged.
+/// </summary>
+public sealed record AgentClarificationSupport(IAgentSignalSource Signals, IContinuationBaselineSink Baselines, IWhatSnapshotStore Snapshots, IUnjudgedTurnStore UnjudgedTurns);

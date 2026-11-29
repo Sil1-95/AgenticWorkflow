@@ -221,6 +221,17 @@ export class AwClient {
     return projectReply(result, () => (result.code === EXIT.stale ? { kind: KIND.stale, code: "commands_changed" } : { kind: KIND.refused, code: "trust_refused" }));
   }
 
+  /** One file of the WHAT a gate offered, from the task's preserved copy: `aw spec show` answers with the text itself, not a JSON document. */
+  async showSpecification(taskId, gateId, artifact) {
+    let result;
+    try {
+      result = await this.exec(this.awPath, ["spec", "show", taskId, "--gate", gateId, "--artifact", artifact], { timeout: 60000 });
+    } catch (error) {
+      return { ok: false, error: classifyExecFailure(error, this.awPath) };
+    }
+    return result.code === 0 ? { ok: true, value: String(result.stdout ?? "") } : interpret(result);
+  }
+
   describeNativeSession(taskId) {
     return this.#run(["attach", taskId, "--describe"], 30000);
   }

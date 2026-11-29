@@ -4,6 +4,7 @@ using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Execution.Local;
+using AgenticWorkflow.Runtime.Herdr.Pi;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
@@ -46,7 +47,7 @@ public sealed class NoChangeCliTests
     [InlineData(ExecutionStrategy.Adaptive)]
     [InlineData(ExecutionStrategy.PrimaryOnly)]
     [InlineData(ExecutionStrategy.DelegateExecution)]
-    public void The_real_runtime_gives_the_conclusion_tool_and_the_lock_to_the_Primary_alone(ExecutionStrategy strategy)
+    public void The_real_runtime_gives_the_conclusion_tool_to_the_Primary_alone_and_guards_the_roles_that_write(ExecutionStrategy strategy)
     {
         using var harness = NewHarness(acceptance: "human");
         var factory = new HerdrAgentRuntimeFactory(AppContext.BaseDirectory, new ExecutableLocator(_ => null));
@@ -56,7 +57,29 @@ public sealed class NoChangeCliTests
 
         Assert.True(primary.OfferNoChange);
         Assert.True(primary.Guarded);
-        Assert.All([DirectPathRoles.WorkerRoleId, DirectPathRoles.ReviewerRoleId, DirectPathRoles.ProverRoleId], role =>
+
+        // Without specification files in force a Primary that must delegate only reads, and the Worker is held back by nothing.
+        var delegating = strategy == ExecutionStrategy.DelegateExecution;
+        Assert.Equal(delegating ? PiToolSet.ReadOnly : PiToolSet.All, factory.SessionOf(settings, DirectPathRoles.PrimaryRoleId, strategy).PiTools);
+
+        // With them in force a delegating Primary writes the files and runs nothing in Pi, and the Worker is guarded so that it leaves them alone.
+        Assert.Equal(delegating ? PiToolSet.ReadAndWriteFiles : PiToolSet.All, factory.SessionOf(settings, DirectPathRoles.PrimaryRoleId, strategy, keepsSpecification: true).PiTools);
+        Assert.True(factory.SessionOf(settings, DirectPathRoles.PrimaryRoleId, strategy, keepsSpecification: true).Evidence.Guarded);
+        Assert.True(factory.SessionOf(settings, DirectPathRoles.WorkerRoleId, strategy, keepsSpecification: true).Evidence.Guarded);
+
+        Assert.All([false, true], keeps =>
+        {
+            Assert.Equal(PiToolSet.All, factory.SessionOf(settings, DirectPathRoles.WorkerRoleId, strategy, keeps).PiTools);
+            Assert.All(
+                [DirectPathRoles.ReviewerRoleId, DirectPathRoles.ProverRoleId],
+                role => Assert.Equal(PiToolSet.ReadOnly, factory.SessionOf(settings, role, strategy, keeps).PiTools));
+        });
+
+        var worker = factory.SessionOf(settings, DirectPathRoles.WorkerRoleId, strategy).Evidence;
+
+        Assert.False(worker.OfferNoChange);
+        Assert.False(worker.Guarded);
+        Assert.All([DirectPathRoles.ReviewerRoleId, DirectPathRoles.ProverRoleId], role =>
         {
             var evidence = factory.SessionOf(settings, role, strategy).Evidence;
             Assert.False(evidence.OfferNoChange);

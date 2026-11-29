@@ -165,7 +165,7 @@ public sealed class ReviewTests
     public void A_request_for_REVIEW_is_additive_it_creates_no_semantic_revision_and_invalidates_nothing()
     {
         var stream = NewStream(review: false, what: true, how: true);
-        var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), new WhatProposal("Retries on 429.", "A failed import is retried.", "The importer only.", null, null, "A 429 is retried.", "Two policies are plausible.", 1), At(1));
+        var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), WhatTestData.Offer(), At(1));
         stream.ApproveWhat(what.Id, At(2));
         var revisionBefore = stream.State.CurrentSemanticRevisionId;
         var revisionsBefore = stream.State.SemanticRevisions.Length;

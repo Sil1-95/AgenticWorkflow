@@ -2,6 +2,7 @@ using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
@@ -84,18 +85,32 @@ internal static class ContinuationPreflight
     private static BindingRefusedException MissingStage(string role, string why)
         => new(ControllerErrorCodes.MissingBinding, $"The run needs its '{role}' role bound ({why}) and it has none; no profile was chosen for it. Bind it with 'aw bind <run-id> --role {role} --profile <profile>', then continue.");
 
-    /// <summary>The workspace as it is now; a workspace that cannot be fingerprinted cannot be worked in.</summary>
-    public static async Task<ImplementationState> CaptureWorkspaceAsync(CliServices services, RunSettings settings, CancellationToken cancellationToken)
+    /// <summary>
+    /// The workspace as it is now, with the specification files of <paramref name="layout"/> listed beside it when the task has them in force
+    /// (<see cref="SpecificationLayout.InForceFor"/>); a workspace that cannot be observed cannot be worked in.
+    /// </summary>
+    public static async Task<ImplementationState> CaptureWorkspaceAsync(CliServices services, string workspace, SpecificationLayout? layout, CancellationToken cancellationToken)
     {
         try
         {
-            return await services.Workspace.CaptureAsync(settings.Workspace, cancellationToken).ConfigureAwait(false);
+            return layout is not null
+                ? await ((IWorkspaceStateProvider)services.Workspace).CaptureWithSpecificationAsync(workspace, layout, cancellationToken).ConfigureAwait(false)
+                : await services.Workspace.CaptureAsync(workspace, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is InvalidOperationException or DirectoryNotFoundException)
         {
             throw new ConfigurationException($"The workspace cannot be used: {e.Message}");
         }
     }
+
+    /// <summary>
+    /// A kept baseline that does not list the task's specification files could not show what was written to them since, so work is not continued on it. Asked
+    /// before a decision is recorded, never after.
+    /// </summary>
+    public static (ImplementationState? Baseline, string? Problem) UsableBaseline(SpecificationLayout? layout, (ImplementationState? Baseline, string? Problem) recorded)
+        => recorded.Baseline is { } baseline && !WorkspaceChanges.ListsSelection(baseline, layout)
+            ? (null, "it does not list the specification files of the task's layout")
+            : recorded;
 
     /// <summary>
     /// A recorded conversation that cannot be trusted is refused now: resuming it is unsafe and silently starting fresh would lose the context. (No record at

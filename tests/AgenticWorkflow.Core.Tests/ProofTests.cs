@@ -235,7 +235,7 @@ public sealed class ProofTests
     {
         var stream = NewStream(what: true);
         BindAll(stream);
-        stream.OpenWhatGate(new GateId(Guid.NewGuid()), new WhatProposal("Retries on 429.", "A failed import is retried.", "The importer only.", null, null, "A 429 is retried.", "Two policies are plausible.", 1), At(2));
+        stream.OpenWhatGate(new GateId(Guid.NewGuid()), WhatTestData.Offer(), At(2));
 
         Assert.Throws<InvalidProofException>(() => Contract(stream, 3));
     }

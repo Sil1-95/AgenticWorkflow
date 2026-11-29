@@ -8,6 +8,7 @@ using AgenticWorkflow.Cli.Runtime;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Cli.Trust;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
 
 namespace AgenticWorkflow.Cli.Commands;
 
@@ -90,7 +91,9 @@ internal sealed class RunExecutor(CliServices services)
                         WorkerStore = new RunConversationStore(execution.Store, services.Clock, RunConversationStore.WorkerFileName),
                     }
                     : null,
-                host.Signals is { } signals ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock))) : null,
+                host.Signals is { } signals
+                    ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock)), new RunWhatSnapshotStore(execution.Store), new RunUnjudgedTurnStore(execution.Store, services.Clock))
+                    : null,
                 interactions,
                 host.Guard);
 
@@ -109,7 +112,7 @@ internal sealed class RunExecutor(CliServices services)
         var outcome = RunOutcomeClassifier.Classify(result, interrupted);
         var exitCode = ExitCodes.For(outcome);
 
-        var changed = await ChangedPathsAsync(execution.Settings.Workspace, execution.Baseline).ConfigureAwait(false);
+        var changed = await ChangedPathsAsync(execution.Settings, result.Task?.Task, execution.Baseline).ConfigureAwait(false);
 
         services.Out.WriteLine();
         services.Out.Write(RunReportRenderer.Render(new RunReport(outcome, result, execution.RunId, execution.Settings.Workspace, clock.Elapsed, changed)));
@@ -131,22 +134,20 @@ internal sealed class RunExecutor(CliServices services)
     private bool PersonIsAttending(HumanPresence presence)
         => presence == HumanPresence.Interactive || (presence == HumanPresence.Auto && services.IsTerminal);
 
-    /// <summary>The paths this stretch changed: the difference between the working tree before and after. Best effort; it never fails the run.</summary>
-    private async Task<IReadOnlyList<string>> ChangedPathsAsync(string workspace, ImplementationState baseline)
+    /// <summary>
+    /// The paths this stretch changed: the difference between the working tree before and after, including the task's specification files, where they are in force,
+    /// even if the project ignores them. Best effort; it never fails the run.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> ChangedPathsAsync(RunSettings settings, WorkflowTask? task, ImplementationState baseline)
     {
         try
         {
-            var after = await services.Workspace.CaptureAsync(workspace, CancellationToken.None).ConfigureAwait(false);
+            var layout = task is null ? null : settings.Specification?.InForceFor(task);
+            var after = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, CancellationToken.None).ConfigureAwait(false);
 
-            return
-            [
-                .. baseline.PathDigests.Keys
-                    .Union(after.PathDigests.Keys, StringComparer.Ordinal)
-                    .Where(path => baseline.PathDigests.GetValueOrDefault(path) != after.PathDigests.GetValueOrDefault(path))
-                    .Order(StringComparer.Ordinal),
-            ];
+            return [.. WorkspaceChanges.Between(baseline, after).Where(path => path != WorkspaceChanges.RepositoryHistory)];
         }
-        catch (Exception e) when (e is InvalidOperationException or IOException)
+        catch (Exception e) when (e is ConfigurationException or IOException)
         {
             return [];
         }

@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
@@ -75,15 +76,12 @@ internal sealed class RunCommand(CliServices services)
         if (unmet.Count > 0)
             throw new ConfigurationException([.. unmet.Select(p => $"{p.Name}: {p.Problem}")]);
 
-        ImplementationState baseline;
-        try
-        {
-            baseline = await services.Workspace.CaptureAsync(project.Workspace, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is InvalidOperationException or DirectoryNotFoundException)
-        {
-            throw new ConfigurationException($"The workspace cannot be used: {e.Message}");
-        }
+        // The task's identity reserves its own specification change from the start; nothing is created or looked at for it unless the task has a WHAT stage, which
+        // from the start only a required one gives it.
+        var runId = new TaskId(services.Ids.Next());
+        var executionSettings = project.Settings with { Specification = SpecificationLayout.ForTask(runId) };
+        var inForce = request.RequireWhat ? executionSettings.Specification : null;
+        var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, executionSettings.Workspace, inForce, cancellationToken).ConfigureAwait(false);
 
         // Checked now, before any state exists or any agent starts.
         foreach (var binding in needed)
@@ -99,11 +97,9 @@ internal sealed class RunCommand(CliServices services)
             throw new ConfigurationException($"The project defines no verification check, so the controller cannot decide that the work is complete: this run needs the human's ACCEPT (acceptance '{AcceptancePolicy.Human}'). Define a check to allow completion without it.");
 
         // ---- 2. one durable run: state outside the repository, task and role binding in the event stream ----------------------
-        var runId = new TaskId(services.Ids.Next());
-
         // Recorded before any agent exists, and read back: the first stretch works from exactly what every later one will.
         var metadata = new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), project.Workspace, services.Clock.UtcNow, project.ConfigPath, project.ConfigSha256);
-        store.Create(runId, metadata, project.Settings);
+        store.Create(runId, metadata, executionSettings);
         var settings = store.ReadSettings(runId, store.ReadMetadata(runId).Metadata!);
         var definition = settings.ToDefinition(objective, resolved);
 

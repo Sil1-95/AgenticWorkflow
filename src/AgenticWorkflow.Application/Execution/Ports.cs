@@ -121,6 +121,12 @@ public sealed record AgentInteraction(AgentInteractionKind Kind, string Descript
 public sealed record AgentSessionRequest(ProfileId Profile, string WorkspacePath, string Label)
 {
     /// <summary>
+    /// True when the task's specification files are in force, so the session is launched able to be held to them: a Primary that must delegate can write the files
+    /// of its WHAT, and a Worker can be kept from the files the controller owns. False for every other task, whose sessions are launched as if there were none.
+    /// </summary>
+    public bool KeepsSpecification { get; init; }
+
+    /// <summary>
     /// What the session is for. A runtime launches a <see cref="AgentSessionPurpose.Review"/> session with the reviewer's own, read-only configuration and offers it
     /// only the review-report capability, even when the reviewer profile is the very profile the Primary or the Worker uses (the binding is explicit; the configuration is not shared).
     /// A <see cref="AgentSessionPurpose.Prove"/> session is the same for the prover: its own read-only configuration and only the proof-report capability.

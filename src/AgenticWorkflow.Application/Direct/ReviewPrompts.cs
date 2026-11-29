@@ -35,7 +35,7 @@ internal static class ReviewPrompts
         text.AppendLine();
         text.AppendLine($"Semantic revision {task.CurrentSemanticRevision.Ordinal} ({task.CurrentSemanticRevision.Kind}): {task.CurrentSemanticRevision.Explanation.Trim()}");
 
-        AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Render(what) : null);
+        AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Anchor(what, forWork: false) : null);
         AppendApprovedStage(text, "HOW", task.LatestHowGate, task, g => g.How is { } how ? HowText.Render(how) : null);
 
         if (!task.Reclassifications.IsEmpty)

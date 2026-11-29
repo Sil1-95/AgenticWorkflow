@@ -98,7 +98,7 @@ public static class ClaudeHookHandler
                 await (stdout ?? Console.Out).WriteLineAsync(StopTurnForHandback).ConfigureAwait(false);
             else if (record.Kind == ClaudeEvidenceFormat.KindNoChange)
                 await (stdout ?? Console.Out).WriteLineAsync(StopTurnForNoChange).ConfigureAwait(false);
-            else if (record.Kind == ClaudeEvidenceFormat.KindProveRequest && ImplementationLock.IsSet(directory))
+            else if (record.Kind == ClaudeEvidenceFormat.KindProveRequest && ImplementationLock.HoldsStill(directory))
                 await (stdout ?? Console.Out).WriteLineAsync(StopTurnForContract).ConfigureAwait(false);
 
             // A review REQUEST is deliberately not here, nor a Proof Contract of an unlocked session: they are additive and the agent keeps working. A locked session
@@ -223,13 +223,9 @@ public static class ClaudeHookHandler
             ToolName = ClaudeEvidenceFormat.WhatToolFullName,
             What = new RawWhat
             {
-                Objective = signal.Objective,
-                RequiredBehavior = signal.RequiredBehavior,
-                Scope = signal.Scope,
-                Constraints = signal.Constraints,
-                NonGoals = signal.NonGoals,
-                AcceptanceConditions = signal.AcceptanceConditions,
-                Rationale = signal.Rationale,
+                BaseSpecs = signal.BaseSpecs,
+                Summary = signal.Summary,
+                Decisions = [.. signal.Decisions.Select(d => new RawWhatDecision { Decision = d.Decision, Artifact = d.Artifact, Section = d.Section })],
             },
             HandlerMs = clock.ElapsedMilliseconds,
         };

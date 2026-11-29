@@ -285,30 +285,13 @@ internal sealed class HerdrAgentRuntimeFactory(
                 continue;
             }
 
-            var (policy, evidence, purpose, readOnly) = SessionOf(settings, binding.Role, strategy);
+            if (isPi && isPrimary && _piProgram.Value is null)
+                throw new ConfigurationException($"The run's '{binding.Role}' role is bound to profile '{binding.Profile}' (harness 'pi'), and Pi cannot be launched here: {PiLaunchProblem()}. Nothing was started.");
 
             // The same workflow profile may back several roles; launch configurations are keyed by (profile, purpose). A reviewer or prover bound to the Primary's own profile is still
-            // a separate, read-only session with its own capability.
-            AgentLaunchProfile launch;
-
-            if (isPi)
-            {
-                if (isPrimary && _piProgram.Value is null)
-                    throw new ConfigurationException($"The run's '{binding.Role}' role is bound to profile '{binding.Profile}' (harness 'pi'), and Pi cannot be launched here: {PiLaunchProblem()}. Nothing was started.");
-
-                launch = PiLaunch.Profile(
-                    binding.Profile,
-                    _piProgram.Value ?? [PiExecutable],
-                    evidence,
-                    purpose,
-                    binding.Execution.Model,
-                    binding.Execution.Reasoning,
-                    readOnly: readOnly);
-            }
-            else
-            {
-                launch = ClaudeCodeLaunch.Profile(binding.Profile, policy, AgentExecutable, evidence, purpose, binding.Execution.Model, binding.Execution.Reasoning);
-            }
+            // a separate, read-only session with its own capability. A task whose specification files are in force may need another configuration of the same session.
+            var launch = LaunchOf(binding, SessionOf(settings, binding.Role, strategy))
+                .WithSpecificationVariant(LaunchOf(binding, SessionOf(settings, binding.Role, strategy, keepsSpecification: true)));
 
             profiles.Add(isPrimary ? launch : launch.CheckedAtLaunch(() => LaunchProblemOf(binding)));
         }
@@ -319,6 +302,18 @@ internal sealed class HerdrAgentRuntimeFactory(
 
         return new AgentRuntimeHost(runtime, runtime, runtime, runtime, runtime, owned, runtime);
     }
+
+    private AgentLaunchProfile LaunchOf(LaunchBinding binding, (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) session)
+        => string.Equals(binding.Execution.Harness, Harnesses.Pi, StringComparison.Ordinal)
+            ? PiLaunch.Profile(
+                binding.Profile,
+                _piProgram.Value ?? [PiExecutable],
+                session.Evidence,
+                session.Purpose,
+                binding.Execution.Model,
+                binding.Execution.Reasoning,
+                tools: session.PiTools)
+            : ClaudeCodeLaunch.Profile(binding.Profile, session.Policy, AgentExecutable, session.Evidence, session.Purpose, binding.Execution.Model, binding.Execution.Reasoning);
 
     /// <summary>Why a session of this binding cannot be started on this machine now, or null. Starts no agent.</summary>
     private string? LaunchProblemOf(LaunchBinding binding)
@@ -331,39 +326,45 @@ internal sealed class HerdrAgentRuntimeFactory(
         return problems.Count == 0 ? null : string.Join("; ", problems);
     }
 
-    /// <summary>What a role's session is given under a task's execution strategy: its tool policy, the workflow capabilities it offers, its purpose and whether it may write at all.</summary>
-    internal (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, bool ReadOnly) SessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy)
+    /// <summary>
+    /// What a role's session is given under a task's execution strategy: its tool policy (Claude Code), the workflow capabilities it offers, its purpose and its tools
+    /// (Pi). <paramref name="keepsSpecification"/> is true once the task's specification files are in force.
+    /// </summary>
+    internal (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) SessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy, bool keepsSpecification = false)
     {
-        var (policy, evidence, purpose, readOnly) = RoleSessionOf(settings, role, strategy);
+        var (policy, evidence, purpose, piTools) = RoleSessionOf(settings, role, strategy, keepsSpecification);
 
         // Whatever the role's policy refuses beyond the product's own prohibitions, its guard refuses too.
-        return (policy, evidence with { AlsoProhibited = ProhibitedCommands.AddedBy(policy.DeniedTools) }, purpose, readOnly);
+        return (policy, evidence with { AlsoProhibited = ProhibitedCommands.AddedBy(policy.DeniedTools) }, purpose, piTools);
     }
 
-    private (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, bool ReadOnly) RoleSessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy)
+    private (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) RoleSessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy, bool keepsSpecification)
     {
         if (role == DirectPathRoles.ReviewerRoleId)
-            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferReview = true }, AgentSessionPurpose.Review, ReadOnly: true);
+            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferReview = true }, AgentSessionPurpose.Review, PiToolSet.ReadOnly);
 
         if (role == DirectPathRoles.ProverRoleId)
-            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferProve = true }, AgentSessionPurpose.Prove, ReadOnly: true);
+            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferProve = true }, AgentSessionPurpose.Prove, PiToolSet.ReadOnly);
 
         // A Worker performs what was delegated: it can ask, report evidence that returns the work to the Primary, recommend an independent review (which approves nothing)
-        // and hand the work back. It is never offered the Proof Contract: adding formal proof is the Primary's.
+        // and hand the work back. It is never offered the Proof Contract: adding formal proof is the Primary's. Where the task has specification files in force, its
+        // guard keeps the approved WHAT and current truth as they are.
         if (role == DirectPathRoles.WorkerRoleId)
         {
             return (
                 settings.ToolPolicy,
-                new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferClarification = true, OfferReclassification = true, OfferReviewRequest = true, OfferHandback = true },
+                new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferClarification = true, OfferReclassification = true, OfferReviewRequest = true, OfferHandback = true, Guarded = keepsSpecification },
                 AgentSessionPurpose.Worker,
-                ReadOnly: false);
+                PiToolSet.All);
         }
 
-        // The Primary. Where execution must be delegated it decides what is to be done and hands it over: it reads, and changes nothing.
+        // The Primary. Where execution must be delegated it decides what is to be done and hands it over: it reads, and changes nothing. Only where the task has
+        // specification files in force does it write, and then only the files the controller lets it, which its guard enforces turn by turn.
         var delegating = !strategy.PrimaryMayExecute();
+        var readsOnly = delegating && !keepsSpecification;
 
         return (
-            delegating ? settings.ToolPolicy.ForDelegatingPrimary() : settings.ToolPolicy,
+            readsOnly ? settings.ToolPolicy.ForDelegatingPrimary() : settings.ToolPolicy,
             new ClaudeEvidenceOptions
             {
                 HookExecutable = HookPath,
@@ -378,7 +379,12 @@ internal sealed class HerdrAgentRuntimeFactory(
                 Guarded = true,
             },
             AgentSessionPurpose.Primary,
-            delegating);
+            (delegating, keepsSpecification) switch
+            {
+                (false, _) => PiToolSet.All,
+                (true, false) => PiToolSet.ReadOnly,
+                (true, true) => PiToolSet.ReadAndWriteFiles,
+            });
     }
 
     public Task<bool> StopOrphanedSessionAsync(string session, CancellationToken cancellationToken)

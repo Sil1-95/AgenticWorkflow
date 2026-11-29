@@ -1,5 +1,6 @@
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Specifications;
 
 namespace AgenticWorkflow.Application.ReadModel;
 
@@ -111,27 +112,57 @@ public sealed record ClarificationView
     public required int Turn { get; init; }
 }
 
+/// <summary>
+/// The WHAT a gate offers: which specification files of the project state it, and the bounded decision surface a person reads first. The text of the files is not
+/// part of the model; <c>aw spec show</c> reads it.
+/// </summary>
 public sealed record WhatProposalView
 {
-    public required string Objective { get; init; }
+    /// <summary>The specification root, relative to the workspace.</summary>
+    public required string Root { get; init; }
 
-    public required string RequiredBehavior { get; init; }
+    /// <summary>The active change the proposal was written in.</summary>
+    public required string Change { get; init; }
 
-    public required string Scope { get; init; }
+    /// <summary>The identity of the file set: its paths, roles and normalized text.</summary>
+    public required string Identity { get; init; }
 
-    public required string? Constraints { get; init; }
+    /// <summary>Every file the WHAT is made of, the current specifications it declares included.</summary>
+    public required IReadOnlyList<WhatArtifactView> Artifacts { get; init; }
 
-    public required string? NonGoals { get; init; }
+    public required string? Summary { get; init; }
 
-    public required string AcceptanceConditions { get; init; }
+    /// <summary>The choices the agent says are the person's to make.</summary>
+    public required IReadOnlyList<WhatDecisionView> Decisions { get; init; }
 
-    /// <summary>Why a human decision is warranted. Not part of the contract itself.</summary>
-    public required string Rationale { get; init; }
-
-    /// <summary>SHA-256 of the contract's sections: it identifies exactly what an approval binds.</summary>
+    /// <summary>SHA-256 over the file set's identity and the decision surface: it identifies exactly what an approval binds.</summary>
     public required string ContentHash { get; init; }
 
     public required int Turn { get; init; }
+}
+
+public sealed record WhatArtifactView
+{
+    /// <summary>Relative to the workspace.</summary>
+    public required string Path { get; init; }
+
+    public required WhatArtifactRole Role { get; init; }
+
+    /// <summary>The digest of the normalized text, which decides whether the file still says what was offered.</summary>
+    public required string TextDigest { get; init; }
+
+    /// <summary>The digest of the exact bytes that were preserved.</summary>
+    public required string BytesDigest { get; init; }
+}
+
+public sealed record WhatDecisionView
+{
+    public required string Choice { get; init; }
+
+    /// <summary>The file of the set that states it.</summary>
+    public required string Artifact { get; init; }
+
+    public required string? Section { get; init; }
 }
 
 public sealed record HowProposalView

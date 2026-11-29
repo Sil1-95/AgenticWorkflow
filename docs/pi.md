@@ -34,8 +34,9 @@ On Windows `pi.cmd` is never launched (a command shell would reinterpret argumen
 
 Any other shim, a missing script, or a `node` that is itself a `.cmd` or `.bat` is not launched, and `aw doctor` says why. `pi.ps1` is not used.
 
-A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls`. The controller also compares the workspace: any observed
-modification blocks the task.
+A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls`. Once that task has a
+[WHAT stage](concepts.md#the-what-as-project-files), its Primary gets `--tools read,grep,find,ls,write,edit` instead, because it writes the WHAT's files; the [tool guard](#the-tool-guard)
+refuses it every other file. The controller also compares the workspace: any observed modification that is not permitted blocks the task.
 
 Each task's conversation id is a UUID AgenticWorkflow generates and passes with `--session-id`. Every continuation (approve, answer, request changes, recovery) relaunches Pi with
 `--session <uuid>`, which re-enters the **same** conversation. A malformed reference is refused before anything starts, and a conversation Pi reports as missing is a recoverable failure, never a
@@ -50,8 +51,9 @@ configured check itself for a Pi session.
 
 ## The tool guard
 
-The extension asks the same [guard Claude Code's hook uses](claude-code.md#the-tool-guard) before every shell command of every session and, while a
-[required Proof Contract is missing](concepts.md#proof-contract-first), before every tool call of the Primary. It blocks whatever the guard refuses.
+The extension asks the same [guard Claude Code's hook uses](claude-code.md#the-tool-guard) before every shell command of every session and, while the controller narrows what a session may
+write (before implementation is permitted, for a Primary that must delegate, for [controller-owned specification files](concepts.md#who-writes-which-files), or while a
+[required Proof Contract is missing](concepts.md#proof-contract-first)), before every tool call. It blocks whatever the guard refuses.
 
 At launch the extension runs the guard once and reports the result; a session whose extension did not report, or could not reach the guard, is not used. If the guard cannot be run later, every call
 it would have been asked about is blocked. The controller's workspace check after a locked turn runs independently of all of this.
@@ -69,7 +71,8 @@ Pi 1.6.0 has no native tool-permission prompts, and AgenticWorkflow auto-approve
 
 * **Command refusal is best-effort.** For Pi the [tool guard](#the-tool-guard) is the only thing that refuses a command, and it is
   [not a sandbox](configuration.md#commands-no-agent-session-runs). Pi asks no permission for a command, so whatever is not refused runs, and `allowCommands` restricts nothing there.
-* A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so those roles get read-only file tools only.
+* A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so those roles get file tools only: reading ones, and, for
+  that Primary on a task with a WHAT stage, writing ones the guard holds to its specification files.
 * A Pi **trust prompt has no status**; it can only be flagged after a quiet period, not identified.
 * A prompt Herdr pasted but Pi never started is detected: after 60 seconds idle with no turn the attempt is reported failed ("the prompt was not taken"), nothing is
   typed again, and the task is blocked and recoverable.

@@ -1,3 +1,4 @@
+using AgenticWorkflow.Core.Tests;
 using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
@@ -13,8 +14,7 @@ public sealed class WhatPersistenceTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private static WhatProposal Proposal(string objective = "Retries on 429 and 503 with a bounded backoff.", int turn = 2)
-        => new(objective, "A failed import is retried at most three times.", "The importer only.", "No new dependency.", null, "The importer's tests pass.", "Two policies are plausible.", turn);
+    private static WhatProposal Proposal(string choice = WhatTestData.DefaultChoice, int turn = 2) => WhatTestData.Offer(choice, turn);
 
     /// <summary>1 TaskCreated (maybe forced), 2 GateOpened (what).</summary>
     private static TaskStream Proposing(bool required = false)
@@ -49,7 +49,19 @@ public sealed class WhatPersistenceTests : IDisposable
         var opened = _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 2");
         Assert.Equal("gate_opened", _db.Scalar<string>("SELECT event_kind FROM task_events WHERE sequence = 2"));
         Assert.Contains("\"type\":\"what\"", opened);
-        Assert.Contains("\"objective\":\"Retries on 429 and 503 with a bounded backoff.\"", opened);
+        Assert.Equal(2, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 2"));
+        var what = stream.State.Gates[0].What!;
+        Assert.Contains("\"root\":\"openspec\",\"change\":\"aw-test\"", opened);
+        Assert.Contains($"\"identity\":\"{what.Artifacts.Identity}\"", opened);
+
+        foreach (var artifact in what.Artifacts.Artifacts)
+            Assert.Contains($"\"path\":\"{artifact.Path}\"", opened);
+
+        Assert.Contains("\"role\":\"change_proposal\"", opened);
+        Assert.Contains("\"role\":\"change_what\"", opened);
+        Assert.Contains($"\"bytes_digest\":\"{what.Artifacts.Artifacts[0].BytesDigest}\"", opened);
+        Assert.Contains($"\"text_digest\":\"{what.Artifacts.Artifacts[0].TextDigest}\"", opened);
+        Assert.Contains($"\"choice\":\"{WhatTestData.DefaultChoice}\"", opened);
         Assert.Contains("\"turn\":2", opened);
         Assert.Contains("\"implementation_revision_id\":null", opened);   // nothing is claimed about implementation or verification
         Assert.Contains("\"verification_run_id\":null", opened);
@@ -101,6 +113,31 @@ public sealed class WhatPersistenceTests : IDisposable
         Damage("UPDATE task_events SET payload_json = json_remove(payload_json, '$.gate.what') WHERE sequence = 2");
 
         await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
+    }
+
+    [Theory]
+    [InlineData("json_set(payload_json, '$.gate.what.identity', 'what-sha256:0000000000000000000000000000000000000000000000000000000000000000')")]
+    [InlineData("json_set(payload_json, '$.gate.what.artifacts[0].text_digest', 'text-sha256:0000000000000000000000000000000000000000000000000000000000000000')")]
+    [InlineData("json_set(payload_json, '$.gate.what.artifacts[0].path', 'openspec/changes/aw-other/proposal.md')")]
+    [InlineData("json_set(payload_json, '$.gate.what.artifacts[0].role', 'change_tasks')")]
+    [InlineData("json_remove(payload_json, '$.gate.what.artifacts[1]')")]
+    [InlineData("json_set(payload_json, '$.gate.what.objective', 'An inline WHAT.')")]
+    public async Task A_proposal_whose_stored_files_do_not_make_the_set_it_names_is_corruption(string damaged)
+    {
+        var store = await SeedAsync(Proposing());
+        Damage($"UPDATE task_events SET payload_json = {damaged} WHERE sequence = 2");
+
+        await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
+    }
+
+    [Fact]
+    public async Task A_gate_stored_under_the_earlier_payload_version_is_refused_not_read_as_this_one()
+    {
+        var store = await SeedAsync(Proposing());
+        Damage("UPDATE task_events SET payload_schema_version = 1 WHERE sequence = 2");
+
+        var error = await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
+        Assert.Contains("version 1", error.Message);
     }
 
     [Fact]

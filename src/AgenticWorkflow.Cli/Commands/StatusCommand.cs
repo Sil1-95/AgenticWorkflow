@@ -1,6 +1,7 @@
 using System.Text;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
@@ -106,6 +107,19 @@ internal sealed class StatusCommand(CliServices services)
 
         if (task.LatestWhatGate is { } latestWhat)
             text.AppendLine($"WHAT: {RunReportRenderer.StageState(task, latestWhat)}");
+
+        if (metadata is not null && RunOperationalReader.ComparedWhatGate(task) is { } compared)
+        {
+            var currency = await WhatCurrency.ObserveAsync(services.SpecificationDocuments, metadata.Workspace, compared.What!.Artifacts, cancellationToken).ConfigureAwait(false);
+            var subject = task.PendingGate?.Id == compared.Id ? "offered" : "approved";
+
+            text.AppendLine(currency.Status switch
+            {
+                WhatCurrencyStatus.Current => $"WHAT files: as {subject}",
+                WhatCurrencyStatus.Drifted => $"WHAT files: CHANGED since they were {subject}: {Format.Bounded(currency.Describe(), 400)}",
+                _ => $"WHAT files: not checked ({Format.Bounded(currency.Describe(), 400)})",
+            });
+        }
 
         if (task.LatestHowGate is { } latestHow)
             text.AppendLine($"HOW: {RunReportRenderer.StageState(task, latestHow)}");
@@ -270,7 +284,7 @@ internal sealed class StatusCommand(CliServices services)
                 if (gate.What is { } proposed)
                 {
                     text.AppendLine($"  {gate.Type.ToString().ToUpperInvariant()} {gate.Id}: {Describe(decision.Action)}{Invalidated(task, gate)} (proposed under semantic revision {task.SemanticRevisions.First(r => r.Id == gate.SemanticRevisionId).Ordinal}, content {Format.ShortFingerprint(proposed.ContentHash)})");
-                    text.AppendLine($"    objective: {Format.Bounded(proposed.Objective, 200)}");
+                    text.AppendLine($"    what: {RunReportRenderer.WhatLine(proposed)}");
 
                     if (decision.Feedback is { } changes)
                         text.AppendLine($"    feedback: {Format.Printable(changes)}");
@@ -422,7 +436,7 @@ internal sealed class StatusCommand(CliServices services)
         else if (pending.Kind == HumanInputKind.WhatApproved)
         {
             text.AppendLine($"  Your approval of the WHAT proposal (semantic revision {pending.Revision.Ordinal}); the decision stands and is not repeated");
-            text.AppendLine($"  Objective: {Format.Bounded(pending.What?.Objective, 200)}");
+            text.AppendLine($"  What: {RunReportRenderer.WhatLine(pending.What!)}");
         }
         else if (pending.Kind == HumanInputKind.ReviewPending)
         {
@@ -542,6 +556,10 @@ internal sealed class StatusCommand(CliServices services)
             else if (ExecutionStrategyBlock.IsBlockedBy(task))
             {
                 RunReportRenderer.AppendExecutionStrategyBlock(text, runId);
+            }
+            else if (SpecificationBlock.IsBlockedBy(task))
+            {
+                RunReportRenderer.AppendSpecificationBlock(text, runId);
             }
             else if (RuntimeFailureBlock.IsBlockedBy(task))
             {

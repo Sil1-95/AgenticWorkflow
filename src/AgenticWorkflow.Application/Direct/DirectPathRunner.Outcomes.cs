@@ -16,47 +16,25 @@ public sealed partial class DirectPathRunner
     /// Tells the runtime, before every turn of the Primary, what it may change in it. A turn that must be locked is never sent without the lock. A Worker is never
     /// locked: no delegation exists while the Proof Contract it would work against is missing.
     /// </summary>
-    private async Task ApplyImplementationLockAsync(RunState run, Actor actor, AgentSessionId session, WriteAuthority authority, CancellationToken ct)
+    /// <summary>
+    /// Tells the runtime, before every turn of the Primary or a Worker, what it may change in it. A turn that must be held still is never sent without that lock;
+    /// where only files are fenced, a runtime that cannot fence them is judged by what the turn changed.
+    /// </summary>
+    private async Task ApplyWriteAuthorityAsync(RunState run, Actor actor, AgentSessionId session, WriteAuthority authority, CancellationToken ct)
     {
-        if (actor.IsWorker)
-            return;
-
         if (CanGuard(actor))
         {
             await _guard!.SetWriteAuthorityAsync(session, authority, ct).ConfigureAwait(false);
             return;
         }
 
-        if (!authority.IsImplementation)
+        if (!authority.IsImplementation && authority.RestrictsCommands)
         {
             throw new RunStop(
                 DirectRunStatus.ExecutionFailure,
                 "proof_lock_unavailable: formal PROVE is required and no Proof Contract exists, but this runtime cannot keep the agent from changing the project until one does, so no turn was sent",
                 run.Snapshot);
         }
-    }
-
-    /// <summary>
-    /// The second line of defence behind the harness's own refusal: a turn that was locked must have changed nothing beyond <paramref name="authority"/>, whether
-    /// or not it also submitted the contract. Nothing is reverted or recorded as implemented. Null when it did not, or while a stage is unapproved (the stage's
-    /// own rule judges that turn).
-    /// </summary>
-    private async Task<DirectRunResult?> TryRefuseWorkBeforeContractAsync(RunState run, DirectTaskDefinition definition, WriteAuthority authority, ImplementationState before, AgentSessionId session, int turn, CancellationToken ct)
-    {
-        if (!run.Snapshot!.Task.MayImplement)
-            return null;
-
-        var changed = WorkspaceChanges.Beyond(authority, before, await ObserveAsync(definition, ct).ConfigureAwait(false));
-        if (changed.Count == 0)
-            return null;
-
-        run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
-
-        return Build(
-            run,
-            DirectRunStatus.ProofContractMissing,
-            $"work_before_proof_contract: formal PROVE is required and the project was changed before its Proof Contract was bound ({ListPaths(changed)}). Nothing was recorded as implemented and nothing was reverted",
-            run.Snapshot);
     }
 
     /// <summary>The no-change conclusions the Primary raised in the turn. A Worker's are never read: the conclusion is not the Worker's to draw.</summary>

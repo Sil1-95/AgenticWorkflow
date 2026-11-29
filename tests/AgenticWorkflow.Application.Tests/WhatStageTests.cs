@@ -15,8 +15,7 @@ namespace AgenticWorkflow.Application.Tests;
 /// </summary>
 public sealed class WhatStageTests
 {
-    private static AgentWhatSignal What(string objective = "Rename GetMeal() to GetFood() everywhere it is public.", string rationale = "Two readings of 'everywhere' are plausible.")
-        => new(objective, "GetMeal() no longer exists; GetFood() has the same behavior.", "src/ and tests/.", "Keep the public API otherwise unchanged.", "No change to Fixture.sln.", "The tests pass and no GetMeal reference remains.", rationale);
+    private static AgentWhatSignal What(string choice = WhatFixtures.DefaultChoice) => WhatFixtures.Signal(choice);
 
     private sealed class Rig
     {
@@ -33,7 +32,7 @@ public sealed class WhatStageTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -45,7 +44,7 @@ public sealed class WhatStageTests
             return await Runner().RecoverHumanInputAsync(Fixture.TaskOne, H.Definition(), Baseline);
         }
 
-        public WhatService Whats => new(H.Service);
+        public WhatService Whats => H.Whats;
 
         public AcceptGateService Gates => new(H.Service, H.Workspace);
 
@@ -57,6 +56,7 @@ public sealed class WhatStageTests
     private static async Task<Rig> NewRigAsync(AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired, bool required = false)
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: required);
+        WhatFixtures.Seed(h.Workspace);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
         rig.Baselines.Observe(h);
         return rig;
@@ -87,7 +87,8 @@ public sealed class WhatStageTests
         var task = await rig.LoadAsync();
         Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
         Assert.Equal(GateType.What, gate.Type);
-        Assert.Equal(What().Objective, gate.What!.Objective);
+        Assert.Equal(WhatFixtures.DefaultChoice, Assert.Single(gate.What!.Surface.Decisions).Choice);
+        Assert.Equal([WhatFixtures.Proposal, WhatFixtures.Delta], gate.What.Artifacts.Artifacts.Select(a => a.Path));
         Assert.Equal(1, gate.What.Turn);
         Assert.Equal(task.CurrentSemanticRevisionId, gate.SemanticRevisionId);
         Assert.Empty(task.ImplementationRevisions);
@@ -124,15 +125,18 @@ public sealed class WhatStageTests
         foreach (var invalid in new[]
                  {
                      What(" "),
-                     What(new string('x', WhatProposal.MaxSectionLength + 1)),
-                     What(rationale: new string('r', WhatProposal.MaxRationaleLength + 1)),
+                     What(new string('x', WhatDecisionSurface.MaxChoiceLength + 1)),
+                     What() with { Summary = new string('s', WhatDecisionSurface.MaxSummaryLength + 1) },
+                     What() with { Decisions = [] },
+                     What() with { Decisions = [new AgentWhatDecision("Is this it?", "src/Greeting.cs")] },
+                     What() with { BaseSpecs = ["openspec/specs/unknown/spec.md"] },
                  })
         {
             var rig = await NewRigAsync(required: true);
             rig.Signals.RaiseWhat(1, invalid);
             rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
 
-            var result = await rig.RunAsync();
+            var result = await rig.RunAsync(maxTurns: 1);
 
             Assert.Equal(DirectRunStatus.ExecutionFailure, result.Status);
             Assert.StartsWith("what_invalid", result.Reason, StringComparison.Ordinal);
@@ -212,7 +216,7 @@ public sealed class WhatStageTests
         Assert.Equal(DirectRunStatus.AwaitingWhat, result.Status);
         Assert.Equal(2, rig.H.Runtime.Sends.Count);
         Assert.Contains(AgentWhatSignal.ToolName, rig.H.Runtime.Sends[1].Prompt, StringComparison.Ordinal);
-        Assert.Contains("Do not create, edit or delete", rig.H.Runtime.Sends[1].Prompt, StringComparison.Ordinal);
+        Assert.Contains($"Change no file outside `{WhatFixtures.Change}/`", rig.H.Runtime.Sends[1].Prompt, StringComparison.Ordinal);
         Assert.Empty((await rig.LoadAsync()).ImplementationRevisions);
     }
 
@@ -265,7 +269,8 @@ public sealed class WhatStageTests
         Assert.Contains(AgentWhatSignal.ToolName, requiredPrompt, StringComparison.Ordinal);
 
         var optionalPrompt = optional.H.Runtime.Sends[0].Prompt;
-        Assert.Contains(AgentWhatSignal.ToolName, optionalPrompt, StringComparison.Ordinal);
+        Assert.Contains($"{AgentReclassificationSignal.ToolName} with stage \"what\"", optionalPrompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(AgentWhatSignal.ToolName, optionalPrompt, StringComparison.Ordinal);
         Assert.Contains("genuinely open", optionalPrompt, StringComparison.Ordinal);
         Assert.Contains("If the outcome is clear, do not use it", optionalPrompt, StringComparison.Ordinal);
 
@@ -298,8 +303,8 @@ public sealed class WhatStageTests
     {
         var task = (await (await NewRigAsync(required: true)).LoadAsync());
 
-        var withTool = DirectPathPrompts.WhatGuidance(task, mayAskForClarification: true)!;
-        var withoutTool = DirectPathPrompts.WhatGuidance(task, mayAskForClarification: false)!;
+        var withTool = DirectPathPrompts.WhatGuidance(task, WhatFixtures.Layout, mayAskForClarification: true)!;
+        var withoutTool = DirectPathPrompts.WhatGuidance(task, WhatFixtures.Layout, mayAskForClarification: false)!;
 
         Assert.Contains(AgentClarificationSignal.ToolName, withTool, StringComparison.Ordinal);
         Assert.Contains("not a question", withoutTool, StringComparison.Ordinal);
@@ -313,7 +318,7 @@ public sealed class WhatStageTests
     {
         var (rig, _, gate) = await ProposedAsync();
 
-        var outcome = await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id);
+        var outcome = await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture");
 
         var task = outcome.Change.Task;
         Assert.Equal(WorkflowState.Running, task.WorkflowState);
@@ -332,13 +337,13 @@ public sealed class WhatStageTests
     {
         var (rig, _, gate) = await ProposedAsync();
 
-        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, new GateId(Guid.NewGuid())));
+        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, new GateId(Guid.NewGuid()), @"C:\fixture"));
         Assert.Equal(GateRefusal.UnknownGate, unknown.Reason);
         Assert.Equal(0, rig.Events<GateDecided>());
 
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture");
 
-        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id));
+        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture"));
         Assert.Equal(GateRefusal.AlreadyDecided, again.Reason);
         Assert.Equal(1, rig.Events<GateDecided>());
         Assert.Equal(1, rig.Events<SemanticRevisionCreated>());
@@ -347,12 +352,12 @@ public sealed class WhatStageTests
         var accept = await NewRigAsync(AcceptanceRequirement.HumanRequired);
         accept.H.Runtime.Enqueue(accept.H.Renames());
         var awaiting = await accept.RunAsync();
-        var wrong = await Assert.ThrowsAsync<GateRefusedException>(() => accept.Whats.ApproveAsync(Fixture.TaskOne, awaiting.Task!.Task.PendingGate!.Id));
+        var wrong = await Assert.ThrowsAsync<GateRefusedException>(() => accept.Whats.ApproveAsync(Fixture.TaskOne, awaiting.Task!.Task.PendingGate!.Id, @"C:\fixture"));
         Assert.Equal(GateRefusal.WrongGateKind, wrong.Reason);
 
         // and a WHAT gate is not answerable or acceptable
         var (other, _, whatGate) = await ProposedAsync();
-        var answered = await Assert.ThrowsAsync<GateRefusedException>(() => new ClarificationService(other.H.Service).AnswerAsync(Fixture.TaskOne, whatGate.Id, "x"));
+        var answered = await Assert.ThrowsAsync<GateRefusedException>(() => other.H.Questions.AnswerAsync(Fixture.TaskOne, whatGate.Id, "x", DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.WrongGateKind, answered.Reason);
         var accepted = await Assert.ThrowsAsync<GateRefusedException>(() => other.Gates.AcceptAsync(Fixture.TaskOne, whatGate.Id, "ws"));
         Assert.Equal(GateRefusal.WrongGateKind, accepted.Reason);
@@ -364,7 +369,7 @@ public sealed class WhatStageTests
     {
         var (rig, proposed, gate) = await ProposedAsync();
         var recorded = rig.Store.Records[Fixture.TaskOne].Conversation;
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture");
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -377,8 +382,10 @@ public sealed class WhatStageTests
         var prompt = Assert.Single(rig.H.Runtime.Sends, s => s.Session == result.Session!.Value).Prompt;
         Assert.StartsWith("The WHAT proposal was approved.", prompt, StringComparison.Ordinal);
         Assert.Contains("Approved WHAT:", prompt, StringComparison.Ordinal);
-        Assert.Contains(What().Objective, prompt, StringComparison.Ordinal);
-        Assert.Contains(What().AcceptanceConditions, prompt, StringComparison.Ordinal);
+        Assert.Contains(gate.What!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
+        Assert.Contains(WhatFixtures.Proposal, prompt, StringComparison.Ordinal);
+        Assert.Contains(WhatFixtures.Delta, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("The method SHALL be GetFood().", prompt, StringComparison.Ordinal);   // the files are named, never sent
         Assert.EndsWith("Continue from the current workspace.", prompt.TrimEnd(), StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", prompt, StringComparison.Ordinal);   // the task is not restated
         Assert.DoesNotContain(AgentWhatSignal.ToolName, prompt, StringComparison.Ordinal);      // nothing more to propose
@@ -410,7 +417,7 @@ public sealed class WhatStageTests
         var prompt = Assert.Single(rig.H.Runtime.Sends, s => s.Session == result.Session!.Value).Prompt;
         Assert.StartsWith("The human requested changes to the WHAT proposal:", prompt, StringComparison.Ordinal);
         Assert.Contains("Keep GetMeal() as an obsolete alias.", prompt, StringComparison.Ordinal);
-        Assert.Contains("Revise the WHAT contract", prompt, StringComparison.Ordinal);
+        Assert.Contains($"Revise the WHAT files under `{WhatFixtures.Change}/`.", prompt, StringComparison.Ordinal);
         Assert.EndsWith("Do not implement yet.", prompt.TrimEnd(), StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", prompt, StringComparison.Ordinal);
     }
@@ -433,13 +440,13 @@ public sealed class WhatStageTests
         Assert.NotEqual(v1.Id, v2.Id);
         Assert.False(atV2.IsCurrent(atV2.Gates[0]));        // v1 stays historical
         Assert.True(atV2.IsCurrent(v2));                     // v2 is current
-        Assert.Equal("Rename GetMeal() to GetFood() everywhere it is public.", atV2.Gates[0].What!.Objective);
-        Assert.Equal("Rename GetMeal() to GetFood() in src/ only.", v2.What!.Objective);
+        Assert.Equal(WhatFixtures.DefaultChoice, atV2.Gates[0].What!.Surface.Decisions[0].Choice);
+        Assert.Equal("Rename GetMeal() to GetFood() in src/ only.", v2.What!.Surface.Decisions[0].Choice);
         Assert.Empty(atV2.ImplementationRevisions);          // nothing was implemented before approval
 
         // v1 can no longer be approved; v2 can
-        await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, v1.Id));
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, v2.Id);
+        await Assert.ThrowsAsync<GateRefusedException>(() => rig.Whats.ApproveAsync(Fixture.TaskOne, v1.Id, @"C:\fixture"));
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, v2.Id, @"C:\fixture");
 
         // the baseline of v2's stretch is the one saved when v2 opened
         rig.Baseline = rig.Baselines.Saved.Last().Baseline;
@@ -464,7 +471,7 @@ public sealed class WhatStageTests
     public async Task After_approval_verified_work_ends_as_conditional_acceptance_says(AcceptanceRequirement acceptance, DirectRunStatus expected)
     {
         var (rig, _, gate) = await ProposedAsync(acceptance);
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture");
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -514,7 +521,7 @@ public sealed class WhatStageTests
         Assert.Equal(GateType.Clarify, task.PendingGate!.Type);
         Assert.Null(task.LatestWhatGate);   // every signal kind is read (so a mix can be refused), but only the question became a gate
 
-        await new ClarificationService(rig.H.Service).AnswerAsync(Fixture.TaskOne, task.PendingGate.Id, "Tiramisu.");
+        await rig.H.Questions.AnswerAsync(Fixture.TaskOne, task.PendingGate.Id, "Tiramisu.", DirectHarness.WorkspacePath);
         var after = await rig.LoadAsync();
         Assert.Equal(SemanticChangeKind.HumanClarification, after.CurrentSemanticRevision.Kind);
         Assert.False(after.MayImplement);   // answering a question does not satisfy a required WHAT
@@ -530,7 +537,7 @@ public sealed class WhatStageTests
         rig.Signals.RaiseWhat(2, What("Rename GetMeal() to GetFood() in src/ only."));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var second = await rig.ContinueAsync();
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, second.Task!.Task.PendingGate!.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, second.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
         var entries = HumanInputHistory.Of(await rig.LoadAsync());
         Assert.Equal([HumanInputKind.WhatChangesRequested, HumanInputKind.WhatApproved], entries.Select(e => e.Kind).ToArray());
@@ -547,7 +554,9 @@ public sealed class WhatStageTests
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("Rename the public method", prompt, StringComparison.Ordinal);       // the fresh session is told the task
         Assert.Contains("Cap the scope to src/ only.", prompt, StringComparison.Ordinal);
-        Assert.Contains("in src/ only.", prompt, StringComparison.Ordinal);                  // the approved artifact, verbatim
+        Assert.Contains(second.Task!.Task.PendingGate!.What!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);   // where the approved WHAT is
+        Assert.Contains(WhatFixtures.Delta, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("The method SHALL be GetFood().", prompt, StringComparison.Ordinal);                          // never what it says
         Assert.Contains("Human approved the WHAT", prompt, StringComparison.Ordinal);
     }
 
@@ -562,7 +571,7 @@ public sealed class WhatStageTests
         for (var round = 0; round < HumanInputHistory.MaxCharacters / GateDecision.MaxFeedbackLength + 1; round++)
         {
             var id = rig.H.Service.NewGateId();
-            snapshot = (await rig.H.Service.OpenWhatGateAsync(snapshot, id, new WhatProposal($"Objective {round}", "b", "s", null, null, "c", "r", 1))).Snapshot;
+            snapshot = (await rig.H.Service.OpenWhatGateAsync(snapshot, id, gate.What! with { })).Snapshot;
             snapshot = (await rig.H.Service.RequestChangesAsync(snapshot, id, big)).Snapshot;
         }
 
@@ -584,7 +593,7 @@ public sealed class WhatStageTests
     public async Task A_failure_after_approval_leaves_the_run_BLOCKED_and_continue_retries_without_a_second_decision_revision_or_artifact()
     {
         var (rig, _, gate) = await ProposedAsync();
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, gate.Id, @"C:\fixture");
         rig.Conversations.FailResume = new AgentRuntimeException("the core is unreachable");
 
         var failed = await rig.ContinueAsync();
@@ -595,7 +604,7 @@ public sealed class WhatStageTests
         Assert.StartsWith(RecoverableContinuation.BlockedReasonPrefix, blocked.StateReason, StringComparison.Ordinal);
         var pending = RecoverableContinuation.Find(blocked)!;
         Assert.Equal(HumanInputKind.WhatApproved, pending.Kind);
-        Assert.Equal(What().Objective, pending.What!.Objective);
+        Assert.Equal(gate.What!.ContentHash, pending.What!.ContentHash);
         Assert.Empty(blocked.ImplementationRevisions);
 
         rig.Conversations.FailResume = null;
@@ -609,7 +618,7 @@ public sealed class WhatStageTests
         Assert.Equal(1, rig.Events<GateOpened>());
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("The WHAT proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains(What().Objective, prompt, StringComparison.Ordinal);
+        Assert.Contains(gate.What.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
         Assert.Contains("Inspect the current workspace", prompt, StringComparison.Ordinal);
     }
 

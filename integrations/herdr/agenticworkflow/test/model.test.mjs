@@ -157,7 +157,7 @@ test("CLARIFY panel: free-text answer and abort only", () => {
 test("WHAT and HOW panels: approve, request changes, abort, with the proposal content", () => {
   const w = decisionPanel(whatTask());
   assert.deepEqual(w.actions.map((a) => a.id), ["approve", "request_changes", "abort"]);
-  assert.ok(w.content.some((c) => c.heading === "Required behavior"));
+  assert.ok(w.content.some((c) => c.heading === "Decisions"));
   const h = decisionPanel(howTask());
   assert.ok(h.content.some((c) => c.heading === "Strategy"));
   assert.equal(h.title, "Decide the HOW");

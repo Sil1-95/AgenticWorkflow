@@ -16,8 +16,7 @@ namespace AgenticWorkflow.Application.Tests;
 /// </summary>
 public sealed class HowStageTests
 {
-    private static AgentWhatSignal What()
-        => new("Rename GetMeal() to GetFood() everywhere it is public.", "GetFood() has the same behavior.", "src/ and tests/.", null, null, "The tests pass.", "Two readings are plausible.");
+    private static AgentWhatSignal What() => WhatFixtures.Signal();
 
     private static AgentHowSignal How(string strategy = "Rename in place and keep a forwarding alias for one release.", string rationale = "An alias and a hard rename have different compatibility costs.")
         => new(strategy, "Greeting owns the rename; callers move to GetFood().", "Callers invoke GetFood(); GetMeal() forwards to it.", "The alias is marked obsolete.", "An alias keeps old callers working but leaves a deprecated name.", "Existing tests plus one for the alias.", rationale);
@@ -37,7 +36,7 @@ public sealed class HowStageTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -49,9 +48,9 @@ public sealed class HowStageTests
             return await Runner().RecoverHumanInputAsync(Fixture.TaskOne, H.Definition(), Baseline);
         }
 
-        public WhatService Whats => new(H.Service);
+        public WhatService Whats => H.Whats;
 
-        public HowService Hows => new(H.Service);
+        public HowService Hows => H.Hows;
 
         public AcceptGateService Gates => new(H.Service, H.Workspace);
 
@@ -63,6 +62,7 @@ public sealed class HowStageTests
     private static async Task<Rig> NewRigAsync(AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired, bool howRequired = false, bool whatRequired = false)
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired);
+        WhatFixtures.Seed(h.Workspace);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
         rig.Baselines.Observe(h);
         return rig;
@@ -329,7 +329,7 @@ public sealed class HowStageTests
     {
         var (rig, _, gate) = await ProposedAsync();
 
-        var outcome = await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+        var outcome = await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
 
         var task = outcome.Change.Task;
         Assert.Equal(WorkflowState.Running, task.WorkflowState);
@@ -350,21 +350,21 @@ public sealed class HowStageTests
     {
         var (rig, _, gate) = await ProposedAsync();
 
-        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, new GateId(Guid.NewGuid())));
+        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, new GateId(Guid.NewGuid()), DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.UnknownGate, unknown.Reason);
 
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
 
-        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id));
+        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.AlreadyDecided, again.Reason);
         Assert.Equal(1, rig.Events<GateDecided>());
         Assert.Equal(1, rig.Events<SemanticRevisionCreated>());
 
         // a HOW gate is neither a WHAT nor answerable nor acceptable
         var (other, _, howGate) = await ProposedAsync();
-        var asWhat = await Assert.ThrowsAsync<GateRefusedException>(() => other.Whats.ApproveAsync(Fixture.TaskOne, howGate.Id));
+        var asWhat = await Assert.ThrowsAsync<GateRefusedException>(() => other.Whats.ApproveAsync(Fixture.TaskOne, howGate.Id, @"C:\fixture"));
         Assert.Equal(GateRefusal.WrongGateKind, asWhat.Reason);
-        var answered = await Assert.ThrowsAsync<GateRefusedException>(() => new ClarificationService(other.H.Service).AnswerAsync(Fixture.TaskOne, howGate.Id, "x"));
+        var answered = await Assert.ThrowsAsync<GateRefusedException>(() => other.H.Questions.AnswerAsync(Fixture.TaskOne, howGate.Id, "x", DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.WrongGateKind, answered.Reason);
         var accepted = await Assert.ThrowsAsync<GateRefusedException>(() => other.Gates.AcceptAsync(Fixture.TaskOne, howGate.Id, "ws"));
         Assert.Equal(GateRefusal.WrongGateKind, accepted.Reason);
@@ -374,7 +374,7 @@ public sealed class HowStageTests
         var accept = await NewRigAsync(AcceptanceRequirement.HumanRequired);
         accept.H.Runtime.Enqueue(accept.H.Renames());
         var awaiting = await accept.RunAsync();
-        var wrong = await Assert.ThrowsAsync<GateRefusedException>(() => accept.Hows.ApproveAsync(Fixture.TaskOne, awaiting.Task!.Task.PendingGate!.Id));
+        var wrong = await Assert.ThrowsAsync<GateRefusedException>(() => accept.Hows.ApproveAsync(Fixture.TaskOne, awaiting.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.WrongGateKind, wrong.Reason);
     }
 
@@ -383,7 +383,7 @@ public sealed class HowStageTests
     {
         var (rig, proposed, gate) = await ProposedAsync();
         var recorded = rig.Store.Records[Fixture.TaskOne].Conversation;
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -454,8 +454,8 @@ public sealed class HowStageTests
         Assert.Equal("Hard rename, no alias.", v2.How!.Strategy);
         Assert.Empty(atV2.ImplementationRevisions);
 
-        await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, v1.Id));
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id);
+        await Assert.ThrowsAsync<GateRefusedException>(() => rig.Hows.ApproveAsync(Fixture.TaskOne, v1.Id, DirectHarness.WorkspacePath));
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id, DirectHarness.WorkspacePath);
 
         rig.Baseline = rig.Baselines.Saved.Last().Baseline;
         rig.H.Runtime.Enqueue(rig.H.Renames());
@@ -500,7 +500,7 @@ public sealed class HowStageTests
         var proposed = await rig.RunAsync();
         rig.Baseline = rig.Baselines.Saved[0].Baseline;
 
-        var approved = await rig.Whats.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id);
+        var approved = await rig.Whats.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
         Assert.True(approved.Change.Task.WhatSatisfied);
         Assert.False(approved.Change.Task.HowSatisfied);
@@ -526,7 +526,7 @@ public sealed class HowStageTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var proposed = await rig.RunAsync();
         rig.Baseline = rig.Baselines.Saved[0].Baseline;
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
         rig.H.Runtime.Enqueue(rig.H.Renames());   // implements instead of proposing the HOW
         var result = await rig.ContinueAsync();
@@ -546,7 +546,7 @@ public sealed class HowStageTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var whatProposed = await rig.RunAsync();
         rig.Baseline = rig.Baselines.Saved[0].Baseline;
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, whatProposed.Task!.Task.PendingGate!.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, whatProposed.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
         rig.Signals.RaiseHow(2, How());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
@@ -557,7 +557,7 @@ public sealed class HowStageTests
         var howGate = howProposed.Task!.Task.PendingGate!;
         Assert.Equal(howProposed.Task.Task.CurrentSemanticRevisionId, howGate.SemanticRevisionId);   // bound to the revision that includes the approved WHAT
 
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, howGate.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, howGate.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var done = await rig.ContinueAsync();
 
@@ -578,7 +578,7 @@ public sealed class HowStageTests
     public async Task After_approval_verified_work_ends_as_conditional_acceptance_says(AcceptanceRequirement acceptance, DirectRunStatus expected)
     {
         var (rig, _, gate) = await ProposedAsync(acceptance);
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -622,7 +622,7 @@ public sealed class HowStageTests
 
         Assert.Equal(DirectRunStatus.AwaitingClarification, asked.Status);
         var task = await rig.LoadAsync();
-        await new ClarificationService(rig.H.Service).AnswerAsync(Fixture.TaskOne, task.PendingGate!.Id, "Tiramisu.");
+        await rig.H.Questions.AnswerAsync(Fixture.TaskOne, task.PendingGate!.Id, "Tiramisu.", DirectHarness.WorkspacePath);
         var after = await rig.LoadAsync();
         Assert.False(after.MayImplement);   // answering a question does not satisfy a required HOW
     }
@@ -637,7 +637,7 @@ public sealed class HowStageTests
         rig.Signals.RaiseHow(2, How("Hard rename, no alias."));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var second = await rig.ContinueAsync();
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, second.Task!.Task.PendingGate!.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, second.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath);
 
         var entries = HumanInputHistory.Of(await rig.LoadAsync());
         Assert.Equal([HumanInputKind.HowChangesRequested, HumanInputKind.HowApproved], entries.Select(e => e.Kind).ToArray());
@@ -664,7 +664,7 @@ public sealed class HowStageTests
     public async Task A_failure_after_approval_leaves_the_run_BLOCKED_and_continue_retries_without_a_second_decision_revision_or_artifact()
     {
         var (rig, _, gate) = await ProposedAsync();
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
         rig.Conversations.FailResume = new AgentRuntimeException("the core is unreachable");
 
         var failed = await rig.ContinueAsync();

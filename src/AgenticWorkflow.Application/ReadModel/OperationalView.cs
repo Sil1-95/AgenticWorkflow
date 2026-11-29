@@ -1,3 +1,5 @@
+using AgenticWorkflow.Application.Specifications;
+
 namespace AgenticWorkflow.Application.ReadModel;
 
 /// <summary>Whether a process currently holds the run, so that an agent session of it can still be answered.</summary>
@@ -48,8 +50,26 @@ public sealed record OperationalView
     /// <summary>Whether the workspace baseline a recoverable continuation needs is recorded; null when no continuation is pending.</summary>
     public required bool? ContinuationBaselineRecorded { get; init; }
 
+    /// <summary>
+    /// Whether the project files still say what the pending WHAT gate offers, or else what was approved. Null when there is neither, when the task is over, or when
+    /// the workspace is unknown.
+    /// </summary>
+    public required WhatFilesView? WhatFiles { get; init; }
+
     /// <summary>What the host could not read, one short line each (a missing metadata file, an unreadable record). Nothing was repaired or guessed.</summary>
     public required IReadOnlyList<string> Unavailable { get; init; }
+}
+
+/// <summary>The specification files of one WHAT gate as the workspace holds them now.</summary>
+public sealed record WhatFilesView
+{
+    /// <summary>The gate whose file set was compared.</summary>
+    public required Guid GateId { get; init; }
+
+    public required WhatCurrencyStatus Status { get; init; }
+
+    /// <summary>The files that differ (path and how), or why they could not be read. Empty while they are current.</summary>
+    public required IReadOnlyList<string> Differences { get; init; }
 }
 
 /// <summary>The project the run belongs to, as the host recorded it when the run was created. The workflow stream itself records no project identity.</summary>

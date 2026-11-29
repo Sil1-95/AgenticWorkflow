@@ -1,3 +1,4 @@
+using AgenticWorkflow.Core.Specifications;
 using AgenticWorkflow.Core.Verification;
 using static AgenticWorkflow.Core.Tests.Fixture;
 
@@ -9,16 +10,7 @@ namespace AgenticWorkflow.Core.Tests;
 /// </summary>
 public sealed class WhatGateTests
 {
-    private static WhatProposal Proposal(string objective = "Retries on 429 and 503 with a bounded backoff.", int turn = 1)
-        => new(
-            objective,
-            "A failed import is retried at most three times.",
-            "The importer only.",
-            "No new dependency.",
-            "No change to the exporter.",
-            "The importer's tests pass and a 429 is retried.",
-            "Two retry policies are plausible and a person should choose.",
-            turn);
+    private static WhatProposal Proposal(string choice = WhatTestData.DefaultChoice, int turn = 1) => WhatTestData.Offer(choice, turn);
 
     private static TaskStream Proposing(bool required = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
     {
@@ -230,34 +222,90 @@ public sealed class WhatGateTests
     }
 
     [Fact]
-    public void The_artifact_is_hashable_immutable_bounded_and_replayable()
+    public void The_proposal_is_identified_by_its_files_and_its_decision_surface_and_replays_as_it_was()
     {
         var one = Proposal();
-        Assert.Equal(one.ContentHash, Proposal().ContentHash);                                 // deterministic
-        Assert.NotEqual(one.ContentHash, Proposal("A different objective.").ContentHash);      // content-bound
-        Assert.Equal(one.ContentHash, Proposal(turn: 5).ContentHash);                          // the turn is provenance, not content
+        Assert.Equal(one.ContentHash, Proposal().ContentHash);                                        // deterministic
+        Assert.NotEqual(one.ContentHash, Proposal("A different decision?").ContentHash);              // the surface is bound
+        Assert.NotEqual(one.ContentHash, WhatTestData.Offer(content: "edited").ContentHash);          // and so is what the files say
+        Assert.Equal(one.ContentHash, Proposal(turn: 5).ContentHash);                                 // the turn is provenance, not content
         Assert.Equal(64, one.ContentHash.Length);
 
-        // sections are named: moving text between sections changes the hash
-        var swapped = new WhatProposal("B", "A", "S", null, null, "C", "R", 1);
-        var straight = new WhatProposal("A", "B", "S", null, null, "C", "R", 1);
-        Assert.NotEqual(straight.ContentHash, swapped.ContentHash);
-
-        // bounds, no summarization: an oversized section, a control character or a total over the bound is refused, never cut
-        var big = new string('x', WhatProposal.MaxSectionLength + 1);
-        Assert.ThrowsAny<ArgumentException>(() => new WhatProposal(big, "b", "s", null, null, "c", "r", 1));
-        Assert.ThrowsAny<ArgumentException>(() => new WhatProposal("o", "b", "s", null, null, "c", new string('r', WhatProposal.MaxRationaleLength + 1), 1));
-        Assert.ThrowsAny<ArgumentException>(() => new WhatProposal("o\u0007", "b", "s", null, null, "c", "r", 1));
-        Assert.ThrowsAny<ArgumentException>(() => new WhatProposal(" ", "b", "s", null, null, "c", "r", 1));
-        var section = new string('y', WhatProposal.MaxSectionLength);
-        Assert.ThrowsAny<ArgumentException>(() => new WhatProposal(section, section, section, section, section, section, "r", 1));
-
-        // replay yields the same artifact
         var stream = Proposing();
         var replayed = TaskStream.Replay(stream.Events, new GuidIdSource()).State;
         Assert.Equal(stream.State, replayed);
         Assert.Equal(one.ContentHash, replayed.Gates[0].What!.ContentHash);
-        Assert.Equal("Retries on 429 and 503 with a bounded backoff.", replayed.Gates[0].What!.Objective);
+        Assert.Equal(one.Artifacts.Identity, replayed.Gates[0].What!.Artifacts.Identity);
+    }
+
+    [Fact]
+    public void The_set_identity_follows_each_files_role_path_and_text_and_nothing_else()
+    {
+        var proposal = WhatTestData.Artifact(WhatTestData.ProposalPath, WhatArtifactRole.ChangeProposal);
+        var delta = WhatTestData.Artifact(WhatTestData.DeltaPath, WhatArtifactRole.ChangeWhat);
+        var current = WhatTestData.Artifact(WhatTestData.CurrentPath, WhatArtifactRole.CurrentWhat);
+        var set = new WhatArtifactSet(WhatTestData.Change, [proposal, delta]);
+
+        Assert.StartsWith("what-sha256:", set.Identity.Value, StringComparison.Ordinal);
+        Assert.Equal(set.Identity, new WhatArtifactSet(WhatTestData.Change, [delta, proposal]).Identity);
+        Assert.Equal(set, new WhatArtifactSet(WhatTestData.Change, [delta, proposal]));
+
+        // other bytes saying the same text: the same WHAT
+        var converted = new WhatArtifact(delta.Path, delta.Role, $"sha256:{new string('0', 64)}", delta.TextDigest);
+        Assert.Equal(set.Identity, new WhatArtifactSet(WhatTestData.Change, [proposal, converted]).Identity);
+
+        var edited = WhatTestData.Artifact(WhatTestData.DeltaPath, WhatArtifactRole.ChangeWhat, "edited");
+        Assert.NotEqual(set.Identity, new WhatArtifactSet(WhatTestData.Change, [proposal, edited]).Identity);
+
+        var grounded = new WhatArtifactSet(WhatTestData.Change, [proposal, delta, current]);
+        Assert.NotEqual(set.Identity, grounded.Identity);
+        Assert.Equal([WhatTestData.CurrentPath], grounded.Base.Select(a => a.Path));
+        Assert.Equal(2, grounded.Proposed.Count());
+    }
+
+    [Fact]
+    public void A_set_without_its_proposal_or_a_specification_or_with_a_file_out_of_place_is_refused()
+    {
+        var proposal = WhatTestData.Artifact(WhatTestData.ProposalPath, WhatArtifactRole.ChangeProposal);
+        var delta = WhatTestData.Artifact(WhatTestData.DeltaPath, WhatArtifactRole.ChangeWhat);
+
+        void Refused(params WhatArtifact[] artifacts) => Assert.Throws<ArgumentException>(() => new WhatArtifactSet(WhatTestData.Change, artifacts));
+
+        Refused();
+        Refused(proposal);
+        Refused(delta);
+        Refused(proposal, delta, delta);
+        Refused(proposal, delta, WhatTestData.Artifact($"{WhatTestData.Change.Directory}/design.md", WhatArtifactRole.ChangeWhat));
+        Refused(proposal, delta, WhatTestData.Artifact($"{WhatTestData.Change.Directory}/tasks.md", WhatArtifactRole.ChangeMetadata));
+        Refused(proposal, delta, WhatTestData.Artifact("openspec/changes/other/specs/importer/spec.md", WhatArtifactRole.ChangeWhat));
+        Refused(proposal, delta, WhatTestData.Artifact("openspec/specs/importer/design.md", WhatArtifactRole.CurrentWhat));
+        Refused([proposal, .. Enumerable.Range(0, WhatArtifactSet.MaxArtifacts).Select(n => WhatTestData.Artifact($"{WhatTestData.Change.Directory}/specs/c{n}/spec.md", WhatArtifactRole.ChangeWhat))]);
+
+        Assert.Throws<ArgumentException>(() => new WhatArtifact(WhatTestData.DeltaPath, WhatArtifactRole.ChangeWhat, "sha256:short", delta.TextDigest));
+        Assert.Throws<ArgumentException>(() => new WhatArtifact("../outside/spec.md", WhatArtifactRole.ChangeWhat, delta.BytesDigest, delta.TextDigest));
+    }
+
+    [Fact]
+    public void The_decision_surface_is_bounded_refused_never_cut_and_points_only_into_the_set()
+    {
+        var decision = new WhatDecision("Which codes retry?", WhatTestData.ProposalPath, "What Changes");
+        var longest = new WhatDecision(new string('c', WhatDecisionSurface.MaxChoiceLength), WhatTestData.ProposalPath);
+
+        void Refused(Func<object> build) => Assert.ThrowsAny<ArgumentException>(() => build());
+
+        Refused(() => new WhatDecisionSurface(null, []));
+        Refused(() => new WhatDecisionSurface(null, Enumerable.Repeat(decision, WhatDecisionSurface.MaxDecisions + 1)));
+        Refused(() => new WhatDecisionSurface(new string('s', WhatDecisionSurface.MaxSummaryLength + 1), [decision]));
+        Refused(() => new WhatDecision(new string('c', WhatDecisionSurface.MaxChoiceLength + 1), WhatTestData.ProposalPath));
+        Refused(() => new WhatDecision("ok?", WhatTestData.ProposalPath, new string('h', WhatDecisionSurface.MaxSectionLength + 1)));
+        Refused(() => new WhatDecision(" ", WhatTestData.ProposalPath));
+        Refused(() => new WhatDecision($"bell {(char)7}", WhatTestData.ProposalPath));
+        Refused(() => new WhatDecisionSurface(new string('s', WhatDecisionSurface.MaxSummaryLength), Enumerable.Repeat(longest, WhatDecisionSurface.MaxDecisions)));
+        Refused(() => new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface(null, [new WhatDecision("ok?", WhatTestData.CurrentPath)]), 1));
+        Refused(() => new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface(null, [decision]), 0));
+
+        var accepted = new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface("  ", [decision]), 1);
+        Assert.Null(accepted.Surface.Summary);
     }
 
     [Fact]
@@ -362,7 +410,7 @@ public sealed class WhatGateTests
 
         var kinds = stream.State.SemanticRevisions.Select(r => r.Kind).ToArray();
         Assert.Equal([SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatChanges, SemanticChangeKind.HumanWhatApproval], kinds);
-        Assert.Equal("v1", stream.State.Gates[0].What!.Objective);
-        Assert.Equal("v2", stream.State.Gates[1].What!.Objective);
+        Assert.Equal("v1", stream.State.Gates[0].What!.Surface.Decisions[0].Choice);
+        Assert.Equal("v2", stream.State.Gates[1].What!.Surface.Decisions[0].Choice);
     }
 }

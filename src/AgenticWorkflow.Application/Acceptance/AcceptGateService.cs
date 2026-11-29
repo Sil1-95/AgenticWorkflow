@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
@@ -36,6 +37,12 @@ public enum GateRefusal
     /// <summary>The run's history moved while the decision was being made.</summary>
     StateMoved,
 
+    /// <summary>The specification files no longer say what the WHAT gate offered, or what was approved.</summary>
+    WhatChanged,
+
+    /// <summary>The preserved copy of the offered specification files is missing or damaged, so what was offered could not be shown again.</summary>
+    WhatSnapshotUnavailable,
+
     /// <summary>
     /// The run's recorded agent conversation is corrupt or belongs to another run, profile or runtime. Continuing would mean either resuming something that
     /// cannot be trusted or silently starting fresh and losing the context, so the request is refused before anything is recorded.
@@ -57,8 +64,8 @@ public sealed record GateOutcome(Gate Gate, TaskChange Change);
 /// working tree), so it is usable from any later process: the gate does not need the agent session that produced the work.
 /// <para>
 /// Every decision is an explicit structured action on a named (or the only open) gate. No text is interpreted as a decision. ACCEPT is
-/// refused unless the gate is the open one, still current (semantic revision, implementation revision and verification), and the working tree is
-/// still exactly the implementation state the gate binds; the controller then records the acceptance and completion in one atomic append, with no
+/// refused unless the gate is the open one, still current (semantic revision, implementation revision and verification), the approved WHAT (if any) still
+/// matches the project files, and the working tree is still exactly the implementation state the gate binds; the controller then records the acceptance and completion in one atomic append, with no
 /// agent or model involved. REQUEST CHANGES and cancel only close the gate and are allowed for any open gate, stale or not.
 /// </para>
 /// </summary>
@@ -93,6 +100,14 @@ public sealed class AcceptGateService
                 $"Gate {gate.Id} no longer describes the run ({(eligibility.IsEligible ? "its implementation or verification is not the current one" : string.Join(", ", eligibility.Reasons))}); it cannot be accepted.");
         }
 
+        // A result is only accepted against the requirement that was approved: the files that state it must still say the same.
+        await ApprovedWhatRequirement.RequireAsync(
+            _workspace as ISpecificationDocumentReader,
+            snapshot.Task,
+            workspacePath,
+            $"gate {gate.Id} cannot be accepted",
+            "request changes to continue, which asks for the WHAT to be approved again",
+            cancellationToken).ConfigureAwait(false);
         await RequireUnchangedWorkspaceAsync(snapshot.Task, gate, workspacePath, cancellationToken).ConfigureAwait(false);
 
         var change = await DecideAsync(() => _tasks.AcceptGateAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);

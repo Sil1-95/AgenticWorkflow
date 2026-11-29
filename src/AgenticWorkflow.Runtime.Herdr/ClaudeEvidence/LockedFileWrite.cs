@@ -4,9 +4,9 @@ using AgenticWorkflow.Application.Execution;
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
 /// <summary>
-/// Whether a locked session's file tool writes only what the lock's authority permits. Which files those are is the authority's to say; this only establishes which
-/// file a call names, and errs towards refusing: the path must plainly name one file of the workspace, in a form no harness rewrites, with no link or junction on
-/// the way to it.
+/// Judges a file tool's call against the authority a session's lock records. Which files may be written is the authority's to say; this only establishes which file
+/// a call names. Where a call must be shown to be permitted it errs towards refusing: the path must plainly name one file of the workspace, in a form no harness
+/// rewrites, with no link or junction on the way to it.
 /// <para>This is one check before one call, not a sandbox: the controller compares the workspace after the turn either way.</para>
 /// </summary>
 internal static class LockedFileWrite
@@ -19,13 +19,29 @@ internal static class LockedFileWrite
             ["Write"] = "file_path",
             ["Edit"] = "file_path",
             ["MultiEdit"] = "file_path",
+            [NotebookTool] = "notebook_path",
 
             // Pi
             ["write"] = "path",
             ["edit"] = "path",
         };
 
+    /// <summary>A tool that writes notebooks, which no specification file is: it authors nothing, and is only kept away from controller-owned files.</summary>
+    private const string NotebookTool = "NotebookEdit";
+
+    /// <summary>True only when the call plainly names a file of the workspace that the authority permits.</summary>
     public static bool IsAllowed(WriteAuthority authority, string tool, JsonElement input, string? workingDirectory, string workspace)
+        => tool != NotebookTool
+           && NamedFile(tool, input, workingDirectory, workspace) is { } relative
+           && authority.Permits(relative)
+           && !PassesThroughLink(Path.GetFullPath(workspace), relative);
+
+    /// <summary>True when the call plainly names a file of the workspace that the authority does not permit: what an implementing agent is refused.</summary>
+    public static bool WritesControllerOwned(WriteAuthority authority, string tool, JsonElement input, string? workingDirectory, string workspace)
+        => NamedFile(tool, input, workingDirectory, workspace) is { } relative && !authority.Permits(relative);
+
+    /// <summary>The workspace-relative, '/'-separated name of the file a call plainly names, or null.</summary>
+    private static string? NamedFile(string tool, JsonElement input, string? workingDirectory, string workspace)
     {
         if (!PathArguments.TryGetValue(tool, out var argument)
             || input.ValueKind != JsonValueKind.Object
@@ -33,24 +49,22 @@ internal static class LockedFileWrite
             || value.ValueKind != JsonValueKind.String
             || value.GetString() is not { } path
             || !IsPlainPath(path))
-            return false;
+            return null;
 
         if (!Path.IsPathFullyQualified(path))
         {
             // Rooted without being fully qualified ("/c/x", "C:x") is read differently from one program to the next.
             if (Path.IsPathRooted(path) || workingDirectory is null || !Path.IsPathFullyQualified(workingDirectory))
-                return false;
+                return null;
 
             path = Path.Combine(workingDirectory, path);
         }
 
-        var root = Path.GetFullPath(workspace);
-        var relative = Path.GetRelativePath(root, Path.GetFullPath(path));
+        var relative = Path.GetRelativePath(Path.GetFullPath(workspace), Path.GetFullPath(path));
 
-        if (Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal))
-            return false;
-
-        return authority.Permits(relative.Replace(Path.DirectorySeparatorChar, '/')) && !PassesThroughLink(root, relative);
+        return Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal)
+            ? null
+            : relative.Replace(Path.DirectorySeparatorChar, '/');
     }
 
     /// <summary>
@@ -67,7 +81,7 @@ internal static class LockedFileWrite
     {
         var current = root;
 
-        foreach (var segment in relative.Split(Path.DirectorySeparatorChar))
+        foreach (var segment in relative.Split('/'))
         {
             current = Path.Combine(current, segment);
 

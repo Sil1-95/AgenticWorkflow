@@ -171,6 +171,38 @@ internal sealed class FakeSignals : IAgentSignalSource
     }
 }
 
+internal sealed class FakeUnjudgedTurns : IUnjudgedTurnStore
+{
+    public Exception? FailSave { get; set; }
+
+    public Exception? FailFind { get; set; }
+
+    /// <summary>The turn that is unjudged now, or null.</summary>
+    public UnjudgedTurn? Kept { get; set; }
+
+    /// <summary>Every turn that was kept, in order.</summary>
+    public List<UnjudgedTurn> Saved { get; } = [];
+
+    public Task SaveAsync(TaskId task, UnjudgedTurn turn, CancellationToken cancellationToken = default)
+    {
+        if (FailSave is { } failure)
+            throw failure;
+
+        Saved.Add(turn);
+        Kept = turn;
+        return Task.CompletedTask;
+    }
+
+    public Task<UnjudgedTurn?> FindAsync(TaskId task, CancellationToken cancellationToken = default)
+        => FailFind is { } failure ? throw failure : Task.FromResult(Kept);
+
+    public Task ClearAsync(TaskId task, CancellationToken cancellationToken = default)
+    {
+        Kept = null;
+        return Task.CompletedTask;
+    }
+}
+
 internal sealed class FakeBaselineSink : IContinuationBaselineSink
 {
     public Exception? Fail { get; set; }
@@ -227,7 +259,7 @@ public sealed class ClarificationTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync() => Runner().RunAsync(Fixture.TaskOne, H.Definition());
 
@@ -240,7 +272,7 @@ public sealed class ClarificationTests
             return await Runner().RecoverHumanInputAsync(Fixture.TaskOne, H.Definition(), Baseline);
         }
 
-        public ClarificationService Clarifications => new(H.Service);
+        public ClarificationService Clarifications => H.Questions;
 
         public async Task<WorkflowTask> LoadAsync() => (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
 
@@ -415,7 +447,7 @@ public sealed class ClarificationTests
     {
         var (rig, _, gate) = await AskedAsync();
 
-        var outcome = await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, $"  {Answer}  ");
+        var outcome = await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, $"  {Answer}  ", DirectHarness.WorkspacePath);
 
         var task = outcome.Change.Task;
         Assert.Equal(WorkflowState.Running, task.WorkflowState);
@@ -431,15 +463,15 @@ public sealed class ClarificationTests
     {
         var (rig, _, gate) = await AskedAsync();
 
-        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, new GateId(Guid.NewGuid()), Answer));
+        var unknown = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, new GateId(Guid.NewGuid()), Answer, DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.UnknownGate, unknown.Reason);
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, "   "));
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, new string('a', GateDecision.MaxAnswerLength + 1)));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, "   ", DirectHarness.WorkspacePath));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, new string('a', GateDecision.MaxAnswerLength + 1), DirectHarness.WorkspacePath));
         Assert.Equal(0, rig.Events<GateDecided>());
 
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer, DirectHarness.WorkspacePath);
 
-        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, "Panna cotta."));
+        var again = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, "Panna cotta.", DirectHarness.WorkspacePath));
         Assert.Equal(GateRefusal.AlreadyDecided, again.Reason);
         Assert.Equal(1, rig.Events<GateDecided>());
         Assert.Equal(1, rig.Events<SemanticRevisionCreated>());
@@ -453,7 +485,7 @@ public sealed class ClarificationTests
         var awaiting = await rig.RunAsync();
         var acceptGate = awaiting.Task!.Task.PendingGate!;
 
-        var refused = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, acceptGate.Id, Answer));
+        var refused = await Assert.ThrowsAsync<GateRefusedException>(() => rig.Clarifications.AnswerAsync(Fixture.TaskOne, acceptGate.Id, Answer, DirectHarness.WorkspacePath));
 
         Assert.Equal(GateRefusal.WrongGateKind, refused.Reason);
         Assert.Equal(0, rig.Events<GateDecided>());
@@ -477,7 +509,7 @@ public sealed class ClarificationTests
     {
         var (rig, asked, gate) = await AskedAsync();
         var recorded = rig.Store.Records[Fixture.TaskOne].Conversation;
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -500,7 +532,7 @@ public sealed class ClarificationTests
     public async Task After_the_answer_verified_work_ends_as_conditional_acceptance_says(AcceptanceRequirement acceptance, DirectRunStatus expected)
     {
         var (rig, _, gate) = await AskedAsync(acceptance);
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
@@ -515,7 +547,7 @@ public sealed class ClarificationTests
     public async Task A_conversation_that_cannot_be_resumed_falls_back_explicitly_with_the_ordered_human_input_and_no_summary()
     {
         var (rig, _, gate) = await AskedAsync();
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer, DirectHarness.WorkspacePath);
         rig.Store.Records.Clear();   // nothing recorded to resume
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
@@ -533,7 +565,7 @@ public sealed class ClarificationTests
     {
         var (rig, _, gate) = await AskedAsync();
         var first = new string('a', GateDecision.MaxAnswerLength);
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, first);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, first, DirectHarness.WorkspacePath);
         var task = await rig.LoadAsync();
 
         var entries = HumanInputHistory.Of(task);
@@ -551,7 +583,7 @@ public sealed class ClarificationTests
     {
         var (rig, _, gate) = await AskedAsync();
         var big = new string('a', GateDecision.MaxAnswerLength);
-        var snapshot = (await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, big)).Change.Snapshot;
+        var snapshot = (await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, big, DirectHarness.WorkspacePath)).Change.Snapshot;
 
         // more rounds of question and answer, until the ordered history no longer fits
         for (var round = 0; round < HumanInputHistory.MaxCharacters / GateDecision.MaxAnswerLength + 1; round++)
@@ -576,7 +608,7 @@ public sealed class ClarificationTests
     public async Task A_failure_after_the_answer_leaves_the_run_BLOCKED_and_continue_retries_without_a_second_answer_or_revision()
     {
         var (rig, _, gate) = await AskedAsync();
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, Answer, DirectHarness.WorkspacePath);
         rig.Conversations.FailResume = new AgentRuntimeException("the core is unreachable");
 
         var failed = await rig.ContinueAsync();
@@ -615,7 +647,7 @@ public sealed class ClarificationTests
         Assert.Equal(DirectRunStatus.AwaitingClarification, asked.Status);
         rig.Baseline = rig.Baselines.Saved.Single().Baseline;
 
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, asked.Task!.Task.PendingGate!.Id, Answer);
+        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, asked.Task!.Task.PendingGate!.Id, Answer, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();

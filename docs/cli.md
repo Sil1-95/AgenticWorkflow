@@ -13,8 +13,9 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 | `aw run [options] "<task>"` | Starts a task: the agent works, the controller verifies, then the task completes (acceptance `none`) or opens the ACCEPT gate (`human`). |
 | `aw runs [--limit n]` | Lists recent runs (id, state, start, workspace, first line of the task) to find an id again. Reads durable state only. |
 | `aw status <run-id> [--json]` | Replays the run's event stream and shows its state, pending gate and recovery options. `--json` prints the [read model](architecture.md#the-taskreadmodel). |
-| `aw answer <run-id> --question <id> --text "…"` | Answers the agent's CLARIFY question. Approves nothing. |
-| `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. |
+| `aw answer <run-id> --question <id> --text "…"` | Answers the agent's CLARIFY question. Approves nothing. Refused while the files of an approved WHAT differ or cannot be read. |
+| `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. A WHAT is refused once its files differ from what was offered, and a HOW once the files of the approved WHAT differ or cannot be read. |
+| `aw spec show <run-id> [--gate <id>] [--artifact <path> \| --all] [--working]` | [Reads a WHAT](#reading-a-what): its decisions and files, and their content as offered. Read-only. |
 | `aw accept <run-id> [--gate <id>]` | Accepts the result at the ACCEPT gate; the task completes. No agent or model is involved. |
 | `aw request-changes <run-id> --feedback "…" [--gate <id>]` | Declines a gate and sends feedback; the agent's native conversation resumes. |
 | `aw continue <run-id>` | Resumes the workflow after a runtime failure interrupted its work (the first attempt, or what followed your decision). Records no new decision. |
@@ -29,6 +30,19 @@ native prompts; by default attended when input and output are a terminal). The c
 Mutating commands are handed to a running controller when one is healthy; `--direct` runs them in the `aw` process to their outcome instead (the administrative and recovery path). A routed command
 returns once the decision is recorded and scheduled; follow with `aw status`. Through the controller, work refused because the project's commands are not trusted has the error code
 `commands_not_trusted`.
+
+## Reading a WHAT
+
+A WHAT is [files in the project](concepts.md#the-what-as-project-files); `aw spec show` reads what a gate offered.
+
+* Without options it prints the proposal awaiting a decision, else the approved one, else the latest (`--gate` names another): its state, identity, summary, decisions and files, and whether
+  the project files still match it.
+* `--artifact <path>` prints one of its files and nothing else; `--all` prints every one under a `===== path =====` line. Both read the copy kept when the proposal was offered, so they show
+  what a decision was about even after the project changed.
+* `--working`, with either, prints what the project holds now instead.
+
+A byte order mark is left out, and control characters other than line breaks and tabs are shown as `?`. A kept copy that is missing or damaged is reported (exit 4) and nothing is shown in its
+place. A run that proposed no WHAT, or a path that is not one of its files, is a usage error (exit 2).
 
 ## Controller, project and session commands
 
@@ -78,7 +92,7 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 0 | Completed (verified with no acceptance required, or accepted); also success for read-only commands. |
 | 1 | Internal error. |
 | 2 | Usage or configuration error, unmet prerequisite, or [project commands that are not trusted](configuration.md#trusting-a-projects-commands). Nothing was launched. |
-| 3 / 4 | Run not found / run state unreadable. |
+| 3 / 4 | Run not found / run state unreadable (for `aw spec show`, also a kept copy that cannot be read). |
 | 11 | Agent startup blocked (typically an untrusted folder). `aw` never answers trust prompts. |
 | 12 | Verification still failing after `maxTurns`; recorded blocked, abort-only. |
 | 13 | Workflow state, or what `--fingerprint` or a configuration update named, moved on under the command; nothing further recorded. |
@@ -86,7 +100,7 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 15 | A native prompt needed a person and nobody was attending; recorded blocked, abort-only. |
 | 16 | Aborted. |
 | 17 | Awaiting your ACCEPT: verified, or not verified because the project defines no check (the output says which). |
-| 18 | A decision was refused (stale, unknown or already decided gate; no open gate; working tree changed; not recoverable; a binding of a role that already started). Nothing was recorded. |
+| 18 | A decision was refused (stale, unknown or already decided gate; no open gate; working tree or approved specification files changed; a kept specification copy unreadable; not recoverable; a binding of a role that already started). Nothing was recorded. |
 | 19 / 20 / 22 | Awaiting your CLARIFY answer / WHAT approval / HOW approval. |
 | 21 / 23 | WHAT / HOW stage violated (workspace changed before approval, or never proposed); blocked. |
 | 24 / 27 | REVIEW / PROVE required but no reviewer / prover profile is bound. Bind one with `aw bind`, then `aw continue`. |
@@ -99,6 +113,7 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 35 | Execution was delegated and no Worker profile is bound. Bind one with `aw bind`, then `aw continue`. |
 | 36 | Execution was delegated and the selected Worker could not be started; nothing was delegated. Make its profile launchable (or, if no Worker ever started, bind another with `aw bind`), then `aw continue`. |
 | 37 | The agent changed nothing and did not [conclude that no change is required](concepts.md#when-nothing-changes); nothing was verified or completed; blocked. |
+| 38 | Current specifications or the files of an approved WHAT, which are [controller-owned](concepts.md#the-what-as-project-files), changed during an agent's turn, an interrupted one included; blocked. |
 | 130 | Interrupted with Ctrl+C. The task is recorded blocked; only `aw abort` cancels it. |
 
 ## Recovery

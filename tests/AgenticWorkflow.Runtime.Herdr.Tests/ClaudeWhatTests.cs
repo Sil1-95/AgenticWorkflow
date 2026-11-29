@@ -46,17 +46,17 @@ public sealed class ClaudeWhatTests : IDisposable
             => throw new InvalidOperationException("a WHAT proposal must never capture the workspace");
     }
 
-    private static Dictionary<string, object?> Sections(string objective = "Rename GetMeal() to GetFood().")
+    private const string Change = "openspec/changes/aw-0197d2e1/proposal.md";
+
+    private static Dictionary<string, object?> Proposal(string choice = "Rename every public use?")
         => new()
         {
-            ["objective"] = objective,
-            ["required_behavior"] = "GetFood() behaves as GetMeal() did.",
-            ["scope"] = "src/ and tests/.",
-            ["constraints"] = "Keep the public API otherwise unchanged.",
-            ["non_goals"] = "No solution-file changes.",
-            ["acceptance_conditions"] = "Tests pass and no GetMeal reference remains.",
-            ["rationale"] = "'Everywhere' has two plausible readings.",
+            ["base_specs"] = new[] { "openspec/specs/greeting/spec.md" },
+            ["summary"] = "The method is renamed.",
+            ["decisions"] = new[] { new Dictionary<string, object?> { ["decision"] = choice, ["artifact"] = Change, ["section"] = "What Changes" } },
         };
+
+    private static string Choice(AgentWhatSignal signal) => signal.Decisions[0].Decision;
 
     private static string Payload(string session, Dictionary<string, object?>? input = null, string tool = Full, string id = "toolu_w")
         => JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -66,7 +66,7 @@ public sealed class ClaudeWhatTests : IDisposable
             ["prompt_id"] = "p1",
             ["tool_name"] = tool,
             ["tool_use_id"] = id,
-            ["tool_input"] = input ?? Sections(),
+            ["tool_input"] = input ?? Proposal(),
         });
 
     private static async Task<(int Code, string Out)> RunHook(ClaudeEvidenceChannel channel, string stdin)
@@ -102,11 +102,14 @@ public sealed class ClaudeWhatTests : IDisposable
 
         var schema = tool.GetProperty("inputSchema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
-        Assert.Equal(
-            ["objective", "required_behavior", "scope", "acceptance_conditions", "rationale"],
-            schema.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).ToArray());
-        Assert.Equal(WhatProposal.MaxSectionLength, schema.GetProperty("properties").GetProperty("objective").GetProperty("maxLength").GetInt32());
-        Assert.Equal(WhatProposal.MaxRationaleLength, schema.GetProperty("properties").GetProperty("rationale").GetProperty("maxLength").GetInt32());
+        Assert.Equal(["base_specs", "decisions"], schema.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Equal(["base_specs", "summary", "decisions"], schema.GetProperty("properties").EnumerateObject().Select(f => f.Name).ToArray());   // no field carries the specification
+        Assert.Equal(WhatDecisionSurface.MaxSummaryLength, schema.GetProperty("properties").GetProperty("summary").GetProperty("maxLength").GetInt32());
+
+        var decisions = schema.GetProperty("properties").GetProperty("decisions");
+        Assert.Equal(WhatDecisionSurface.MaxDecisions, decisions.GetProperty("maxItems").GetInt32());
+        Assert.False(decisions.GetProperty("items").GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(WhatDecisionSurface.MaxChoiceLength, decisions.GetProperty("items").GetProperty("properties").GetProperty("decision").GetProperty("maxLength").GetInt32());
 
         using var both = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
         Assert.Equal(
@@ -143,13 +146,13 @@ public sealed class ClaudeWhatTests : IDisposable
     {
         bool raised = false, proposed = false;
 
-        using var first = Reply(Call(Sections()), ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
+        using var first = Reply(Call(Proposal()), ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
         Assert.False(first.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
         Assert.Contains("Stop now", first.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
         Assert.True(proposed);
         Assert.False(raised);
 
-        using var second = Reply(Call(Sections("Another.")), ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
+        using var second = Reply(Call(Proposal("Another.")), ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
         Assert.True(second.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
     }
 
@@ -158,20 +161,29 @@ public sealed class ClaudeWhatTests : IDisposable
     {
         bool raised = false, proposed = false;
 
-        using var reply = Reply(Call(Sections()), ClaudeClarificationServer.Tools.Clarification, ref raised, ref proposed);
+        using var reply = Reply(Call(Proposal()), ClaudeClarificationServer.Tools.Clarification, ref raised, ref proposed);
 
         Assert.True(reply.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
         Assert.False(proposed);
     }
 
+    private const string Decision = """{"decision":"d?","artifact":"openspec/changes/c/proposal.md"}""";
+
     public static TheoryData<string> Malformed() => new()
     {
-        """{"objective":"","required_behavior":"b","scope":"s","acceptance_conditions":"c","rationale":"r"}""",
-        """{"objective":"o","required_behavior":"b","scope":"s","acceptance_conditions":"c"}""",
-        """{"objective":"o","required_behavior":"b","scope":"s","acceptance_conditions":"c","rationale":"r","extra":1}""",
-        """{"objective":1,"required_behavior":"b","scope":"s","acceptance_conditions":"c","rationale":"r"}""",
-        "{\"objective\":\"" + new string('x', WhatProposal.MaxSectionLength + 1) + "\",\"required_behavior\":\"b\",\"scope\":\"s\",\"acceptance_conditions\":\"c\",\"rationale\":\"r\"}",
-        "{\"objective\":\"o\",\"required_behavior\":\"b\",\"scope\":\"s\",\"acceptance_conditions\":\"c\",\"rationale\":\"" + new string('r', WhatProposal.MaxRationaleLength + 1) + "\"}",
+        $$"""{"decisions":[{{Decision}}]}""",
+        """{"base_specs":[]}""",
+        """{"base_specs":[],"decisions":[]}""",
+        $$"""{"base_specs":[],"decisions":[{{Decision}}],"objective":"o"}""",
+        $$"""{"base_specs":"openspec/specs/a/spec.md","decisions":[{{Decision}}]}""",
+        $$"""{"base_specs":[""],"decisions":[{{Decision}}]}""",
+        $$"""{"base_specs":[],"summary":1,"decisions":[{{Decision}}]}""",
+        """{"base_specs":[],"decisions":[{"decision":"d?"}]}""",
+        """{"base_specs":[],"decisions":[{"decision":"d?","artifact":"../outside.md"}]}""",
+        """{"base_specs":[],"decisions":[{"decision":"d?","artifact":"openspec/changes/c/proposal.md","text":"x"}]}""",
+        "{\"base_specs\":[],\"decisions\":[{\"decision\":\"" + new string('x', WhatDecisionSurface.MaxChoiceLength + 1) + "\",\"artifact\":\"openspec/changes/c/proposal.md\"}]}",
+        "{\"base_specs\":[],\"summary\":\"" + new string('s', WhatDecisionSurface.MaxSummaryLength + 1) + "\",\"decisions\":[" + Decision + "]}",
+        "{\"base_specs\":[],\"decisions\":[" + string.Join(",", Enumerable.Repeat(Decision, WhatDecisionSurface.MaxDecisions + 1)) + "]}",
     };
 
     [Theory]
@@ -203,26 +215,49 @@ public sealed class ClaudeWhatTests : IDisposable
         var json = File.ReadAllText(Assert.Single(Records(channel)));
         Assert.Contains("\"kind\":\"what_proposal\"", json);
         var signal = Assert.Single(channel.CollectWhatProposals(0, null));
-        Assert.Equal("Rename GetMeal() to GetFood().", signal.Objective);
-        Assert.Equal("Keep the public API otherwise unchanged.", signal.Constraints);
-        Assert.Equal("'Everywhere' has two plausible readings.", signal.Rationale);
+        Assert.Equal(["openspec/specs/greeting/spec.md"], signal.BaseSpecs);
+        Assert.Equal("The method is renamed.", signal.Summary);
+        Assert.Equal(new AgentWhatDecision("Rename every public use?", Change, "What Changes"), Assert.Single(signal.Decisions));
         Assert.Empty(channel.CollectClarifications(0, null));   // a proposal is never read as a question
     }
 
     [Fact]
-    public async Task The_optional_sections_may_be_omitted()
+    public async Task The_optional_summary_and_section_may_be_omitted_and_a_new_capability_names_no_base()
     {
         using var channel = Channel();
-        var input = Sections();
-        input.Remove("constraints");
-        input.Remove("non_goals");
+        var input = new Dictionary<string, object?>
+        {
+            ["base_specs"] = Array.Empty<string>(),
+            ["decisions"] = new[] { new Dictionary<string, object?> { ["decision"] = "Ship it?", ["artifact"] = Change } },
+        };
 
         var (_, output) = await RunHook(channel, Payload(channel.SessionId, input));
 
         Assert.Contains("\"continue\":false", output);
         var signal = Assert.Single(channel.CollectWhatProposals(0, null));
-        Assert.Null(signal.Constraints);
-        Assert.Null(signal.NonGoals);
+        Assert.Empty(signal.BaseSpecs);
+        Assert.Null(signal.Summary);
+        Assert.Null(Assert.Single(signal.Decisions).Section);
+    }
+
+    [Fact]
+    public async Task A_WHAT_may_be_proposed_again_only_in_a_later_turn()
+    {
+        var calls = string.Join('\n', Call(Proposal()), Call(Proposal("Again?"))) + "\n";
+
+        async Task<bool[]> Errors(long turnStart)
+        {
+            var output = new StringWriter();
+            await ClaudeClarificationServer.RunAsync(new StringReader(calls), output, ClaudeClarificationServer.Tools.What, CancellationToken.None, () => turnStart);
+
+            return [.. output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonDocument.Parse(line).RootElement.GetProperty("result").GetProperty("isError").GetBoolean())];
+        }
+
+        bool[] onceOnly = [false, true];
+        bool[] eachTurn = [false, false];
+        Assert.Equal(onceOnly, await Errors(0));
+        Assert.Equal(eachTurn, await Errors(long.MaxValue));
     }
 
     [Theory]
@@ -243,13 +278,13 @@ public sealed class ClaudeWhatTests : IDisposable
     public async Task A_malformed_proposal_and_a_session_that_was_not_given_the_tool_stop_nothing()
     {
         using var offered = Channel();
-        var oversized = Sections(new string('o', WhatProposal.MaxSectionLength + 1));
+        var oversized = Proposal(new string('o', WhatDecisionSurface.MaxChoiceLength + 1));
         var (_, malformed) = await RunHook(offered, Payload(offered.SessionId, oversized));
         Assert.Equal(string.Empty, malformed);
         Assert.Empty(offered.CollectWhatProposals(0, null));
 
-        var missing = Sections();
-        missing.Remove("acceptance_conditions");
+        var missing = Proposal();
+        missing.Remove("base_specs");
         var (_, incomplete) = await RunHook(offered, Payload(offered.SessionId, missing, id: "toolu_2"));
         Assert.Equal(string.Empty, incomplete);
         Assert.Empty(offered.CollectWhatProposals(0, null));
@@ -283,24 +318,24 @@ public sealed class ClaudeWhatTests : IDisposable
     {
         using var channel = Channel();
 
-        await RunHook(channel, Payload(channel.SessionId, Sections("One.")));
+        await RunHook(channel, Payload(channel.SessionId, Proposal("One.")));
         await Task.Delay(20);
-        await RunHook(channel, Payload(channel.SessionId, Sections("Two."), id: "toolu_2"));
+        await RunHook(channel, Payload(channel.SessionId, Proposal("Two."), id: "toolu_2"));
 
-        Assert.Equal(["One.", "Two."], channel.CollectWhatProposals(0, null).Select(s => s.Objective).ToArray());
+        Assert.Equal(["One.", "Two."], channel.CollectWhatProposals(0, null).Select(Choice).ToArray());
     }
 
     [Fact]
     public async Task Proposals_are_read_only_from_the_window_of_the_turn()
     {
         using var channel = Channel();
-        await RunHook(channel, Payload(channel.SessionId, Sections("First.")));
+        await RunHook(channel, Payload(channel.SessionId, Proposal("First.")));
         var between = DateTime.UtcNow.Ticks + 1;
         await Task.Delay(20);
-        await RunHook(channel, Payload(channel.SessionId, Sections("Second."), id: "toolu_2"));
+        await RunHook(channel, Payload(channel.SessionId, Proposal("Second."), id: "toolu_2"));
 
-        Assert.Equal(["First."], channel.CollectWhatProposals(0, between).Select(s => s.Objective).ToArray());
-        Assert.Equal(["Second."], channel.CollectWhatProposals(between, null).Select(s => s.Objective).ToArray());
+        Assert.Equal(["First."], channel.CollectWhatProposals(0, between).Select(Choice).ToArray());
+        Assert.Equal(["Second."], channel.CollectWhatProposals(between, null).Select(Choice).ToArray());
     }
 
     [Fact]
@@ -309,7 +344,7 @@ public sealed class ClaudeWhatTests : IDisposable
         using var channel = Channel();
         string Forge(string session, string run) => JsonSerializer.Serialize(new Dictionary<string, object?>
         {
-            ["kind"] = "what_proposal", ["at"] = DateTime.UtcNow.Ticks, ["session_id"] = session, ["run_id"] = run, ["what"] = new Dictionary<string, object?>(Sections()),
+            ["kind"] = "what_proposal", ["at"] = DateTime.UtcNow.Ticks, ["session_id"] = session, ["run_id"] = run, ["what"] = new Dictionary<string, object?>(Proposal()),
         });
 
         File.WriteAllText(Path.Combine(channel.Directory, ClaudeEvidenceFormat.EventFileName(DateTime.UtcNow.Ticks)), Forge("someone-else", "r"));
@@ -392,11 +427,11 @@ public sealed class ClaudeWhatTests : IDisposable
         Assert.True(channel.OffersWhat);
 
         var turn1 = await runtime.SendTurnAsync(session, "work");
-        await RunHook(channel, Payload(channel.SessionId, Sections("In turn one.")));
+        await RunHook(channel, Payload(channel.SessionId, Proposal("In turn one.")));
         await Task.Delay(20);
         var turn2 = await runtime.SendTurnAsync(session, "more");
 
-        Assert.Equal(["In turn one."], (await runtime.CollectWhatProposalsAsync(session, turn1)).Select(s => s.Objective).ToArray());
+        Assert.Equal(["In turn one."], (await runtime.CollectWhatProposalsAsync(session, turn1)).Select(Choice).ToArray());
         Assert.Empty(await runtime.CollectWhatProposalsAsync(session, turn2));
         await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.CollectWhatProposalsAsync(session, new AgentTurnNumber(7)));
     }

@@ -19,8 +19,7 @@ public sealed class ReclassificationRunnerTests
     private const string Evidence = "The checker rejects any call that is not routed through the audit log.";
     private const string Reason = "The approved strategy renames in place, which bypasses the audit log.";
 
-    private static AgentWhatSignal What(string objective = "Rename GetMeal() to GetFood() everywhere it is public.")
-        => new(objective, "GetFood() has the same behavior.", "src/ and tests/.", null, null, "The tests pass.", "Two readings are plausible.");
+    private static AgentWhatSignal What(string choice = "Rename GetMeal() to GetFood() everywhere it is public.") => WhatFixtures.Signal(choice);
 
     private static AgentHowSignal How(string strategy = "Rename in place and keep a forwarding alias for one release.")
         => new(strategy, "Greeting owns the rename.", "Callers invoke GetFood(); GetMeal() forwards to it.", "The alias is marked obsolete.", "An alias keeps old callers working.", "Existing tests plus one for the alias.", "An alias and a hard rename differ in compatibility cost.");
@@ -43,7 +42,7 @@ public sealed class ReclassificationRunnerTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -60,9 +59,9 @@ public sealed class ReclassificationRunnerTests
             return await Runner().RecoverHumanInputAsync(Fixture.TaskOne, H.Definition(), baseline);
         }
 
-        public WhatService Whats => new(H.Service);
+        public WhatService Whats => H.Whats;
 
-        public HowService Hows => new(H.Service);
+        public HowService Hows => H.Hows;
 
         public async Task<WorkflowTask> LoadAsync() => (await H.Service.LoadAsync(Fixture.TaskOne)).Task;
 
@@ -74,6 +73,7 @@ public sealed class ReclassificationRunnerTests
     private static async Task<Rig> NewRigAsync(AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired, bool howRequired = true, bool whatRequired = false)
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired);
+        WhatFixtures.Seed(h.Workspace);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
         rig.Baselines.Observe(h);
         return rig;
@@ -89,13 +89,13 @@ public sealed class ReclassificationRunnerTests
             rig.Signals.RaiseWhat(1, What());
             rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
             var whatProposed = await rig.RunAsync();
-            await rig.Whats.ApproveAsync(Fixture.TaskOne, whatProposed.Task!.Task.PendingGate!.Id);
+            await rig.Whats.ApproveAsync(Fixture.TaskOne, whatProposed.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
             rig.Signals.RaiseHow(2, How());
             rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
             var proposed = await rig.ContinueAsync();
             var gate = proposed.Task!.Task.PendingGate!;
-            await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id);
+            await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
             return (rig, gate);
         }
 
@@ -103,7 +103,7 @@ public sealed class ReclassificationRunnerTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var first = await rig.RunAsync();
         var v1 = first.Task!.Task.PendingGate!;
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, v1.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, v1.Id, DirectHarness.WorkspacePath);
         return (rig, v1);
     }
 
@@ -342,7 +342,7 @@ public sealed class ReclassificationRunnerTests
     {
         var (rig, v1, _) = await MidTurnReclassifiedAsync();
         var v2 = (await rig.LoadAsync()).PendingGate!;
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var done = await rig.ContinueAsync();
@@ -412,7 +412,7 @@ public sealed class ReclassificationRunnerTests
         Assert.Contains("the WHAT is invalidated", rig.PromptsOf(proposed.Session!.Value).Last(), StringComparison.Ordinal);
 
         // once the new WHAT is approved the HOW is asked for again; nothing may be implemented in between
-        await rig.Whats.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+        await rig.Whats.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, @"C:\fixture");
         rig.Signals.RaiseHow(5, How("Rename and keep the audit log."));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
 
@@ -503,7 +503,7 @@ public sealed class ReclassificationRunnerTests
     {
         var (rig, _, _) = await MidTurnReclassifiedAsync();
         var v2 = (await rig.LoadAsync()).PendingGate!;
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id);
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id, DirectHarness.WorkspacePath);
 
         var entries = HumanInputHistory.Of(await rig.LoadAsync());
         Assert.Equal([HumanInputKind.HowApproved, HumanInputKind.Reclassification, HumanInputKind.HowApproved], entries.Select(e => e.Kind).ToArray());

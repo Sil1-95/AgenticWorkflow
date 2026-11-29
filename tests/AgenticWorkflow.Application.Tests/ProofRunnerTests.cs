@@ -50,7 +50,7 @@ public sealed class ProofRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 5, Profile? prover = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, prover));
@@ -902,7 +902,7 @@ public sealed class ProofRunnerTests
         rig.Signals.RaiseProof(1, Pass());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
-        var current = await rig.H.Workspace.CaptureAsync(@"C:\fixture");
+        var current = await rig.H.CaptureAsync();
         var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), current);
 
         Assert.Equal(DirectRunStatus.Completed, recovered.Status);
@@ -970,7 +970,7 @@ public sealed class ProofRunnerTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var proposed = await rig.RunAsync();
         Assert.Equal(DirectRunStatus.AwaitingHow, proposed.Status);
-        await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id);
+        await rig.H.Hows.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath);
 
         // implemented and verified under HOW v1; the contract is written; the proof FAILS; the repair reports the approved HOW does not hold
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
@@ -996,7 +996,7 @@ public sealed class ProofRunnerTests
 
         // the work done under the earlier semantics is preserved; more of it waits for a contract written for the new ones
         var preserved = task.ImplementationRevisions.Length;
-        await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+        await rig.H.Hows.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         var sent = rig.H.Runtime.Sends.Count;
 

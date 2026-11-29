@@ -47,6 +47,9 @@ public enum DirectRunStatus
     /// </summary>
     WhatStageViolation,
 
+    /// <summary>The agent changed current specifications or the approved WHAT, which are the controller's. Recorded as BLOCKED; nothing is recorded as implemented.</summary>
+    SpecificationViolation,
+
     /// <summary>
     /// The HOW stage was broken: the task needs an approved HOW before any implementation, and the agent either changed the workspace without one or finished
     /// without proposing one. Nothing was recorded as implemented; the workflow is BLOCKED (<c>HowStageBlock</c>), and the working tree keeps what the agent did.

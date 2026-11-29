@@ -286,7 +286,7 @@ public sealed class WorkflowTaskService
     public ReclassificationId NewReclassificationId() => new(_ids.Next());
 
     /// <summary>
-    /// Records the agent's reclassification <paramref name="id"/> in one atomic append: the evidence, the earliest stage to reconsider and the one semantic revision
+    /// Records the reclassification <paramref name="id"/> in one atomic append: the evidence, the earliest stage to reconsider and the one semantic revision
     /// it creates. Core derives which approved gates it invalidates and refuses it unless the task is RUNNING with no gate open and the stage can be reconsidered.
     /// The task stays RUNNING, now rerouted: the stage is unsatisfied until it is approved again, and the implementation and verification recorded so far are
     /// historical. The id is chosen by the caller so the workspace baseline can be keyed by it.
@@ -302,8 +302,9 @@ public sealed class WorkflowTaskService
         ImplementationFingerprint workspace,
         bool provisionalWork,
         SpecificationStateFingerprint? specification = null,
+        ReclassificationOrigin origin = ReclassificationOrigin.Agent,
         CancellationToken cancellationToken = default)
-        => MutateAsync(basis, (stream, at) => stream.Reclassify(id, stage, evidence, reason, turn, session, workspace, provisionalWork, at, specification), cancellationToken);
+        => MutateAsync(basis, (stream, at) => stream.Reclassify(id, stage, evidence, reason, turn, session, workspace, provisionalWork, at, specification, origin), cancellationToken);
 
     /// <summary>A fresh review request id.</summary>
     public ReviewRequestId NewReviewRequestId() => new(_ids.Next());

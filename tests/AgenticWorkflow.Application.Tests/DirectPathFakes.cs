@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
@@ -180,8 +181,30 @@ internal sealed class FakeAgentRuntime : IAgentRuntime, IImplementationGuard
 }
 
 /// <summary>An in-memory "repository": files, a committed baseline, a fingerprint over the differences. Read-only to the runner.</summary>
-internal sealed class FakeWorkspace : IImplementationStateProvider, IWorkspaceStateProvider
+internal sealed class FakeWorkspace : IImplementationStateProvider, IWorkspaceStateProvider, ISpecificationDocumentReader
 {
+    /// <summary>When set, the specification files cannot be read.</summary>
+    public Exception? FailDocuments { get; set; }
+
+    public Task<IReadOnlyList<SpecificationDocument>> ReadDocumentsAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default)
+    {
+        if (FailDocuments is { } failure)
+            throw failure;
+
+        var documents = new List<SpecificationDocument>();
+
+        foreach (var (path, text) in Files.OrderBy(f => f.Key, StringComparer.Ordinal))
+        {
+            if (layout.Classify(path) is not { } role)
+                continue;
+
+            var bytes = Encoding.UTF8.GetBytes(text);
+            documents.Add(new SpecificationDocument(path, role, bytes, SpecificationContent.Of(bytes)));
+        }
+
+        return Task.FromResult<IReadOnlyList<SpecificationDocument>>(documents);
+    }
+
     private readonly Dictionary<string, string> _committed = new()
     {
         ["src/Greeting.cs"] = "public string GetMeal() => \"hello\";",
@@ -278,6 +301,8 @@ internal sealed class DirectHarness
 {
     public const string ProfileName = "claude-local";
 
+    public const string WorkspacePath = @"C:\fixture";
+
     public static readonly VerificationCheckId TestsCheck = new("tests");
 
     public FakeTaskEventStore Store { get; } = new();
@@ -287,6 +312,16 @@ internal sealed class DirectHarness
     public FakeWorkspace Workspace { get; } = new();
 
     public FakeVerifier Verifier { get; }
+
+    public FakeWhatSnapshots Snapshots { get; } = new();
+
+    public FakeUnjudgedTurns UnjudgedTurns { get; } = new();
+
+    public WhatService Whats => new(Service, Workspace, Snapshots);
+
+    public HowService Hows => new(Service, Workspace);
+
+    public ClarificationService Questions => new(Service, Workspace);
 
     public WorkflowTaskService Service { get; private set; } = null!;
 
@@ -352,11 +387,14 @@ internal sealed class DirectHarness
     public DirectTaskDefinition Definition(int maxTurns = 3, WorkspaceScope? scope = null, string profile = ProfileName)
         => new(
             "Rename the public method GetMeal() to GetFood() and update all references.",
-            @"C:\fixture",
+            WorkspacePath,
             new ProfileId(profile),
             scope ?? new WorkspaceScope(["src/", "tests/"], ["Fixture.sln"]),
             [new VerificationCheckSpec(TestsCheck, "dotnet test passes", "dotnet", ["test"], TimeSpan.FromMinutes(2))],
-            maxTurns);
+            maxTurns)
+        {
+            Specification = WhatFixtures.Layout,
+        };
 
     /// <summary>The optional native-interaction observer the runner is given (null: none).</summary>
     public INativeInteractionObserver? Observer { get; set; }
@@ -366,6 +404,12 @@ internal sealed class DirectHarness
 
     public Task<DirectRunResult> RunAsync(DirectTaskDefinition? definition = null, DirectRunOptions? options = null, CancellationToken ct = default)
         => Runner(options).RunAsync(Fixture.TaskOne, definition ?? Definition(), ct);
+
+    /// <summary>The workspace as the controller keeps it for a later stretch: with the specification files of the task listed, where it has them in force.</summary>
+    public async Task<ImplementationState> CaptureAsync()
+        => Definition().SpecificationFor(await ReloadAsync()) is { } layout
+            ? await Workspace.CaptureWithSpecificationAsync(WorkspacePath, layout)
+            : await Workspace.CaptureAsync(WorkspacePath);
 
     public async Task<WorkflowTask> ReloadAsync() => (await Service.LoadAsync(Fixture.TaskOne)).Task;
 

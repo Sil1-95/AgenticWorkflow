@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Verification;
 
@@ -15,7 +16,7 @@ namespace AgenticWorkflow.Cli.State;
 /// </summary>
 internal static class RunSettingsFile
 {
-    private const int CurrentVersion = 1;
+    private const int CurrentVersion = 2;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -42,7 +43,10 @@ internal static class RunSettingsFile
                 [.. settings.Scope.ProtectedPaths],
                 [.. settings.AllowedTools],
                 [.. settings.AdditionalDeniedTools],
-                settings.OperatingNotes),
+                settings.OperatingNotes,
+                settings.Specification is { ActiveChange: { } change } layout
+                    ? new Specification(layout.Root, change)
+                    : throw new ArgumentException("A run records the specification layout of its task, with its active change.", nameof(settings))),
             Json);
 
     public static string Digest(ReadOnlySpan<byte> content) => Convert.ToHexStringLower(SHA256.HashData(content));
@@ -80,6 +84,7 @@ internal static class RunSettingsFile
         Require(NamesOnly(document.Protected), "protected");
         Require(NamesOnly(document.AllowedTools), "allowedTools");
         Require(NamesOnly(document.AdditionalDeniedTools), "additionalDeniedTools");
+        Require(document.Specification.Change is not null, "specification");
 
         return new RunSettings(
             document.Workspace,
@@ -90,7 +95,10 @@ internal static class RunSettingsFile
             new WorkspaceScope(document.Writable, document.Protected),
             document.AllowedTools,
             document.AdditionalDeniedTools,
-            document.OperatingNotes);
+            document.OperatingNotes)
+        {
+            Specification = new SpecificationLayout(document.Specification.Root, document.Specification.Change),
+        };
     }
 
     private static bool NamesOnly(IReadOnlyList<string> values, bool allowBlank = false) => values.All(v => v is not null && (allowBlank || !string.IsNullOrWhiteSpace(v)));
@@ -113,7 +121,10 @@ internal static class RunSettingsFile
         IReadOnlyList<string> Protected,
         IReadOnlyList<string> AllowedTools,
         IReadOnlyList<string> AdditionalDeniedTools,
-        string OperatingNotes);
+        string OperatingNotes,
+        Specification Specification);
+
+    private sealed record Specification(string Root, string Change);
 
     private sealed record Check(
         string Id,

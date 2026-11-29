@@ -22,7 +22,7 @@ public sealed class ControllerDisplayTests
         var harness = new CliHarness(CliHarness.ValidConfig(acceptance: "human"));
         harness.Factory.Conversations = new ScriptedConversations(harness.Factory.Runtime);
         harness.Factory.Signals = new ScriptedSignals();
-        harness.Factory.Signals.WhatByTurn[1] = new AgentWhatSignal(Objective, "src/Feature.txt contains the symbol.", "src/ only.", "No new files.", "No refactoring.", "The symbol is present under src/.", "The task names no file.");
+        harness.Factory.Signals.WhatByTurn[1] = ScriptedWhat.Signal(Objective);
         harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
 
         return harness;

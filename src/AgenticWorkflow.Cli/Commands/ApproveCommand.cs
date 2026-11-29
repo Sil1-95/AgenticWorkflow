@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
@@ -64,17 +65,22 @@ internal sealed class ApproveCommand(CliServices services)
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         // Is this the run's open, current proposal? (Reads only; the same check is made again atomically when the approval is recorded.)
         if (how)
-            await new HowService(tasks).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
+            await How(tasks).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
         else
-            await new WhatService(tasks).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
+            await What(tasks, store).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
 
         var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
+        // A HOW rests on the approved WHAT: refused before the workspace is asked anything more, so files that cannot be read are said to be just that.
+        if (how)
+            await How(tasks).RequireStandingWhatAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false);
+
         // The workspace baseline recorded when the agent proposed (before the gate was opened): the work that follows is judged against the state before the
         // agent worked, and a fresh capture would absorb whatever changed since.
-        var (baseline, baselineProblem) = new ContinuationBaselineStore(store, services.Clock).Find(runId, gateId);
+        var layout = settings.Specification?.InForceFor(snapshot.Task);
+        var (baseline, baselineProblem) = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, gateId));
 
         if (baseline is null)
         {
@@ -85,7 +91,7 @@ internal sealed class ApproveCommand(CliServices services)
         }
 
         // The workspace must be usable (a workspace that cannot be fingerprinted cannot be worked in).
-        await ContinuationPreflight.CaptureWorkspaceAsync(services, settings, cancellationToken).ConfigureAwait(false);
+        await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, cancellationToken).ConfigureAwait(false);
 
         // One process continues a run at a time; a second approval (or a live run) fails here and records nothing.
         var liveLock = TryAcquireLiveLock(store, runId);
@@ -94,8 +100,8 @@ internal sealed class ApproveCommand(CliServices services)
         {
             // ---- the approval: gate closed as approved, RUNNING, new semantic revision (one atomic append) ------------------------
             var outcome = how
-                ? await new HowService(tasks).ApproveAsync(runId, gateId, cancellationToken).ConfigureAwait(false)
-                : await new WhatService(tasks).ApproveAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
+                ? await How(tasks).ApproveAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false)
+                : await What(tasks, store).ApproveAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false);
             var contentHash = how ? outcome.Gate.How!.ContentHash : outcome.Gate.What!.ContentHash;
 
             banner.WriteLine($"Run: {runId}");
@@ -116,6 +122,10 @@ internal sealed class ApproveCommand(CliServices services)
             throw;
         }
     }
+
+    private WhatService What(WorkflowTaskService tasks, RunStore store) => new(tasks, services.SpecificationDocuments, new RunWhatSnapshotStore(store));
+
+    private HowService How(WorkflowTaskService tasks) => new(tasks, services.SpecificationDocuments);
 
     private static IDisposable TryAcquireLiveLock(RunStore store, TaskId runId)
     {

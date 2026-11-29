@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
+using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Application.Direct;
@@ -190,9 +191,10 @@ public sealed record DirectTaskDefinition
     public string? OperatingNotes { get; init; }
 
     /// <summary>
-    /// Null (the ordinary case) when the task has no specification artifacts of its own. Naming a layout with an active change is the caller's explicit selection of
-    /// specification authoring: while implementation is not yet permitted, the Primary may then write that change's artifacts and nothing else
-    /// (<see cref="WriteAuthority.SpecificationAuthoring"/>). An <c>openspec</c> directory in the workspace selects nothing.
+    /// The place reserved for the task's specification artifacts, or null when the caller names none. Naming a layout with an active change is the caller's explicit
+    /// selection of specification authoring, and it takes effect only once the task has a WHAT stage (<see cref="SpecificationFor"/>): while implementation is then
+    /// not yet permitted, the Primary may write that change's artifacts and nothing else (<see cref="WriteAuthority.SpecificationAuthoring"/>). An
+    /// <c>openspec</c> directory in the workspace selects nothing.
     /// </summary>
     public SpecificationLayout? Specification
     {
@@ -201,6 +203,9 @@ public sealed record DirectTaskDefinition
             ? throw new ArgumentException("Specification authoring needs a layout that names the active change.", nameof(value))
             : value;
     }
+
+    /// <summary>The layout in force for <paramref name="task"/>, or null while it has no WHAT stage or none was named.</summary>
+    public SpecificationLayout? SpecificationFor(WorkflowTask task) => Specification?.InForceFor(task);
 
     /// <summary>
     /// What the project explicitly configured for the Reviewer role, or null when it configured nothing. It is the only thing that can bind the role: with no

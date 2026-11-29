@@ -288,8 +288,11 @@ internal sealed class ScriptedSignals : IAgentSignalSource
     public Task<IReadOnlyList<AgentNoChangeSignal>> CollectNoChangeReportsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AgentNoChangeSignal>>(NoChangeByTurn.TryGetValue(++_noChangeCollected, out var signal) ? [signal] : []);
 
+    /// <summary>Writes the files a scripted proposal is about before it is reported, as the proposing agent would have.</summary>
+    public Func<AgentWhatSignal, AgentWhatSignal> Author { get; set; } = signal => signal;
+
     public Task<IReadOnlyList<AgentWhatSignal>> CollectWhatProposalsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<AgentWhatSignal>>(WhatByTurn.TryGetValue(++_whatCollected, out var signal) ? [signal] : []);
+        => Task.FromResult<IReadOnlyList<AgentWhatSignal>>(WhatByTurn.TryGetValue(++_whatCollected, out var signal) ? [Author(signal)] : []);
 
     public Task<IReadOnlyList<AgentClarificationSignal>> CollectClarificationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AgentClarificationSignal>>(ByTurn.TryGetValue(++_collected, out var signal) ? [signal] : []);
@@ -381,6 +384,9 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
         Launches.Add(bindings);
         Displays.Add(display);
         Runtime.LaunchProblem = request => UnlaunchableProfiles.GetValueOrDefault(request.Profile.Value);
+
+        if (Signals is not null)
+            Signals.Author = signal => ScriptedWhat.Author(signal, settings.Workspace, Runtime.Prompts);
 
         return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession, Runtime);
     }

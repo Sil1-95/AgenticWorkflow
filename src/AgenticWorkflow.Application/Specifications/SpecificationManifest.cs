@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AgenticWorkflow.Core.Specifications;
 
 namespace AgenticWorkflow.Application.Specifications;
 
@@ -84,7 +85,7 @@ public sealed class SpecificationManifest
         }
 
         Layout = layout;
-        Artifacts = [.. _byPath.Values.OrderBy(a => Identity(a.Path), StringComparer.Ordinal)];
+        Artifacts = [.. _byPath.Values.OrderBy(a => SpecificationPaths.Identity(a.Path), StringComparer.Ordinal)];
 
         WorkspaceFingerprint = new SpecificationWorkspaceFingerprint(
             "specification-workspace-sha256:" + Hash(
@@ -96,7 +97,7 @@ public sealed class SpecificationManifest
             "specification-semantic-sha256:" + Hash(
                 "agenticworkflow/specification-semantic/v1",
                 layout,
-                Artifacts.Where(a => !a.IsOperational).Select(a => (Identity(a.Path), a.Role, a.Content.NormalizedTextDigest))));
+                Artifacts.Where(a => !a.IsOperational).Select(a => (SpecificationPaths.Identity(a.Path), a.Role, a.Content.NormalizedTextDigest))));
     }
 
     public SpecificationLayout Layout { get; }
@@ -127,8 +128,8 @@ public sealed class SpecificationManifest
     private static string Hash(string format, SpecificationLayout layout, IEnumerable<(string Path, SpecificationArtifactRole Role, string Digest)> artifacts)
     {
         var canonical = new StringBuilder(format).Append('\n');
-        canonical.Append("root\0").Append(Identity(layout.Root)).Append('\n');
-        canonical.Append("change\0").Append(Identity(layout.ActiveChange ?? string.Empty)).Append('\n');
+        canonical.Append("root\0").Append(SpecificationPaths.Identity(layout.Root)).Append('\n');
+        canonical.Append("change\0").Append(SpecificationPaths.Identity(layout.ActiveChange ?? string.Empty)).Append('\n');
 
         foreach (var (path, role, digest) in artifacts)
             canonical.Append(path).Append('\0').Append(Token(role)).Append('\0').Append(digest).Append('\n');
@@ -136,7 +137,6 @@ public sealed class SpecificationManifest
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
     }
 
-    private static string Identity(string name) => OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name;
 
     /// <summary>The role's name inside a digest, fixed independently of what the code calls it.</summary>
     private static string Token(SpecificationArtifactRole role) => role switch

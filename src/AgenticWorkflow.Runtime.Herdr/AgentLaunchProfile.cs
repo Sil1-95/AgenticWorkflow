@@ -46,7 +46,32 @@ public sealed class AgentLaunchProfile
     {
         ArgumentNullException.ThrowIfNull(problem);
 
-        return new AgentLaunchProfile(Profile, Argv, AgentApp, Evidence, Conversation, Purpose) { LaunchProblem = problem };
+        return new AgentLaunchProfile(Profile, Argv, AgentApp, Evidence, Conversation, Purpose) { LaunchProblem = problem, KeepingSpecification = KeepingSpecification };
+    }
+
+    /// <summary>
+    /// Optional: how a session of this configuration is launched for a task whose specification files are in force, where it must then be able to write them or be
+    /// kept from them. Null when such a task is launched no differently.
+    /// </summary>
+    public AgentLaunchProfile? KeepingSpecification { get; private init; }
+
+    /// <summary>This configuration, launched as <paramref name="variant"/> instead for a task whose specification files are in force.</summary>
+    public AgentLaunchProfile WithSpecificationVariant(AgentLaunchProfile variant)
+    {
+        ArgumentNullException.ThrowIfNull(variant);
+
+        if (variant.Profile != Profile || variant.Purpose != Purpose)
+            throw new ArgumentException("A variant launches the same profile for the same purpose.", nameof(variant));
+
+        return new AgentLaunchProfile(Profile, Argv, AgentApp, Evidence, Conversation, Purpose) { LaunchProblem = LaunchProblem, KeepingSpecification = variant };
+    }
+
+    /// <summary>What the session <paramref name="request"/> asks for is launched with.</summary>
+    public AgentLaunchProfile For(AgentSessionRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return request.KeepsSpecification ? KeepingSpecification ?? this : this;
     }
 
     public ProfileId Profile { get; }
@@ -166,8 +191,8 @@ public sealed record ClaudeCodeToolPolicy
     public ClaudeCodeToolPolicy ForProver() => ForReviewer();
 
     /// <summary>
-    /// The policy of a Primary whose task requires delegated execution: the read-only policy, because it understands and plans the work and a Worker performs it. The
-    /// instructions and the controller's workspace fingerprint are the other two layers. A Primary of any other task has the full policy.
+    /// The policy of a Primary whose task requires delegated execution and has no specification files for it to write: the read-only policy, because it understands
+    /// and plans the work and a Worker performs it. The instructions and the controller's workspace fingerprint are the other two layers.
     /// </summary>
     public ClaudeCodeToolPolicy ForDelegatingPrimary() => ForReviewer();
 }

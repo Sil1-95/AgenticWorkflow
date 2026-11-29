@@ -14,12 +14,23 @@ public enum ReclassificationStage
     How,
 }
 
+/// <summary>Who established the evidence behind a reclassification.</summary>
+public enum ReclassificationOrigin
+{
+    /// <summary>The working agent reported it.</summary>
+    Agent,
+
+    /// <summary>The controller observed that the approved specification files no longer say what was approved.</summary>
+    Controller,
+}
+
 /// <summary>
 /// The durable record that new evidence made previously valid assumptions no longer current: the evidence, the earliest stage that must be reconsidered, why,
 /// where it was raised, the semantic revision it descends from and the one it created, and exactly which approved gates it invalidated.
 /// <para>
-/// It is not a human decision, not CLARIFY, not a failed check and not a request for changes: it is the working agent's structured report that a stage the
-/// workflow already settled (or never opened) must be (re)visited before implementation continues. History is never rewritten: the invalidated gates, the
+/// It is not a human decision, not CLARIFY, not a failed check and not a request for changes: it is a structured report (the working agent's, or the
+/// controller's own observation of the approved files, see <see cref="Origin"/>) that a stage the workflow already settled (or never opened) must be (re)visited
+/// before implementation continues. History is never rewritten: the invalidated gates, the
 /// implementation and the verification stay exactly as recorded and are simply no longer current (see <c>WorkflowTask</c>). Nothing here can lower rigor: there
 /// is no record that removes a requirement, only one that adds or reopens one.
 /// </para>
@@ -43,10 +54,14 @@ public sealed record Reclassification
         ImplementationFingerprint workspace,
         bool provisionalWork,
         IEnumerable<GateId> invalidatedGates,
-        SpecificationStateFingerprint? specification = null)
+        SpecificationStateFingerprint? specification = null,
+        ReclassificationOrigin origin = ReclassificationOrigin.Agent)
     {
         if (!Enum.IsDefined(stage))
             throw new ArgumentOutOfRangeException(nameof(stage), stage, "Unknown reclassification stage.");
+
+        if (!Enum.IsDefined(origin))
+            throw new ArgumentOutOfRangeException(nameof(origin), origin, "Unknown reclassification origin.");
 
         if (turn < 1)
             throw new ArgumentOutOfRangeException(nameof(turn), turn, "Turns are numbered from 1.");
@@ -66,6 +81,7 @@ public sealed record Reclassification
         ProvisionalWork = provisionalWork;
         InvalidatedGates = [.. Guard.NotNull(invalidatedGates, nameof(invalidatedGates))];
         Specification = specification;
+        Origin = origin;
 
         if (InvalidatedGates.Distinct().Count() != InvalidatedGates.Length)
             throw new InvalidRevisionLineageException("A reclassification invalidates each gate at most once.");
@@ -76,7 +92,9 @@ public sealed record Reclassification
     /// <summary>The earliest stage that must be reconsidered before implementation may continue.</summary>
     public ReclassificationStage Stage { get; }
 
-    /// <summary>The new evidence, as the agent reported it.</summary>
+    public ReclassificationOrigin Origin { get; }
+
+    /// <summary>The new evidence, as it was reported.</summary>
     public string Evidence { get; }
 
     /// <summary>Why that evidence means the stage's assumptions no longer hold.</summary>
@@ -152,6 +170,7 @@ public sealed record Reclassification
            && SemanticRevisionId == other.SemanticRevisionId
            && Workspace == other.Workspace
            && Specification == other.Specification
+           && Origin == other.Origin
            && ProvisionalWork == other.ProvisionalWork
            && InvalidatedGates.SequenceEqual(other.InvalidatedGates);
 

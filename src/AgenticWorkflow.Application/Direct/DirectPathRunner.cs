@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -289,6 +290,10 @@ public sealed partial class DirectPathRunner
             // reason, never left RUNNING.
             result = result with { Task = await TryBlockStageViolationAsync(run, result).ConfigureAwait(false) ?? result.Task };
         }
+        else if (result.Status == DirectRunStatus.SpecificationViolation)
+        {
+            result = result with { Task = await TryBlockSpecificationViolationAsync(run, result).ConfigureAwait(false) ?? result.Task };
+        }
         else if (result.Status == DirectRunStatus.ReviewerModifiedWorkspace)
         {
             result = result with { Task = await TryBlockReviewerWorkspaceAsync(run, result).ConfigureAwait(false) ?? result.Task };
@@ -336,18 +341,31 @@ public sealed partial class DirectPathRunner
         if (Validate(snapshot.Task, definition) is { } rejection)
             return Build(run, DirectRunStatus.Rejected, rejection, snapshot);
 
-        // Writes to specification artifacts that cannot be listed could not be judged, so such a task is not started.
-        if (definition.Specification is not null && _workspace is not IWorkspaceStateProvider)
+        var layout = definition.SpecificationFor(snapshot.Task);
+
+        // Writes to specification artifacts that cannot be listed could not be judged, and a WHAT that cannot be read could not be offered, so such a task is not started.
+        if (layout is not null && !CanSpecify)
         {
             return Build(
                 run,
                 DirectRunStatus.Rejected,
-                "specification_unavailable: the task has a specification layout, but this workspace provider cannot list its artifacts, so no write to them could be judged",
+                "specification_unavailable: the task's specification files are in force, but this runtime cannot list and read them, so no write to them could be judged",
+                snapshot);
+        }
+
+        // What a turn may not change is kept with what else is kept for the agent's signals: without them an interrupted turn could not be judged later. A WHAT that
+        // is still to be approved is refused below, for the want of the same signals.
+        if (layout is not null && _clarifications is null && snapshot.Task.WhatSatisfied)
+        {
+            return Build(
+                run,
+                DirectRunStatus.Rejected,
+                "specification_unavailable: the task's specification files are in force, but this runtime receives no agent signals, so what an interrupted turn changed could not be judged",
                 snapshot);
         }
 
         // A kept baseline that does not list the artifacts this task is judged by could not show what was written since it was taken.
-        if (stretchBaseline is not null && !WorkspaceChanges.ListsSelection(stretchBaseline, definition.Specification))
+        if (stretchBaseline is not null && !WorkspaceChanges.ListsSelection(stretchBaseline, layout))
         {
             return Build(
                 run,
@@ -365,10 +383,29 @@ public sealed partial class DirectPathRunner
                 return Build(run, DirectRunStatus.Rejected, "no_human_input: the task has no unaddressed human request for changes or answer to a question", snapshot);
         }
 
-        var actor = ActorFor(snapshot.Task, definition);
+        // What an interrupted turn may not have changed is settled before anything is taken as the starting point or anyone is asked to work.
+        if (await TryRefuseInterruptedChangesAsync(run, definition, ct).ConfigureAwait(false) is { } interrupted)
+            return interrupted;
 
         // ---- 2. baseline of the workspace, then one conversation at a time ------------------------------------
-        var baseline = stretchBaseline ?? await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var baseline = stretchBaseline ?? await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+
+        // Nobody is started on an approved WHAT the files no longer say. It is reopened first, and what a person said meanwhile is still passed on.
+        string? alsoSaid = null;
+
+        if (stretch != Stretch.Initial && await TryReopenDriftedWhatAsync(run, definition, baseline, turn: 1, ct).ConfigureAwait(false) is { } reopened)
+        {
+            if (reopened.Stop is { } reopenStop)
+                return reopenStop;
+
+            if (humanInput!.Kind is HumanInputKind.RequestedChanges or HumanInputKind.Clarification or HumanInputKind.HowChangesRequested)
+                alsoSaid = DirectPathPrompts.AlsoSaid(humanInput.Text);
+
+            snapshot = run.Snapshot!;
+            humanInput = PendingHumanInput.Find(snapshot.Task);
+        }
+
+        var actor = ActorFor(snapshot.Task, definition);
 
         // Where implementation must wait for a Proof Contract, the Primary needs a way to submit it and the runtime a way to hold it back until then.
         if (!actor.IsWorker && snapshot.Task.IsProofContractMissing && !(CanSignal(actor) && CanGuard(actor)))
@@ -382,12 +419,13 @@ public sealed partial class DirectPathRunner
         }
 
         // A stage that must be approved cannot be approved if the agent has no way to propose it. Refused before anything starts, never silently skipped.
-        if (!snapshot.Task.WhatSatisfied && !CanSignal(actor))
+        if (!snapshot.Task.WhatSatisfied && (!CanSignal(actor) || definition.Specification is null))
         {
             return Build(
                 run,
                 DirectRunStatus.Rejected,
-                "what_unavailable: the task needs a human-approved WHAT before implementation, but this runtime cannot receive the agent's WHAT proposal",
+                "what_unavailable: the task needs a human-approved WHAT before implementation, but "
+                + (CanSignal(actor) ? "this run names no place in the project for its files" : "this runtime cannot receive the agent's WHAT proposal"),
                 snapshot);
         }
 
@@ -415,16 +453,15 @@ public sealed partial class DirectPathRunner
         // the same for a recovered proof (the prover died, or the contract was durable but the proof never began), and for a review recovered on a task that also requires one.
         if (humanInput is { Kind: HumanInputKind.ReviewPending or HumanInputKind.ProvePending })
         {
-            var recovered = await RunRequiredStagesAsync(run, definition, null, baseline, ct).ConfigureAwait(false);
+            var recovered = await RunRequiredStagesAsync(run, definition, null, baseline, turn: 1, ct).ConfigureAwait(false);
 
             if (recovered.Stop is { } recoveredStop)
                 return recoveredStop;
 
+            if (recovered is { RepairPrompt: null, Reopened: null })
+                return await FinishVerifiedAsync(run, run.Snapshot!, ct).ConfigureAwait(false);
+
             snapshot = run.Snapshot!;
-
-            if (recovered.RepairPrompt is null)
-                return await FinishVerifiedAsync(run, snapshot, ct).ConfigureAwait(false);
-
             humanInput = PendingHumanInput.Find(snapshot.Task);
 
             if (humanInput is null)
@@ -462,6 +499,9 @@ public sealed partial class DirectPathRunner
                 ct).ConfigureAwait(false);
             session = continued;
             prompt = await ContinuationPromptAsync(run, definition, actor, humanInput, baseline, resumed, recovering, historyText, ct).ConfigureAwait(false);
+
+            if (alsoSaid is not null)
+                prompt = $"{prompt}{Environment.NewLine}{Environment.NewLine}{alsoSaid}";
         }
 
         // Starting the conversation recorded its instance, so the state in hand is that one.
@@ -471,7 +511,7 @@ public sealed partial class DirectPathRunner
 
         // The state a stage must leave untouched. A Primary that works after a Worker did is judged against the workspace as it found it.
         var untouched = !actor.IsWorker && !run.Snapshot!.Task.Delegations.IsEmpty
-            ? await ObserveAsync(definition, ct).ConfigureAwait(false)
+            ? await ObserveAsync(run, definition, ct).ConfigureAwait(false)
             : baseline;
 
         // The first delegation of a semantic revision does not use up a turn of the work: it adds back the turn it took. A repeated one does, so that work handed
@@ -481,11 +521,24 @@ public sealed partial class DirectPathRunner
         // ---- 3. the loop ----------------------------------------------------------------------------------------
         for (var turn = 1; turn <= limit; turn++)
         {
+            // Files may have changed between turns: nothing further is asked of anyone on an approved WHAT they no longer say.
+            if (turn > 1 && await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } drifted)
+            {
+                if (drifted.Stop is { } driftStop)
+                    return driftStop;
+
+                (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, drifted, ct).ConfigureAwait(false);
+                untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+            }
+
             // A turn sent while a required Proof Contract is missing may read, diagnose and bind the contract; it may change only what may be written before implementation.
             var locked = !actor.IsWorker && run.Snapshot!.Task.IsProofContractMissing;
-            var authority = locked ? AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor) : WriteAuthority.Implementation;
-            await ApplyImplementationLockAsync(run, actor, session, authority, ct).ConfigureAwait(false);
-            var beforeLockedTurn = locked ? await ObserveAsync(definition, ct).ConfigureAwait(false) : null;
+            var authority = AuthorityFor(run.Snapshot!.Task, definition, actor);
+            await ApplyWriteAuthorityAsync(run, actor, session, authority, ct).ConfigureAwait(false);
+            var turnStart = authority.IsUnrestricted ? null : await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+
+            if (turnStart is not null)
+                await KeepUnjudgedTurnAsync(run, turnStart, ct).ConfigureAwait(false);
 
             await BeginEvidenceWindowAsync(session, run, ct).ConfigureAwait(false);
 
@@ -516,15 +569,21 @@ public sealed partial class DirectPathRunner
 
             snapshot = run.Snapshot!;
 
-            // The Primary's turn: where delegation is required it changes nothing, and delegating ends it.
+            // What the turn changed is judged before anything it signalled. A change to controller-owned files is judged however the turn ended.
+            if (turnStart is not null
+                && (ended || authority.IsImplementation)
+                && await TryRefuseUnauthorizedChangesAsync(run, definition, actor, authority, untouched, turnStart, session, turn, ct).ConfigureAwait(false) is { } unauthorized)
+            {
+                return unauthorized;
+            }
+
+            // A turn that ended has been judged. Anything else may still be writing, so what it had to leave alone stays on record.
+            if (turnStart is not null && ended)
+                await SettleTurnAsync(run, turnStart, ct).ConfigureAwait(false);
+
+            // The Primary's turn: delegating ends it.
             if (ended && !actor.IsWorker)
             {
-                if (actor.MustDelegate && await TryRefusePrimaryChangesAsync(run, definition, untouched, session, turn, ct).ConfigureAwait(false) is { } changedByPrimary)
-                    return changedByPrimary;
-
-                if (beforeLockedTurn is not null && await TryRefuseWorkBeforeContractAsync(run, definition, authority, beforeLockedTurn, session, turn, ct).ConfigureAwait(false) is { } beforeContract)
-                    return beforeContract;
-
                 if (await TryDelegateAsync(run, actor, definition, session, turnNumber, turn, ct).ConfigureAwait(false) is { } delegation)
                 {
                     if (delegation.Stop is { } delegationStop)
@@ -552,6 +611,21 @@ public sealed partial class DirectPathRunner
                     else if (turn == limit)
                         return Build(run, DirectRunStatus.ExecutionFailure, $"delegation_unresolved: the Primary delegated again but no turn is left for the Worker in {limit} turn(s), so none was started", snapshot);
 
+                    // No Worker is started on an approved WHAT the files no longer say.
+                    if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeWorker)
+                    {
+                        if (beforeWorker.Stop is { } beforeWorkerStop)
+                            return beforeWorkerStop;
+
+                        if (turn == limit)
+                            return UnresolvedDrift(run, limit);
+
+                        (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, beforeWorker, ct).ConfigureAwait(false);
+                        untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+                        snapshot = run.Snapshot!;
+                        continue;
+                    }
+
                     (actor, session, var resumed) = await DelegateAsync(run, definition, delegation.Delegation!, ct).ConfigureAwait(false);
                     prompt = await WorkerPromptAsync(run, definition, actor, baseline, resumed, recovering: false, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
@@ -575,7 +649,7 @@ public sealed partial class DirectPathRunner
                 }
 
                 (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReturned(run.Snapshot!.Task.Delegations[^1].Handback!), ct).ConfigureAwait(false);
-                untouched = await ObserveAsync(definition, ct).ConfigureAwait(false);
+                untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                 snapshot = run.Snapshot!;
                 continue;
             }
@@ -597,13 +671,23 @@ public sealed partial class DirectPathRunner
                 }
 
                 prompt = reclassified.Prompt!;
+                baseline = reclassified.Baseline!;
                 snapshot = run.Snapshot!;
 
                 // New evidence from a Worker is the Primary's to act on: its delegation ended with the semantic revision it was made for.
                 if (actor.IsWorker)
                 {
-                    (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1]), ct).ConfigureAwait(false);
-                    untouched = await ObserveAsync(definition, ct).ConfigureAwait(false);
+                    (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1], definition.Specification), ct).ConfigureAwait(false);
+                    untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+                    snapshot = run.Snapshot!;
+                }
+                else if (reclassified.Materialized)
+                {
+                    // A Primary that must delegate was launched unable to write anything; with a WHAT to write, it is resumed in a session that can.
+                    if (actor.MustDelegate)
+                        (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, prompt, ct, "the Primary's session was restarted so that it can write the files of the WHAT").ConfigureAwait(false);
+
+                    untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
                 }
 
@@ -612,8 +696,15 @@ public sealed partial class DirectPathRunner
 
             // A question, a WHAT or a HOW the agent deliberately signalled ends the stretch here, before anything is observed, implemented or verified: nothing is
             // claimed about unfinished work. Only one such signal may end a turn.
-            if (ended && await TryOpenSignalledGateAsync(run, actor, session, turnNumber, turn, baseline, untouched, definition, ct).ConfigureAwait(false) is { } signalled)
-                return signalled;
+            if (ended && await TryOpenSignalledGateAsync(run, actor, session, turnNumber, turn, turn < limit, baseline, untouched, turnStart ?? untouched, definition, ct).ConfigureAwait(false) is { } signalled)
+            {
+                if (signalled.Stop is { } signalStop)
+                    return signalStop;
+
+                prompt = signalled.Reminder!;
+                snapshot = run.Snapshot!;
+                continue;
+            }
 
             if (outcome.Status != AgentTurnStatus.Done)
             {
@@ -641,23 +732,19 @@ public sealed partial class DirectPathRunner
                 }
             }
 
-            // Stop before implementation: while a pre-implementation stage is unsatisfied no implementation may exist. A turn that ended without a proposal either
-            // changed more than may be written now (a violation, refused) or did not (reminded once per remaining turn). Nothing is recorded as implemented either way.
-            // The stages are ordered: the WHAT first, and only then the HOW.
+            // Stop before implementation: while a pre-implementation stage is unsatisfied no implementation may exist. A turn that ended without a proposal, having
+            // changed nothing it may not (judged above), is reminded once per remaining turn. Nothing is recorded as implemented. The stages are ordered: the WHAT
+            // first, and only then the HOW.
             if (!snapshot.Task.MayImplement)
             {
                 var stage = snapshot.Task.WhatSatisfied ? ProposalStage.How : ProposalStage.What;
 
                 run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
-                var changedBefore = StageViolationPaths(snapshot.Task, AuthorityBeforeImplementation(snapshot.Task, definition, actor), untouched, await ObserveAsync(definition, ct).ConfigureAwait(false));
-                if (changedBefore.Count > 0)
-                    return Build(run, stage.Violation, WorkBeforeApprovalReason(stage, changedBefore), snapshot);
-
                 if (turn == limit)
                     return Build(run, stage.Violation, $"{stage.Name}_not_proposed: the task needs a human-approved {stage.Label} and the agent did not propose one in {limit} turn(s)", snapshot);
 
-                prompt = stage.IsHow ? DirectPathPrompts.HowReminder() : DirectPathPrompts.WhatReminder();
+                prompt = stage.IsHow ? DirectPathPrompts.HowReminder() : DirectPathPrompts.WhatReminder(definition.Specification!);
                 continue;
             }
 
@@ -682,7 +769,7 @@ public sealed partial class DirectPathRunner
                 var refusal = snapshot.Task.NoChangeRefusal();
 
                 if (conclusions.Count == 1 && refusal is null)
-                    current = await ObserveAsync(definition, ct).ConfigureAwait(false);
+                    current = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
 
                 if (current is null || !IsUnimplemented(snapshot.Task, definition, baseline, current))
                 {
@@ -705,8 +792,8 @@ public sealed partial class DirectPathRunner
             var observed = await CollectEvidenceAsync(session, run, ct).ConfigureAwait(false);
 
             // scope observation + exact fingerprint
-            current ??= await ObserveAsync(definition, ct).ConfigureAwait(false);
-            var violations = ObserveScope(definition.Scope, baseline, current);
+            current ??= await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+            var violations = ObserveScope(snapshot.Task, definition, baseline, current);
 
             var noChangeProblem = conclusions.Count == 1
                 ? await TryRecordNoChangeAsync(run, definition, conclusions[0], baseline, current, session, turnNumber, ct).ConfigureAwait(false)
@@ -776,7 +863,7 @@ public sealed partial class DirectPathRunner
             // A verification may only describe the state the revision was recorded for. If the workspace moved while the
             // checks ran, the evidence is about some other state, so it is recorded as failed and the new state is
             // observed (and recorded as its own revision) on the next turn.
-            var afterChecks = await ObserveAsync(definition, ct).ConfigureAwait(false);
+            var afterChecks = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
             if (WorkspaceChanges.Any(current, afterChecks))
                 diagnostics.Add(WorkspaceMovedDiagnostic());
 
@@ -797,12 +884,23 @@ public sealed partial class DirectPathRunner
                 // A task that requires an independent review and/or formal proof is judged by fresh independent conversations before it may complete or ask for ACCEPT.
                 // A review or proof that does not pass sends its findings, as a delta, to this same working conversation; the repair is verified again and NEW fresh
                 // judges follow. A required Proof Contract that does not exist yet is asked for once.
-                var stages = await RunRequiredStagesAsync(run, definition, session, baseline, ct).ConfigureAwait(false);
+                var stages = await RunRequiredStagesAsync(run, definition, session, baseline, turn, ct).ConfigureAwait(false);
 
                 if (stages.Stop is { } stageStop)
                     return stageStop;
 
                 snapshot = run.Snapshot!;
+
+                if (stages.Reopened is { } reopenedWhat)
+                {
+                    if (turn == limit)
+                        return UnresolvedDrift(run, limit);
+
+                    (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, reopenedWhat, ct).ConfigureAwait(false);
+                    untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+                    snapshot = run.Snapshot!;
+                    continue;
+                }
 
                 if (stages.RepairPrompt is { } repair)
                 {
@@ -1250,6 +1348,10 @@ public sealed partial class DirectPathRunner
         if (definition.WorkerProfile is { } worker && BindingProblem(task, DirectPathRoles.WorkerRoleId, worker) is { } workerProblem)
             return workerProblem;
 
+        // A WHAT is held to the very files it was offered from.
+        if (task.LatestWhatGate?.What is { } what && definition.Specification?.Is(what.Artifacts.Change) != true)
+            return $"specification_layout_mismatch: the task's WHAT is in '{what.Artifacts.Change}', which is not the specification layout of this run";
+
         // With nothing to run the controller can never decide that the work is complete, so such a task is only started where a person decides.
         if (definition.Checks.Count == 0 && task.Acceptance != AcceptanceRequirement.HumanRequired)
             return $"{DirectCompletionReasons.VerificationUnavailable}: the project defines no verification check, so the controller cannot decide that the work is complete; require the human's ACCEPT (acceptance 'human') or define a check";
@@ -1310,18 +1412,21 @@ public sealed partial class DirectPathRunner
         if (!resumed)
             return DirectPathPrompts.FreshContinuation(task, definition, historyText, recovering, maySignal, maySignal, maySignal, actor.Audience) + RolePrompts.HandbackNote(task) + notDelegated;
 
-        var delta = ResumedPrompt(task, input, recovering);
+        var delta = ResumedPrompt(task, definition, input, recovering);
 
-        return actor.IsWorker ? delta : RolePrompts.ForPrimary(task, input, delta, recovering, actor.Audience) + notDelegated;
+        var prompt = actor.IsWorker ? delta : RolePrompts.ForPrimary(task, input, delta, definition.Specification, recovering, actor.Audience) + notDelegated;
+
+        // The prompt of the approval itself already carries the anchor.
+        return input.Kind == HumanInputKind.WhatApproved ? prompt : WithWhatAnchor(task, prompt);
     }
 
-    private static string ResumedPrompt(WorkflowTask task, PendingHumanInput input, bool recovering)
+    private static string ResumedPrompt(WorkflowTask task, DirectTaskDefinition definition, PendingHumanInput input, bool recovering)
         => input.Kind switch
         {
             HumanInputKind.Clarification => DirectPathPrompts.ResumedClarification(input.Question!, input.Text, recovering),
-            HumanInputKind.Reclassification => DirectPathPrompts.ReclassificationRecorded(input.Reclassification!, recovering),
+            HumanInputKind.Reclassification => DirectPathPrompts.ReclassificationRecorded(input.Reclassification!, definition.Specification, recovering),
             HumanInputKind.WhatApproved => DirectPathPrompts.ResumedWhatApproved(input.What!, recovering, howStillRequired: !task.HowSatisfied, adaptProvisionalWork: task.ActiveReclassification is not null),
-            HumanInputKind.WhatChangesRequested => DirectPathPrompts.ResumedWhatChanges(input.Text, recovering),
+            HumanInputKind.WhatChangesRequested => DirectPathPrompts.ResumedWhatChanges(input.Text, definition.Specification!, recovering),
             HumanInputKind.HowApproved => DirectPathPrompts.ResumedHowApproved(input.How!, recovering, adaptProvisionalWork: task.ActiveReclassification is not null),
             HumanInputKind.HowChangesRequested => DirectPathPrompts.ResumedHowChanges(input.Text, recovering),
             HumanInputKind.ReviewFindings => ReviewPrompts.Findings(input.Review!, recovering),
@@ -1337,14 +1442,16 @@ public sealed partial class DirectPathRunner
     /// or of different kinds, fails safely and deterministically as an execution failure with nothing recorded, never by choosing a winner. Returns null when
     /// nothing was signalled (or the HOW was proposed before the WHAT it depends on was approved, which is not recorded and is handled as a turn without a proposal).
     /// </summary>
-    private async Task<DirectRunResult?> TryOpenSignalledGateAsync(
+    private async Task<SignalStep?> TryOpenSignalledGateAsync(
         RunState run,
         Actor actor,
         AgentSessionId session,
         AgentTurnNumber turnNumber,
         int turn,
+        bool turnsLeft,
         ImplementationState baseline,
         ImplementationState untouched,
+        ImplementationState turnStart,
         DirectTaskDefinition definition,
         CancellationToken ct)
     {
@@ -1365,27 +1472,18 @@ public sealed partial class DirectPathRunner
 
         if (kinds > 1 || conclusions > 0)
         {
-            return Build(
+            return new SignalStep(Build(
                 run,
                 DirectRunStatus.ExecutionFailure,
                 $"signal_conflict: the agent raised more than one workflow signal in one turn ({questions.Count} question(s), {whats.Count} WHAT proposal(s), {hows.Count} HOW proposal(s), {conclusions} no-change conclusion(s)); none was recorded",
-                run.Snapshot);
+                run.Snapshot));
         }
 
         if (questions.Count > 0)
-            return await OpenClarificationAsync(run, support, session, turnNumber, turn, baseline, questions, ct).ConfigureAwait(false);
-
-        // A proposal describes work not yet done, whether or not implementation was permitted when the turn began.
-        var authority = AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor);
+            return new SignalStep(await OpenClarificationAsync(run, support, session, turnNumber, turn, baseline, questions, ct).ConfigureAwait(false));
 
         if (whats.Count > 0)
-        {
-            return await OpenProposalAsync(
-                run, support, session, turnNumber, turn, baseline, untouched, definition, authority, ProposalStage.What, whats.Count,
-                () => new WhatProposal(whats[0].Objective, whats[0].RequiredBehavior, whats[0].Scope, whats[0].Constraints, whats[0].NonGoals, whats[0].AcceptanceConditions, whats[0].Rationale, turnNumber.Value),
-                (basis, gateId, proposal) => _tasks.OpenWhatGateAsync(basis, gateId, proposal, ct),
-                ct).ConfigureAwait(false);
-        }
+            return await OpenWhatAsync(run, support, session, turnNumber, turn, turnsLeft, baseline, untouched, turnStart, definition, actor, whats, ct).ConfigureAwait(false);
 
         // A HOW is proposed over an intent that is settled. One raised while the WHAT is still to be approved is not recorded (Core would refuse the gate): the
         // turn counts as one without a proposal, so the workspace is checked and the agent is reminded of the stage that is actually due.
@@ -1395,15 +1493,19 @@ public sealed partial class DirectPathRunner
             return null;
         }
 
-        return await OpenProposalAsync(
-            run, support, session, turnNumber, turn, baseline, untouched, definition, authority, ProposalStage.How, hows.Count,
-            () => new HowProposal(hows[0].Strategy, hows[0].Components, hows[0].DataAndControlFlow, hows[0].Compatibility, hows[0].RisksAndTradeoffs, hows[0].VerificationApproach, hows[0].Rationale, turnNumber.Value),
+        // A proposal describes work not yet done, whether or not implementation was permitted when the turn began.
+        return new SignalStep(await OpenProposalAsync(
+            run, support, session, turnNumber, turn, baseline, untouched, turnStart, definition, AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor), ProposalStage.How, hows.Count,
+            () => Task.FromResult(new HowProposal(hows[0].Strategy, hows[0].Components, hows[0].DataAndControlFlow, hows[0].Compatibility, hows[0].RisksAndTradeoffs, hows[0].VerificationApproach, hows[0].Rationale, turnNumber.Value)),
             (basis, gateId, proposal) => _tasks.OpenHowGateAsync(basis, gateId, proposal, ct),
-            ct).ConfigureAwait(false);
+            ct).ConfigureAwait(false));
     }
 
-    /// <summary>The result of an accepted or refused reclassification report: either the run stops (nothing recorded), or the loop continues with <see cref="Prompt"/>.</summary>
-    private sealed record ReclassificationStep(DirectRunResult? Stop, string? Prompt);
+    /// <summary>
+    /// The result of an accepted or refused reclassification report: either the run stops (nothing recorded), or the loop continues with <see cref="Prompt"/>,
+    /// judging the stretch against <see cref="Baseline"/>. <see cref="Materialized"/> is true when the report put the task's specification files in force.
+    /// </summary>
+    private sealed record ReclassificationStep(DirectRunResult? Stop, string? Prompt, ImplementationState? Baseline = null, bool Materialized = false);
 
     /// <summary>
     /// If the agent reported new evidence during <paramref name="turnNumber"/>, records it durably and returns the delta to continue the same conversation with.
@@ -1447,18 +1549,71 @@ public sealed partial class DirectPathRunner
         if (task.ReclassificationRefusal(report.Stage) is { } refusal)
             return Stopped(run, $"reclassification_refused: {refusal}; nothing was recorded");
 
-        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var what = report.Stage == ReclassificationStage.What;
+
+        if (what && (definition.Specification is null || !CanSpecify))
+            return Stopped(run, "reclassification_refused: a WHAT is kept in project files and this run names no place for them that it can observe; nothing was recorded");
+
+        // A report that opens the WHAT stage puts the task's specification files in force: the workspace is observed with them from here on.
+        var layout = what ? definition.Specification : definition.SpecificationFor(task);
+        ImplementationState current;
+
+        try
+        {
+            current = await ObserveAsync(definition.WorkspacePath, layout, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return Stopped(run, $"reclassification_unavailable: the workspace could not be observed ({e.Message}), so nothing was recorded");
+        }
+
+        // What the stretch began with listed no specification files. They are listed as they are now, so that everything after can be compared with it.
+        var materialized = baseline.Specification is null && current.Specification is not null;
+
+        if (materialized)
+            baseline = baseline with { Specification = current.Specification };
+
+        var step = await RecordReclassificationAsync(
+            run, support, definition, report.Stage, report.Evidence, report.Reason, turnNumber.Value, session.Value, baseline, current, ReclassificationOrigin.Agent, ct).ConfigureAwait(false);
+
+        step = step with { Materialized = materialized };
+
+        if (step.Stop is null)
+            run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
+
+        return step;
+    }
+
+    /// <summary>
+    /// Records one reclassification over <paramref name="current"/>: its text is validated, the stretch's baseline is kept under its identity so that the work can be
+    /// recovered, and Core records it in one atomic event. Returns the stop when nothing was recorded, or the delta that asks for the revised proposal.
+    /// </summary>
+    private async Task<ReclassificationStep> RecordReclassificationAsync(
+        RunState run,
+        AgentClarificationSupport support,
+        DirectTaskDefinition definition,
+        ReclassificationStage stage,
+        string evidence,
+        string reason,
+        int turn,
+        string? session,
+        ImplementationState baseline,
+        ImplementationState current,
+        ReclassificationOrigin origin,
+        CancellationToken ct)
+    {
+        var task = run.Snapshot!.Task;
 
         // The report's text is validated by Core's own rules before anything is kept or recorded (a probe with placeholder identities), so an invalid one is a clean refusal.
         try
         {
             _ = new Reclassification(
                 _tasks.NewReclassificationId(),
-                report.Stage,
-                report.Evidence,
-                report.Reason,
-                turnNumber.Value,
-                session.Value,
+                stage,
+                evidence,
+                reason,
+                turn,
+                session,
                 task.CurrentSemanticRevisionId,
                 new SemanticRevisionId(Guid.NewGuid()),
                 current.Fingerprint,
@@ -1491,16 +1646,14 @@ public sealed partial class DirectPathRunner
         {
             run.Snapshot = await CommitAsync(
                 run,
-                () => _tasks.ReclassifyAsync(run.Snapshot!, id, report.Stage, report.Evidence, report.Reason, turnNumber.Value, session.Value, current.Fingerprint, provisional, current.SpecificationIdentity, ct)).ConfigureAwait(false);
+                () => _tasks.ReclassifyAsync(run.Snapshot!, id, stage, evidence, reason, turn, session, current.Fingerprint, provisional, current.SpecificationIdentity, origin, ct)).ConfigureAwait(false);
         }
         catch (RunStop stop) when (stop.Status == DirectRunStatus.Rejected)
         {
             return Stopped(run, $"reclassification_invalid: {stop.Message} Nothing was recorded.");
         }
 
-        run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
-
-        return new ReclassificationStep(null, DirectPathPrompts.ReclassificationRecorded(run.Snapshot.Task.Reclassifications[^1]));
+        return new ReclassificationStep(null, DirectPathPrompts.ReclassificationRecorded(run.Snapshot.Task.Reclassifications[^1], definition.Specification), baseline);
     }
 
     private static ReclassificationStep Stopped(RunState run, string message)
@@ -1577,7 +1730,8 @@ public sealed partial class DirectPathRunner
 
     /// <summary>
     /// Validates the agent's WHAT or HOW proposal, enforces the stop-before-implementation invariant, records it durably and ends the stretch: nothing beyond
-    /// <paramref name="authority"/> may differ from <paramref name="untouched"/> (the state the stretch began with, or the one the Primary found) (reading and diagnostics change nothing; any other edit is refused as the stage's violation), the baseline
+    /// <paramref name="authority"/> may differ from <paramref name="turnStart"/>, and nothing but the change's own files from <paramref name="untouched"/> (the state
+    /// the stretch began with, or the one the Primary found; reading and diagnostics change nothing, any other edit is refused as the stage's violation), the baseline
     /// is saved first (keyed by the gate it is about to belong to), then the gate is opened under the current semantic revision and the workflow becomes
     /// AWAITING_HUMAN. Nothing is claimed about the unfinished work: no implementation revision, no verification, no ACCEPT gate. A malformed, conflicting or
     /// unrecordable proposal ends the run as an execution failure with nothing recorded; the agent's own conversation is untouched either way.
@@ -1590,11 +1744,12 @@ public sealed partial class DirectPathRunner
         int turn,
         ImplementationState baseline,
         ImplementationState untouched,
+        ImplementationState turnStart,
         DirectTaskDefinition definition,
         WriteAuthority authority,
         ProposalStage stage,
         int proposed,
-        Func<TProposal> build,
+        Func<Task<TProposal>> build,
         Func<TaskSnapshot, GateId, TProposal, Task<TaskChange>> open,
         CancellationToken ct)
     {
@@ -1610,7 +1765,7 @@ public sealed partial class DirectPathRunner
         TProposal proposal;
         try
         {
-            proposal = build();
+            proposal = await build().ConfigureAwait(false);
         }
         catch (ArgumentException e)
         {
@@ -1618,7 +1773,7 @@ public sealed partial class DirectPathRunner
         }
 
         // Stop before implementation: a proposal describes work not yet done. If the agent already changed the workspace, it is refused, not recorded.
-        var changed = StageViolationPaths(run.Snapshot!.Task, authority, untouched, await ObserveAsync(definition, ct).ConfigureAwait(false));
+        var changed = StageViolationPaths(run.Snapshot!.Task, definition, authority, untouched, turnStart, await ObserveAsync(run, definition, ct).ConfigureAwait(false));
         if (changed.Count > 0)
         {
             run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
@@ -1667,20 +1822,30 @@ public sealed partial class DirectPathRunner
             how ? "after the HOW stage was violated" : "after the WHAT stage was violated");
     }
 
+    /// <summary>Records RUNNING to BLOCKED for controller-owned specification files an agent changed. Not recoverable.</summary>
+    private Task<TaskSnapshot?> TryBlockSpecificationViolationAsync(RunState run, DirectRunResult result)
+        => TryBlockRunningAsync(
+            run,
+            task => task.WorkflowState == WorkflowState.Running,
+            SpecificationBlock.BlockedReason(result.Reason),
+            "after controller-owned specification files were changed");
+
     // ---- workspace observation -------------------------------------------------------------------------------------
 
 
-    private static IReadOnlyList<ScopeViolation> ObserveScope(WorkspaceScope scope, ImplementationState baseline, ImplementationState current)
+    private static IReadOnlyList<ScopeViolation> ObserveScope(WorkflowTask task, DirectTaskDefinition definition, ImplementationState baseline, ImplementationState current)
     {
         var violations = new List<ScopeViolation>();
 
         if (!string.Equals(baseline.BaseIdentity, current.BaseIdentity, StringComparison.Ordinal))
             violations.Add(new ScopeViolation(WorkspaceChanges.RepositoryHistory, "the repository HEAD changed; commits and branch moves are not permitted"));
 
-        // The moved HEAD is reported above; everything else is judged path by path, an artifact Git ignores like one it reports.
-        var changed = WorkspaceChanges.Between(baseline, current).Where(path => path != WorkspaceChanges.RepositoryHistory);
+        // The moved HEAD is reported above; everything else is judged path by path, an artifact Git ignores like one it reports. What the task's WHAT was written in
+        // is planning the controller asked for, so the scope of the work does not count it (a protected path stays protected).
+        var planning = Planning(task, definition);
+        var changed = WorkspaceChanges.Between(baseline, current).Where(path => path != WorkspaceChanges.RepositoryHistory && !planning.Permits(path));
 
-        violations.AddRange(scope.Evaluate(changed));
+        violations.AddRange(definition.Scope.Evaluate(changed));
         return violations;
     }
 

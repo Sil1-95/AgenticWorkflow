@@ -84,6 +84,12 @@ internal sealed record StatusRequest(string RunId, bool Json = false) : CliReque
 
 internal sealed record ShowRequest(string? Workspace) : CliRequest;
 
+/// <summary>
+/// <c>aw spec show</c>: reads the WHAT of a run. <see cref="Gate"/> (null = the one awaiting a decision, else the latest) names the proposal; <see cref="Artifact"/> or
+/// <see cref="All"/> asks for file content, as offered, or with <see cref="Working"/> as the project holds it now.
+/// </summary>
+internal sealed record SpecShowRequest(string RunId, string? Gate, string? Artifact, bool All, bool Working) : CliRequest;
+
 /// <summary>A typed project operation (<c>aw project inspect|init</c>) for an integration that must not read or write project files itself.</summary>
 internal abstract record ProjectRequest : CliRequest;
 
@@ -154,6 +160,7 @@ internal static class CommandLine
     public const string Run = "run";
     public const string Status = "status";
     public const string Show = "show";
+    public const string Spec = "spec";
     public const string Runs = "runs";
     public const string Abort = "abort";
     public const string Accept = "accept";
@@ -214,6 +221,7 @@ internal static class CommandLine
             Run => ParseRun(rest),
             Status => ParseStatus(rest),
             Show => ParseShow(rest),
+            Spec => ParseSpec(rest),
             Runs => ParseRuns(rest),
             Abort => ParseAbort(rest),
             Accept => ParseAccept(rest),
@@ -369,6 +377,38 @@ internal static class CommandLine
         return parsed.Positionals.Count == 0
             ? new ShowRequest(parsed.Get("workspace"))
             : throw new UsageException($"'show' takes no arguments, not '{parsed.Positionals[0]}'.");
+    }
+
+    private static CliRequest ParseSpec(string[] args)
+    {
+        const string usage = "Usage: aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]";
+
+        if (args.Length == 0)
+            throw new UsageException(usage);
+
+        if (args[0] is "--help" or "-h")
+            return new HelpRequest(Spec);
+
+        if (args[0] != "show")
+            throw new UsageException(usage);
+
+        var parsed = Options.Read([.. args.Skip(1)], ["all", "working"], "gate", "artifact");
+
+        if (parsed.HelpRequested)
+            return new HelpRequest(Spec);
+
+        if (parsed.Positionals.Count != 1)
+            throw new UsageException(usage);
+
+        var artifact = parsed.Get("artifact");
+
+        if (artifact is not null && parsed.Has("all"))
+            throw new UsageException("Give either --artifact or --all, not both.");
+
+        if (parsed.Has("working") && artifact is null && !parsed.Has("all"))
+            throw new UsageException("--working reads file content: give it with --artifact <path> or --all.");
+
+        return new SpecShowRequest(parsed.Positionals[0], parsed.Get("gate"), artifact, parsed.Has("all"), parsed.Has("working"));
     }
 
     private static CliRequest ParseRuns(string[] args)

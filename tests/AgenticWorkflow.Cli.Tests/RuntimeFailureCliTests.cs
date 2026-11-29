@@ -5,6 +5,7 @@ using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Cli.Tests;
 
@@ -297,7 +298,7 @@ public sealed class RuntimeFailureCliTests
         var project = ProjectOf(harness);
 
         var metadata = new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), harness.Workspace, DateTimeOffset.UtcNow, project.ConfigPath, project.ConfigSha256);
-        store.Create(runId, metadata, project.Settings);
+        store.Create(runId, metadata, project.Settings with { Specification = SpecificationLayout.ForTask(runId) });
 
         var tasks = await store.OpenNewAsync(runId, CancellationToken.None);
         var created = await tasks.CreateAsync(runId, "task", CompletionBoundary.WorkingTree, AcceptanceRequirement.HumanRequired, CancellationToken.None);

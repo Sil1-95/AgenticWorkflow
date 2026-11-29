@@ -38,7 +38,7 @@ public sealed class ReviewRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4, Profile? reviewer = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, reviewer));
@@ -559,7 +559,7 @@ public sealed class ReviewRunnerTests
         rig.Signals.RaiseReview(1, Pass());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
-        var current = await rig.H.Workspace.CaptureAsync(@"C:\fixture");
+        var current = await rig.H.CaptureAsync();
         var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), current);
 
         Assert.Equal(DirectRunStatus.Completed, recovered.Status);
@@ -627,7 +627,7 @@ public sealed class ReviewRunnerTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var proposed = await rig.RunAsync();
         Assert.Equal(DirectRunStatus.AwaitingHow, proposed.Status);
-        await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id);
+        await rig.H.Hows.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath);
 
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseReview(1, Changes("The approved strategy cannot keep old callers working"));
@@ -650,7 +650,7 @@ public sealed class ReviewRunnerTests
         Assert.Equal(1, rig.Events<ReviewRecorded>());              // nothing was re-recorded or duplicated
 
         // after the new HOW is approved and implemented, a NEW fresh reviewer decides, and only a current PASS completes
-        await new HowService(rig.H.Service).ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id);
+        await rig.H.Hows.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, DirectHarness.WorkspacePath);
         rig.H.Runtime.Enqueue(new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// obsolete forwarder for old callers"), DirectHarness.DoesNothing());
         rig.Signals.RaiseReview(2, Pass());
         var next = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), rig.Baselines.Saved.Last().Baseline);

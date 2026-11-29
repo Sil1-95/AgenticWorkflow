@@ -39,7 +39,7 @@ namespace AgenticWorkflow.Execution.Local;
 /// captures agree. A capture with specification (<see cref="CaptureWithSpecificationAsync"/>) leaves nothing out: it is the plain capture with that manifest beside it.
 /// </para>
 /// </summary>
-public sealed class GitImplementationStateProvider : IImplementationStateProvider, IWorkspaceStateProvider
+public sealed class GitImplementationStateProvider : IImplementationStateProvider, IWorkspaceStateProvider, ISpecificationDocumentReader
 {
     public const string UnbornHead = "(unborn)";
     public const int MaxChangedPaths = 5000;
@@ -83,6 +83,17 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
         var observed = await ObserveAsync(workspacePath, layout, leaveOutSpecification: false, cancellationToken).ConfigureAwait(false);
 
         return observed.Implementation with { Specification = observed.Specification };
+    }
+
+    public Task<IReadOnlyList<SpecificationDocument>> ReadDocumentsAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+
+        var root = Path.GetFullPath(workspacePath);
+
+        return Directory.Exists(root)
+            ? SpecificationTreeReader.ReadDocumentsAsync(root, layout, cancellationToken)
+            : throw new DirectoryNotFoundException($"Workspace '{root}' does not exist.");
     }
 
     private async Task<WorkspaceState> ObserveAsync(string workspacePath, SpecificationLayout? layout, bool leaveOutSpecification, CancellationToken cancellationToken)

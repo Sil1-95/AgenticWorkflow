@@ -11,7 +11,7 @@ namespace AgenticWorkflow.Application.Tests;
 public sealed class WorkflowSignalPromptTests
 {
     private const string Clarify = AgentClarificationSignal.ToolName;
-    private const string What = AgentWhatSignal.ToolName;
+    private const string What = Reclassify + " with stage \"what\""; // a WHAT nobody asked for is opened by reporting it
     private const string How = AgentHowSignal.ToolName;
     private const string Reclassify = AgentReclassificationSignal.ToolName;
     private const string Review = AgentReviewRequestSignal.ToolName;
@@ -157,7 +157,7 @@ public sealed class WorkflowSignalPromptTests
 
         Assert.DoesNotContain($"- {What}:", prompt, StringComparison.Ordinal);
         Assert.Contains("requires a human-approved WHAT before anything is implemented", prompt, StringComparison.Ordinal);
-        Assert.Contains("Do not create, edit or delete any file before a person approves the WHAT", prompt, StringComparison.Ordinal);
+        Assert.Contains($"Until a person approves the WHAT, create, edit or delete no file outside `{WhatFixtures.Change}/`.", prompt, StringComparison.Ordinal);
         Assert.Contains($"- {Clarify}:", prompt, StringComparison.Ordinal);
     }
 

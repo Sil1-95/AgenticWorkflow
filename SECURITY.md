@@ -27,8 +27,12 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
 * **Scope is checked, not sandboxed.** Writable agents are given the task's writable scope and protected paths. The controller compares the workspace with the baseline it recorded: a change
   outside the writable scope or to a protected path is detected and prevents successful completion. AgenticWorkflow may give the working agent a repair turn while turns remain; otherwise
   the task blocks. Nothing stops the write itself, and the check [covers only what Git reports](docs/concepts.md#verification-and-evidence).
-* **Read-only roles.** Reviewers, provers and the Primary of a task whose execution must be delegated are launched with read-only restrictions. Any observed workspace modification blocks
-  the task.
+* **Read-only roles.** Reviewers and provers are launched with read-only restrictions, and any observed workspace modification blocks the task. So is the Primary of a task whose execution
+  must be delegated, until the task has a WHAT stage; from then on it may write only its [specification files](docs/concepts.md#the-what-as-project-files): its file tools are refused
+  anything else, and any other observed change blocks the task.
+* **Approved requirements.** An approval of a WHAT is bound to exact files. While a task with a WHAT is implemented, current specifications and the approved files are refused to file tools,
+  a turn that changed them blocks the task, also when it was interrupted and is only compared on resumption, and nothing relies on an approval whose files differ. A shell command can still
+  write them; that is detected, not prevented. A task without a WHAT stage protects nothing under `openspec/` beyond its scope.
 * **Own sessions only.** The controller ends only what it started: its own isolated Herdr core, or, when you watch a task in your Herdr app, terminals carrying its own labels on your core.
   It never starts or stops your core, and never ends or types into any other terminal.
 * **Typing to an agent decides nothing.** A shown agent is an ordinary terminal you can type into. That text reaches the agent, never the workflow: it approves nothing, and the controller still
@@ -49,8 +53,8 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
   native approval. This is not a Git sandbox: Git configuration and the programs Git itself starts are not modelled.
 * **Not a command or network sandbox.** The guard is not a shell interpreter: a command assembled from variables, encoded, or hidden in a script file is not recognised. A program an agent
   is allowed to run can open connections or change the repository itself. Never approve a prompt for a refused command: it is not a workflow decision.
-* **Locked work.** While a required Proof Contract is missing, the guard refuses every tool that could change the project, and the controller checks the workspace after the turn whatever the
-  harness did. A configured check, a command you trusted for the project, may still run.
+* **Locked work.** While a required Proof Contract is missing, the guard refuses every tool that could change the project, except file writes to the task's own specification files, and the
+  controller checks the workspace after the turn whatever the harness did. A configured check, a command you trusted for the project, may still run.
 * **Fail closed.** Ambiguity (an unconfirmed agent host, an unusable baseline, execution settings that cannot be trusted) blocks a task instead of guessing; a second agent is never started beside
   an old one.
 
@@ -72,7 +76,7 @@ the commands you trusted is a local file like the rest of the state: a program r
   or authorization secrets. Model transcripts are not copied into the read model.
 * The controller's log contains operation names, ids, exit codes, protocol versions and error type names, never an objective, answer, feedback, agent output, conversation reference or path
   content.
-* Task text, answers, feedback, project configuration recorded with a task and workflow results are stored locally and unencrypted
+* Task text, answers, feedback, project configuration recorded with a task, copies of proposed specification files and workflow results are stored locally and unencrypted
   ([what is stored locally](docs/configuration.md#what-is-stored-locally)). AgenticWorkflow is not a secrets vault, and cannot tell whether what you type is a secret: do not put passwords,
   API keys or other secrets in them.
 

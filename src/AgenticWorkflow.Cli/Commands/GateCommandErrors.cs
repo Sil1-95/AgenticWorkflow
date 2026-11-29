@@ -69,6 +69,8 @@ internal static class GateCommandErrors
         GateRefusal.WrongGateKind => "the gate is of another kind",
         GateRefusal.StateMoved => "run changed meanwhile",
         GateRefusal.ConversationUnusable => "recorded agent conversation cannot be trusted",
+        GateRefusal.WhatChanged => "specification files changed",
+        GateRefusal.WhatSnapshotUnavailable => "preserved specification copy unavailable",
         _ => reason.ToString(),
     };
 }

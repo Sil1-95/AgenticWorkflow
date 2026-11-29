@@ -25,7 +25,7 @@ namespace AgenticWorkflow.Application.ReadModel;
 public sealed record TaskReadModel
 {
     /// <summary>The schema this build produces. See the compatibility rule on <see cref="TaskReadModel"/>.</summary>
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     public required int SchemaVersion { get; init; }
 
@@ -568,6 +568,9 @@ public enum BlockKind
 
     /// <summary>The task requires delegated execution, and the Primary changed the workspace or did not delegate.</summary>
     ExecutionStrategyViolated,
+
+    /// <summary>An agent changed current specifications or the files of an approved WHAT, which are the controller's.</summary>
+    SpecificationViolated,
 
     /// <summary>The agent left the project unchanged and did not conclude that no change is required.</summary>
     NoProjectChangeObserved,

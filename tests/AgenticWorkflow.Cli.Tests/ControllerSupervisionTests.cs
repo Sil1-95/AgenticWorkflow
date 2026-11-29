@@ -143,8 +143,7 @@ public sealed class ControllerSupervisionTests
 {
     private const string Objective = "Expose AW_SCRIPTED_SYMBOL from src/Feature.txt.";
 
-    private static AgentWhatSignal What(string objective = Objective)
-        => new(objective, "src/Feature.txt contains the symbol.", "src/ only.", "No new files.", "No refactoring.", "The symbol is present under src/.", "The task names no file.");
+    private static AgentWhatSignal What(string objective = Objective) => ScriptedWhat.Signal(objective);
 
     private static Func<int, string, CancellationToken, Task<AgentTurnOutcome>> Writes()
         => (_, workspace, _) =>

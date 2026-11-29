@@ -6,6 +6,7 @@ using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Specifications;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 
@@ -125,6 +126,10 @@ internal static class RunReportRenderer
         {
             AppendHowStageBlock(text, report.RunId);
         }
+        else if (report.Result.Task?.Task is { } specificationViolated && SpecificationBlock.IsBlockedBy(specificationViolated))
+        {
+            AppendSpecificationBlock(text, report.RunId);
+        }
         else if (report.Result.Task?.Task is { } strategyViolated && ExecutionStrategyBlock.IsBlockedBy(strategyViolated))
         {
             AppendExecutionStrategyBlock(text, report.RunId);
@@ -160,6 +165,7 @@ internal static class RunReportRenderer
         RunOutcome.WhatStageViolation => "BLOCKED - WHAT STAGE VIOLATED",
         RunOutcome.AwaitingHow => "HOW PROPOSED - AWAITING YOUR APPROVAL",
         RunOutcome.HowStageViolation => "BLOCKED - HOW STAGE VIOLATED",
+        RunOutcome.SpecificationViolation => "BLOCKED - SPECIFICATION FILES CHANGED",
         RunOutcome.StartupBlock => "BLOCKED - AGENT STARTUP",
         RunOutcome.VerificationUnresolved => "INCOMPLETE - VERIFICATION STILL FAILING",
         RunOutcome.StaleWorkflowState => "STOPPED - STALE WORKFLOW STATE",
@@ -245,6 +251,11 @@ internal static class RunReportRenderer
 
             case RunOutcome.HowStageViolation:
                 text.AppendLine("The HOW stage of this run was broken, so the run stopped. No implementation was recorded and nothing was verified.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.SpecificationViolation:
+                text.AppendLine("The agent changed current specifications or the files of the approved WHAT, which only the controller may change, so the run stopped. No implementation was recorded for that turn.");
                 text.AppendLine();
                 break;
 
@@ -375,8 +386,8 @@ internal static class RunReportRenderer
     }
 
     /// <summary>
-    /// The WHAT proposal as a person reviews it: every section it carries, why a decision on it is warranted, the semantic revision it binds and its content hash.
-    /// Entirely from the replayed stream; shared with <c>aw status</c>.
+    /// The WHAT proposal as a person reviews it: the decisions that are theirs, where the specification states each, the files an approval binds, the semantic
+    /// revision and the content hash. Entirely from the replayed stream (the files' text is read with <c>aw spec show</c>); shared with <c>aw status</c>.
     /// </summary>
     public static void AppendWhat(StringBuilder text, WorkflowTask task, Gate gate, string indent)
     {
@@ -384,16 +395,45 @@ internal static class RunReportRenderer
         var semantic = task.SemanticRevisions.First(r => r.Id == gate.SemanticRevisionId);
 
         text.AppendLine($"{indent}Proposed WHAT (semantic revision {semantic.Ordinal}, agent turn {proposal.Turn}, content {Format.ShortFingerprint(proposal.ContentHash)}):");
+        text.AppendLine($"{indent}  Change: {proposal.Artifacts.Change.Directory}");
 
-        foreach (var (name, body) in proposal.Sections())
+        if (proposal.Surface.Summary is { } summary)
         {
-            text.AppendLine($"{indent}  {name}:");
-            text.AppendLine(Format.Block(body, indent + "    "));
+            text.AppendLine($"{indent}  Summary:");
+            text.AppendLine(Format.Block(summary, indent + "    "));
         }
 
-        text.AppendLine($"{indent}Why approval is warranted: {Format.Bounded(proposal.Rationale, WhatProposal.MaxRationaleLength)}");
+        text.AppendLine($"{indent}  Decisions for you:");
+
+        foreach (var decision in proposal.Surface.Decisions)
+        {
+            text.AppendLine(Format.Block(decision.Choice, indent + "    "));
+            text.AppendLine($"{indent}      stated in {Format.Printable(decision.Artifact)}{(decision.Section is { } section ? $", {Format.Printable(section)}" : string.Empty)}");
+        }
+
+        text.AppendLine($"{indent}  Specification files an approval binds (the specification itself):");
+
+        foreach (var artifact in proposal.Artifacts.Artifacts)
+            text.AppendLine($"{indent}    {Format.Printable(artifact.Path)} ({WhatRole(artifact.Role)})");
+
+        text.AppendLine($"{indent}Read them: aw spec show {gate.TaskId} --gate {gate.Id} --all");
         text.AppendLine($"{indent}Proposal id: {gate.Id}");
     }
+
+    /// <summary>One line that says which WHAT this is.</summary>
+    public static string WhatLine(WhatProposal proposal)
+        => $"{proposal.Artifacts.Change.Directory} (content {Format.ShortFingerprint(proposal.ContentHash)}): "
+           + Format.Bounded(proposal.Surface.Summary ?? proposal.Surface.Decisions[0].Choice, 200);
+
+    /// <summary>What a file of a WHAT set is, in words.</summary>
+    public static string WhatRole(WhatArtifactRole role) => role switch
+    {
+        WhatArtifactRole.CurrentWhat => "current specification",
+        WhatArtifactRole.ChangeProposal => "change proposal",
+        WhatArtifactRole.ChangeWhat => "change specification",
+        WhatArtifactRole.ChangeMetadata => "change metadata",
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, "Unknown WHAT artifact role."),
+    };
 
     /// <summary>
     /// The HOW proposal as a person reviews it: every section it carries, why a decision on it is warranted, the semantic revision it binds and its content
@@ -547,6 +587,16 @@ internal static class RunReportRenderer
         text.AppendLine("The workflow is BLOCKED, not RUNNING: the WHAT stage was violated and nothing is working on this run.");
         text.AppendLine("No in-place recovery command is available. The working tree keeps whatever the agent did: inspect it with git. Nothing was recorded as implemented.");
         text.AppendLine("Cancel it, then start a new run (add --require what to insist on the stage):");
+        text.AppendLine($"  aw abort {runId}");
+    }
+
+    /// <summary>What a person is told when controller-owned specification files were changed and the workflow is BLOCKED (<see cref="SpecificationBlock"/>). Shared by <c>aw status</c>.</summary>
+    public static void AppendSpecificationBlock(StringBuilder text, TaskId runId)
+    {
+        text.AppendLine();
+        text.AppendLine("The workflow is BLOCKED, not RUNNING: controller-owned specification files were changed and nothing is working on this run.");
+        text.AppendLine("No in-place recovery command is available. The working tree keeps whatever the agent did: inspect it with git and restore the specification files.");
+        text.AppendLine("Cancel it, then start a new run:");
         text.AppendLine($"  aw abort {runId}");
     }
 

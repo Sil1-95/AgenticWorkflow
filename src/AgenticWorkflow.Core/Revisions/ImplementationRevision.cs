@@ -76,10 +76,13 @@ public sealed record ImplementationRevision
 
     public DateTimeOffset CreatedAt { get; }
 
-    /// <summary>The specification files observed with this state, or null for a task that has none listed.</summary>
+    /// <summary>The specification files observed with this state, or null when none were listed: the task had no WHAT stage yet, or has no place for one.</summary>
     public SpecificationStateFingerprint? Specification { get; }
 
-    /// <summary>True when the two record exactly the same observed state: the same implementation beside the same specification files.</summary>
-    public bool IsSameStateAs(ImplementationRevision other)
-        => Fingerprint == Guard.NotNull(other, nameof(other)).Fingerprint && Specification == other.Specification;
+    /// <summary>
+    /// True when <paramref name="later"/> records the state this one recorded: the same implementation beside the same specification files. A state recorded without
+    /// specification files listed says nothing about them, so any later state of that implementation is the same one.
+    /// </summary>
+    public bool IsSameStateAs(ImplementationRevision later)
+        => Fingerprint == Guard.NotNull(later, nameof(later)).Fingerprint && (Specification is null || Specification == later.Specification);
 }

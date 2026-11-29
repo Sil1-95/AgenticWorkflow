@@ -14,7 +14,7 @@ public sealed class UnavailableVerificationTests
     private static DirectTaskDefinition WithoutChecks(DirectHarness h)
     {
         var good = h.Definition();
-        return new DirectTaskDefinition(good.Objective, good.WorkspacePath, good.PrimaryProfile, good.Scope, [], good.MaxAgentTurns);
+        return new DirectTaskDefinition(good.Objective, good.WorkspacePath, good.PrimaryProfile, good.Scope, [], good.MaxAgentTurns) { Specification = good.Specification };
     }
 
     [Fact]

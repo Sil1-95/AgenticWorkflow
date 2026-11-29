@@ -110,6 +110,12 @@ Editing the project changes future defaults. To repair one task, change that tas
 | WHAT, HOW | Approve, Request changes, Abort task |
 | ACCEPT | Accept, Request changes, Abort task |
 
+**A WHAT card** shows the summary, each decision with the file that states it, the files an approval binds (current specifications and the change's own), and whether the project files still
+say what was offered. **Read the specification files** shows each file as it was offered; a very large one is cut on screen, and says so. Once the files differ the card says what changed, and
+only **Request changes** and **Abort task** apply. The ACCEPT card shows the approved WHAT the same way, and refuses to accept once its files differ. Approving a HOW or answering a
+question is refused for the same reason, and nothing is recorded
+([concepts.md](concepts.md#when-an-approved-what-stops-being-current)). The cockpit shows no comparison between versions.
+
 An approval carries the exact task, gate, semantic revision, binding and content hash that the cockpit showed. If anything changed meanwhile, the controller refuses the decision and the
 cockpit refreshes. Free text is never an approval. Every button shows a pending state, waits for the controller's reply and then refreshes; nothing is shown optimistically.
 

@@ -13,8 +13,7 @@ public sealed class ReclassificationTests
     private static TaskStream NewStream(bool what = false, bool how = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
         => TaskStream.Create(TaskOne, "Add retry to the importer", CompletionBoundary.WorkingTree, T0, new SequentialIdSource(), acceptance, what, how);
 
-    private static WhatProposal What(string objective = "Retries on 429.")
-        => new(objective, "A failed import is retried.", "The importer only.", null, null, "A 429 is retried.", "Two policies are plausible.", 1);
+    private static WhatProposal What(string choice = WhatTestData.DefaultChoice) => WhatTestData.Offer(choice);
 
     private static HowProposal How(string strategy = "Introduce a retry policy object.")
         => new(strategy, "RetryPolicy decides; the importer asks it.", null, null, "One more class.", null, "Inline and policy are both plausible.", 1);

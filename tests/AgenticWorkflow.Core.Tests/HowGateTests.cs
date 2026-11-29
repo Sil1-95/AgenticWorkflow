@@ -31,8 +31,7 @@ public sealed class HowGateTests
         return stream;
     }
 
-    private static WhatProposal What()
-        => new("Retries on 429.", "A failed import is retried.", "The importer only.", null, null, "A 429 is retried.", "Two policies are plausible.", 1);
+    private static WhatProposal What() => WhatTestData.Offer();
 
     private static List<EventEnvelope> Forge(TaskStream stream, params DomainEvent[] more)
     {

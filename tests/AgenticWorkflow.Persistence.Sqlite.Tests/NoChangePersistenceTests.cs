@@ -44,7 +44,7 @@ public sealed class NoChangePersistenceTests : IDisposable
     {
         await SeedAsync();
 
-        Assert.Equal(1L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'no_change_reported' AND payload_schema_version = 1"));
+        Assert.Equal(1L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'no_change_reported' AND payload_schema_version = 2"));
         Assert.Equal(0L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'implementation_revision_recorded'"));
         var json = _db.Scalar<string>("SELECT payload_json FROM task_events WHERE event_kind = 'no_change_reported'");
 

@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
@@ -29,6 +30,12 @@ internal sealed record RunSettings(
     IReadOnlyList<string> AdditionalDeniedTools,
     string OperatingNotes)
 {
+    /// <summary>
+    /// Where the task's specification files are in the project: named by the controller for this task when it was created, and the same in every later process.
+    /// Null only for settings that are not yet a run's own; a recorded run always names one.
+    /// </summary>
+    public SpecificationLayout? Specification { get; init; }
+
     /// <summary>The task's pre-approved commands; the product's denials and the toolchain's always win over them.</summary>
     public ClaudeCodeToolPolicy ToolPolicy => new()
     {
@@ -74,6 +81,7 @@ internal sealed record RunSettings(
         {
             OperatingNotes = OperatingNotes,
             WorkerProfile = workerProfile,
+            Specification = Specification,
         };
 
     private static ConfigurationException Unbound(RoleId role)

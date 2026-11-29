@@ -143,7 +143,7 @@ public sealed partial class DirectPathRunner
         }
 
         var task = run.Snapshot!.Task;
-        var before = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
         var changed = WorkspaceChanges.Between(runBaseline, before);
         var prompt = ReviewPrompts.Reviewer(task, definition, changed);
 
@@ -167,14 +167,14 @@ public sealed partial class DirectPathRunner
             await BeginEvidenceWindowAsync(reviewer, run, ct).ConfigureAwait(false);
 
             var active = Stopwatch.StartNew();
-            var submission = await CollectSubmissionAsync(run, support, reviewer, prompt, ct).ConfigureAwait(false);
+            var submission = await CollectSubmissionAsync(run, support, definition, before, reviewer, prompt, ct).ConfigureAwait(false);
             if (submission.Stop is { } stopped)
                 return new ReviewStep(stopped);
 
             active.Stop();
 
             // Read-only is checked, never assumed: the workspace must be exactly what it was when the reviewer started.
-            var after = await ObserveAsync(definition, ct).ConfigureAwait(false);
+            var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
             if (WorkspaceChanges.Any(before, after))
             {
                 var paths = WorkspaceChanges.Between(before, after);
@@ -241,12 +241,21 @@ public sealed partial class DirectPathRunner
     /// Sends the reviewer its packet and waits for its one structured report. A turn that ends without one gets a single reminder in the same reviewer session; still none,
     /// more than one, or an error ends the run with nothing recorded. Nothing is read from the terminal or a transcript.
     /// </summary>
-    private async Task<Submission> CollectSubmissionAsync(RunState run, AgentClarificationSupport support, AgentSessionId reviewer, string firstPrompt, CancellationToken ct)
+    private async Task<Submission> CollectSubmissionAsync(
+        RunState run,
+        AgentClarificationSupport support,
+        DirectTaskDefinition definition,
+        ImplementationState before,
+        AgentSessionId reviewer,
+        string firstPrompt,
+        CancellationToken ct)
     {
         var prompt = firstPrompt;
 
         for (var attempt = 1; attempt <= ReviewerTurns; attempt++)
         {
+            await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
+
             run.Phase = Phases.Sending;
             var turnNumber = await _runtime.SendTurnAsync(reviewer, prompt, ct).ConfigureAwait(false);
 
@@ -261,6 +270,7 @@ public sealed partial class DirectPathRunner
             }
 
             outcome = followed.Outcome;
+            await SettleEndedReadOnlyTurnAsync(run, definition, before, outcome, ct).ConfigureAwait(false);
 
             if (outcome.Status != AgentTurnStatus.Done)
             {

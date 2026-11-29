@@ -43,7 +43,7 @@ public sealed class GatePersistenceTests : IDisposable
         await SeedAsync(stream);
 
         Assert.Equal("gate_opened", _db.Scalar<string>("SELECT event_kind FROM task_events WHERE sequence = 4"));
-        Assert.Equal(1, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 4"));
+        Assert.Equal(2, _db.Scalar<long>("SELECT payload_schema_version FROM task_events WHERE sequence = 4"));
         var opened = _db.Scalar<string>("SELECT payload_json FROM task_events WHERE sequence = 4");
         Assert.Contains("\"type\":\"accept\"", opened);
         Assert.Contains("\"verification_run_id\"", opened);
@@ -127,10 +127,10 @@ public sealed class GatePersistenceTests : IDisposable
     public async Task A_gate_row_with_an_unsupported_payload_version_is_refused()
     {
         var store = await SeedAsync(VerifiedWithOpenGate());
-        Damage("UPDATE task_events SET payload_schema_version = 2 WHERE sequence = 4");
+        Damage("UPDATE task_events SET payload_schema_version = 3 WHERE sequence = 4");
 
         var error = await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
-        Assert.Contains("version 2", error.Message);
+        Assert.Contains("version 3", error.Message);
     }
 
     [Fact]

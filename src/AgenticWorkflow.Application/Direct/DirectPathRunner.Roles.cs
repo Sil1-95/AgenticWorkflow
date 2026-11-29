@@ -48,6 +48,7 @@ public sealed partial class DirectPathRunner
         {
             Purpose = actor.Purpose,
             ObservableChecks = _evidence is null ? [] : definition.Checks,
+            KeepsSpecification = definition.SpecificationFor(run.Snapshot!.Task) is not null,
         };
 
     /// <summary>
@@ -55,7 +56,8 @@ public sealed partial class DirectPathRunner
     /// delegation of a task starts the Worker, and otherwise the actor's own conversation is resumed, with a fresh session only under the explicit fallback
     /// conditions. Returns the session and whether it is an earlier conversation resumed.
     /// </summary>
-    private async Task<(AgentSessionId Session, bool Resumed)> HandOverAsync(RunState run, DirectTaskDefinition definition, Actor actor, CancellationToken ct)
+    /// <param name="note">What the run reports of this handover, when it is not the ordinary change of who is working.</param>
+    private async Task<(AgentSessionId Session, bool Resumed)> HandOverAsync(RunState run, DirectTaskDefinition definition, Actor actor, CancellationToken ct, string? note = null)
     {
         if (run.Session is { } previous)
         {
@@ -87,9 +89,9 @@ public sealed partial class DirectPathRunner
             entered = await ContinueConversationAsync(run, request, actor, fits, noFreshStartMessage: null, ct).ConfigureAwait(false);
 
         run.Continuation = stretchContinuation;
-        run.Notes.Add(actor.IsWorker
+        run.Notes.Add(note ?? (actor.IsWorker
             ? $"execution was delegated to a Worker (profile '{actor.Profile}'), in its own conversation"
-            : $"the work returned to the Primary (profile '{actor.Profile}')");
+            : $"the work returned to the Primary (profile '{actor.Profile}')"));
 
         return entered;
     }
@@ -98,14 +100,14 @@ public sealed partial class DirectPathRunner
     /// Gives the work back to the Primary in its own conversation after the Worker's report ended its delegation. <paramref name="delta"/> is what a resumed Primary
     /// is told; a fresh one is told the task and its history first.
     /// </summary>
-    private async Task<(Actor Actor, AgentSessionId Session, string Prompt)> ReturnToPrimaryAsync(RunState run, DirectTaskDefinition definition, string delta, CancellationToken ct)
+    private async Task<(Actor Actor, AgentSessionId Session, string Prompt)> ReturnToPrimaryAsync(RunState run, DirectTaskDefinition definition, string delta, CancellationToken ct, string? note = null)
     {
         var actor = ActorFor(run.Snapshot!.Task, definition);
-        var (session, resumed) = await HandOverAsync(run, definition, actor, ct).ConfigureAwait(false);
+        var (session, resumed) = await HandOverAsync(run, definition, actor, ct, note).ConfigureAwait(false);
         var task = run.Snapshot!.Task;
 
         if (resumed)
-            return (actor, session, RolePrompts.WithDirective(actor.Audience, delta));
+            return (actor, session, RolePrompts.WithDirective(actor.Audience, WithWhatAnchor(task, delta)));
 
         var maySignal = CanSignal(actor);
         TryRenderHistory(task, out var history);
@@ -130,7 +132,7 @@ public sealed partial class DirectPathRunner
     /// <summary>The Worker's context packet for the active delegation, over the workspace as it is now.</summary>
     private async Task<string> WorkerPromptAsync(RunState run, DirectTaskDefinition definition, Actor actor, ImplementationState baseline, bool resumed, bool recovering, CancellationToken ct)
     {
-        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var current = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
 
         return RolePrompts.Worker(run.Snapshot!.Task, definition, WorkspaceChanges.Between(baseline, current), resumed, recovering, CanSignal(actor));
     }
@@ -157,33 +159,6 @@ public sealed partial class DirectPathRunner
 
     // ---- delegation ----------------------------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Where the strategy requires delegation, the Primary changes nothing: the workspace must be what it was when the Primary began (or, while new evidence holds
-    /// provisional work, exactly what it was when the evidence was reported). Null when it is.
-    /// </summary>
-    private async Task<DirectRunResult?> TryRefusePrimaryChangesAsync(RunState run, DirectTaskDefinition definition, ImplementationState reference, AgentSessionId session, int turn, CancellationToken ct)
-    {
-        var task = run.Snapshot!.Task;
-        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
-        var changed = task.MayImplement ? WorkspaceChanges.Between(reference, current) : StageViolationPaths(task, WriteAuthority.None, reference, current);
-
-        if (changed.Count == 0)
-            return null;
-
-        run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
-
-        if (task.MayImplement)
-        {
-            return Build(
-                run,
-                DirectRunStatus.ExecutionStrategyViolation,
-                $"primary_changed_workspace: the task's execution strategy is 'delegate execution', so only a Worker changes the workspace, and the Primary did ({ListPaths(changed)})",
-                run.Snapshot);
-        }
-
-        var stage = task.WhatSatisfied ? ProposalStage.How : ProposalStage.What;
-        return Build(run, stage.Violation, WorkBeforeApprovalReason(stage, changed), run.Snapshot);
-    }
 
     /// <summary>A delegation the Primary raised and the controller accepts, not yet recorded: that needs a Worker that started.</summary>
     private sealed record PendingDelegation(string Brief, DelegationReasonCategory Category, string Rationale, int Turn, string PrimarySession);

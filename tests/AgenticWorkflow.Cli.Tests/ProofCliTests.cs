@@ -119,7 +119,7 @@ public sealed class ProofCliTests
     {
         var harness = NewHarness(reviewer: "claude-default");
         using var _ = harness;
-        harness.Factory.Signals!.WhatByTurn[1] = new AgentWhatSignal("Expose the symbol.", "The symbol is present.", "src/ only.", null, null, "It is present.", "No file is named.");
+        harness.Factory.Signals!.WhatByTurn[1] = ScriptedWhat.Signal("Expose the symbol.");
         harness.Factory.Signals.HowByTurn[1] = new AgentHowSignal("One write.", "One owner.", null, null, "Smallest.", null, "Two shapes are plausible.");
 
         await harness.RunAsync("run", "task", "--require", value);

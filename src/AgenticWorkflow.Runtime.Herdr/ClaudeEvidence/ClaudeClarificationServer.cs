@@ -2,12 +2,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Reviews;
 using AgenticWorkflow.Core.Roles;
+using AgenticWorkflow.Core.Specifications;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
@@ -196,12 +198,24 @@ public static class ClaudeClarificationServer
         var proves = new ProveCalls(latestTurnStart);
         var execution = new ExecutionCalls(latestTurnStart);
 
+        long? whatAcceptedAt = null;
+
         while (await stdin.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
+            // The controller may find that the files do not make a WHAT and ask again, in a later turn of this conversation.
+            if (whatAcceptedAt is { } accepted && latestTurnStart?.Invoke() is { } started && started > accepted)
+            {
+                proposed = false;
+                whatAcceptedAt = null;
+            }
+
             var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening);
+
+            if (proposed)
+                whatAcceptedAt ??= DateTime.UtcNow.Ticks;
 
             if (reply is not null)
             {
@@ -442,7 +456,7 @@ public static class ClaudeClarificationServer
             return Text($"The WHAT was not sent: {problem}. Correct it and call the tool again.", isError: true);
 
         if (proposed)
-            return Text("A WHAT was already proposed in this session; propose only one and wait for the decision.", isError: true);
+            return Text("A WHAT was already proposed in this turn; propose only one and wait for the decision.", isError: true);
 
         proposed = true;
 
@@ -1208,31 +1222,67 @@ public static class ClaudeClarificationServer
         return true;
     }
 
-    private static readonly string[] WhatFields = ["objective", "required_behavior", "scope", "constraints", "non_goals", "acceptance_conditions", "rationale"];
+    private static readonly string[] WhatFields = ["base_specs", "summary", "decisions"];
+
+    private static readonly string[] WhatDecisionFields = ["decision", "artifact", "section"];
 
     /// <summary>
-    /// The bounded proposal of a well-formed WHAT call, or the reason it is not one. The bounds are Core's own (<see cref="WhatProposal"/>): the server and the hook
-    /// re-check what Core would refuse, so a proposal that is recorded can always be opened as a gate. Shared with the hook.
+    /// The structured proposal of a well-formed WHAT call, or the reason it is not one: which current specifications the change is relative to, and the bounded
+    /// decision surface a person is asked about. The WHAT itself is in the project's files, which the controller reads; no file content is accepted here. The
+    /// surface's bounds are Core's own (<see cref="WhatDecisionSurface"/>). Shared with the hook.
     /// </summary>
     internal static bool TryReadWhat(JsonElement input, out AgentWhatSignal signal, out string problem)
     {
-        signal = new AgentWhatSignal(string.Empty, string.Empty, string.Empty, null, null, string.Empty, string.Empty);
+        signal = new AgentWhatSignal([], null, []);
 
-        if (!TryReadSections(input, WhatFields, ["constraints", "non_goals"], "WHAT", out var values, out problem))
+        if (!IsObjectOf(input, WhatFields, "the tool input", out problem))
             return false;
+
+        if (!input.TryGetProperty("base_specs", out var bases) || bases.ValueKind != JsonValueKind.Array || bases.GetArrayLength() > WhatArtifactSet.MaxArtifacts)
+        {
+            problem = $"'base_specs' is required and must be a list of at most {WhatArtifactSet.MaxArtifacts} current specification paths (empty for a new capability)";
+            return false;
+        }
+
+        var baseSpecs = new List<string>();
+
+        foreach (var element in bases.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(element.GetString()) || element.GetString()!.Length > SpecificationPaths.MaxLength)
+            {
+                problem = $"every entry of 'base_specs' must be a file path of at most {SpecificationPaths.MaxLength} characters";
+                return false;
+            }
+
+            baseSpecs.Add(element.GetString()!.Trim());
+        }
+
+        if (!TryOptionalText(input, "summary", out var summary, out problem))
+            return false;
+
+        if (!input.TryGetProperty("decisions", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() is 0 or > WhatDecisionSurface.MaxDecisions)
+        {
+            problem = $"'decisions' is required and must list between 1 and {WhatDecisionSurface.MaxDecisions} decisions";
+            return false;
+        }
+
+        var decisions = new List<AgentWhatDecision>();
+
+        foreach (var element in list.EnumerateArray())
+        {
+            if (!IsObjectOf(element, WhatDecisionFields, "every decision", out problem)
+                || !TryField(element, "decision", WhatDecisionSurface.MaxChoiceLength, out var choice, out problem)
+                || !TryField(element, "artifact", SpecificationPaths.MaxLength, out var artifact, out problem)
+                || !TryOptionalText(element, "section", out var section, out problem))
+                return false;
+
+            decisions.Add(new AgentWhatDecision(choice, artifact, section));
+        }
 
         try
         {
-            // Core's own constructor is the one place the bounds live: sections, rationale, total size, control characters.
-            _ = new WhatProposal(
-                values["objective"]!,
-                values["required_behavior"]!,
-                values["scope"]!,
-                values["constraints"],
-                values["non_goals"],
-                values["acceptance_conditions"]!,
-                values["rationale"]!,
-                turn: 1);
+            // Core's own constructors are the one place the bounds live: lengths, total size, control characters, plain paths.
+            _ = new WhatDecisionSurface(summary, decisions.Select(d => new WhatDecision(d.Decision, WhatSets.Normalize(d.Artifact), d.Section)).ToList());
         }
         catch (ArgumentException e)
         {
@@ -1240,15 +1290,41 @@ public static class ClaudeClarificationServer
             return false;
         }
 
-        signal = new AgentWhatSignal(
-            values["objective"]!,
-            values["required_behavior"]!,
-            values["scope"]!,
-            values["constraints"],
-            values["non_goals"],
-            values["acceptance_conditions"]!,
-            values["rationale"]!);
+        signal = new AgentWhatSignal(baseSpecs, summary, decisions);
+        return true;
+    }
 
+    private static bool IsObjectOf(JsonElement input, string[] fields, string what, out string problem)
+    {
+        problem = string.Empty;
+
+        var unexpected = input.ValueKind == JsonValueKind.Object ? input.EnumerateObject().Select(p => p.Name).FirstOrDefault(n => !fields.Contains(n)) : null;
+
+        if (input.ValueKind == JsonValueKind.Object && unexpected is null)
+            return true;
+
+        var accepted = string.Join(", ", fields.Select(f => $"'{f}'"));
+        problem = unexpected is null ? $"{what} must be an object with {accepted}" : $"unexpected field '{unexpected}'; only {accepted} are accepted";
+        return false;
+    }
+
+    /// <summary>Text that may be absent, null or blank, all of which read as null.</summary>
+    private static bool TryOptionalText(JsonElement input, string name, out string? value, out string problem)
+    {
+        value = null;
+        problem = string.Empty;
+
+        if (!input.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
+            return true;
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            problem = $"'{name}' must be text";
+            return false;
+        }
+
+        var text = element.GetString()!.Trim();
+        value = text.Length == 0 ? null : text;
         return true;
     }
 
@@ -1357,29 +1433,50 @@ public static class ClaudeClarificationServer
 
     private static JsonObject WhatToolDefinition()
     {
-        JsonObject Field(string description, int maxLength) => new() { ["type"] = "string", ["description"] = description, ["maxLength"] = maxLength };
+        JsonObject Text(string description, int maxLength) => new() { ["type"] = "string", ["description"] = description, ["maxLength"] = maxLength };
 
         return new JsonObject
         {
             ["name"] = AgentWhatSignal.ToolName,
             ["description"] =
-                "Put the WHAT of this task in front of the person who owns it for approval, before you implement anything: what is to be achieved, stated as intent and externally visible "
-                + "outcomes, never as implementation steps. It is a contract the person approves, not a question: never leave open in it a decision only the person can make; if one is open, "
-                + "ask it first with the " + AgentClarificationSignal.ToolName + " tool and propose the WHAT after the answer. After calling it, stop and wait, and change no file until the proposal is approved.",
+                "Put the WHAT of this task in front of the person who owns it for approval, before anything is implemented. First write it as the project files you were told about "
+                + "(the change's proposal and specification files); then call this to say they are complete. Send no specification text: the controller reads the files. The person approves "
+                + "those files together with the decisions you name. A proposal is a contract a person approves, not a question: if a decision only the person can make is still open, "
+                + "ask it first with the " + AgentClarificationSignal.ToolName + " tool. After calling it, stop and wait, and change no file until the proposal is decided.",
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
                 ["properties"] = new JsonObject
                 {
-                    ["objective"] = Field("What the task is for, in one coherent statement.", WhatProposal.MaxSectionLength),
-                    ["required_behavior"] = Field("The externally visible behavior that must hold when the task is done.", WhatProposal.MaxSectionLength),
-                    ["scope"] = Field("What is in play: the parts of the product or repository the task is about.", WhatProposal.MaxSectionLength),
-                    ["constraints"] = Field("Optional. Limits the result must respect.", WhatProposal.MaxSectionLength),
-                    ["non_goals"] = Field("Optional. What the task deliberately does not do.", WhatProposal.MaxSectionLength),
-                    ["acceptance_conditions"] = Field("The conditions under which the result counts as meeting the requirement.", WhatProposal.MaxSectionLength),
-                    ["rationale"] = Field("Why a human decision on this contract is warranted (what it commits to and why that matters). Never a decision left for the person to make: that is asked first with " + AgentClarificationSignal.ToolName + ".", WhatProposal.MaxRationaleLength),
+                    ["base_specs"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["description"] = "The existing current specification files the change is relative to, as paths from the project root. Empty for a new capability.",
+                        ["maxItems"] = WhatArtifactSet.MaxArtifacts,
+                        ["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = SpecificationPaths.MaxLength },
+                    },
+                    ["summary"] = Text("Optional. What the change is about, in a few sentences.", WhatDecisionSurface.MaxSummaryLength),
+                    ["decisions"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["description"] = $"The material choices that are the person's to make, kept short: at most {WhatDecisionSurface.MaxTotalLength} characters in total with the summary.",
+                        ["minItems"] = 1,
+                        ["maxItems"] = WhatDecisionSurface.MaxDecisions,
+                        ["items"] = new JsonObject
+                        {
+                            ["type"] = "object",
+                            ["properties"] = new JsonObject
+                            {
+                                ["decision"] = Text("The choice, stated so that a person can answer it.", WhatDecisionSurface.MaxChoiceLength),
+                                ["artifact"] = Text("The file of your change, or the declared current specification, that states it.", SpecificationPaths.MaxLength),
+                                ["section"] = Text("Optional. The heading or section of that file.", WhatDecisionSurface.MaxSectionLength),
+                            },
+                            ["required"] = new JsonArray("decision", "artifact"),
+                            ["additionalProperties"] = false,
+                        },
+                    },
                 },
-                ["required"] = new JsonArray("objective", "required_behavior", "scope", "acceptance_conditions", "rationale"),
+                ["required"] = new JsonArray("base_specs", "decisions"),
                 ["additionalProperties"] = false,
             },
         };
@@ -1518,8 +1615,8 @@ public static class ClaudeClarificationServer
         {
             ["name"] = AgentReclassificationSignal.ToolName,
             ["description"] =
-                "Report concrete new evidence you found while working that invalidates an assumption of a stage a person already approved, so the workflow can bring that stage "
-                + "back to the person. Name the earliest stage that must be reconsidered: \"what\" when the intent itself is in question, \"how\" when only the implementation strategy is. "
+                "Report concrete new evidence you found while working that invalidates an assumption of a stage a person already approved, or that shows a person must decide a stage "
+                + "nobody asked for yet, so the workflow can bring that stage to the person. Name the earliest stage that must be considered: \"what\" when the intent itself is in question, \"how\" when only the implementation strategy is. "
                 + "It can only add rigor. After calling it, stop and wait, and change no file until the revised stage is approved.",
             ["inputSchema"] = new JsonObject
             {

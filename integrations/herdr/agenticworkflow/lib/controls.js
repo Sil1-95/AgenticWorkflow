@@ -6,6 +6,7 @@
 import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, canChangeProfile, continueRequest, requestChangesRequest } from "./commands.js";
 import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
 import { profileChoices } from "./roles.js";
+import { approvedGate, approvedProblem, filesProblem, specificationOf, whatSections } from "./specification.js";
 import { blockMarker, missingReasonText, roleLabel, stageLabel } from "./text.js";
 
 /**
@@ -30,7 +31,9 @@ export function decisionPanel(task) {
       break;
     case "what_approval":
       panel.title = "Decide the WHAT";
-      panel.content = whatContent(gate?.what);
+      panel.content = whatSections(task, gate);
+      panel.specification = specificationOf(gate);
+      panel.staleNote = staleNote ?? filesProblem(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("approve", "Approve WHAT", (t) => approveRequest(t), "primary", pending),
@@ -51,6 +54,7 @@ export function decisionPanel(task) {
     case "accept_decision":
       panel.title = noChangeOf(task, gate?.binding?.implementationRevisionId) ? `ACCEPT: ${NO_CHANGE_RESULT.toLowerCase()}` : "ACCEPT the result";
       panel.content = acceptContent(task, gate);
+      panel.specification = specificationOf(approvedGate(task));
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("accept", "Accept", (t) => acceptRequest(t), "primary", pending),
@@ -75,19 +79,6 @@ function action(id, label, build, style, pending) {
 const section = (heading, text) => (text ? { heading, text } : null);
 const compact = (items) => items.filter(Boolean);
 
-function whatContent(w) {
-  if (!w) return [{ heading: "WHAT", text: "The proposal is not available." }];
-  return compact([
-    section("Objective", w.objective),
-    section("Required behavior", w.requiredBehavior),
-    section("Scope", w.scope),
-    section("Constraints", w.constraints),
-    section("Non-goals", w.nonGoals),
-    section("Acceptance conditions", w.acceptanceConditions),
-    section("Rationale", w.rationale),
-  ]);
-}
-
 function howContent(h) {
   if (!h) return [{ heading: "HOW", text: "The proposal is not available." }];
   return compact([
@@ -111,8 +102,10 @@ function verificationText(run, currency) {
 /** What is being accepted: the content that was approved, and the evidence it rests on. */
 function acceptContent(task, gate) {
   const out = [];
-  const what = [...(task.gates ?? [])].reverse().find((g) => g.type === "what" && g.status === "approved");
-  if (what?.what) out.push({ heading: "Approved WHAT", text: `${what.what.objective}\n\n${what.what.requiredBehavior}` });
+  const what = approvedGate(task);
+  if (what) out.push(...whatSections(task, what).map((s) => ({ ...s, heading: `Approved WHAT: ${s.heading}` })));
+  const drifted = approvedProblem(task);
+  if (drifted) out.push({ heading: "Warning: WHAT", text: drifted });
   const how = [...(task.gates ?? [])].reverse().find((g) => g.type === "how" && g.status === "approved");
   if (how?.how) out.push({ heading: "Approved HOW", text: how.how.strategy });
   const v = task.verification;

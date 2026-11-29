@@ -377,7 +377,7 @@ public sealed class TaskStream
     {
         var gate = RequireStage(gateId, GateType.What);
         var decision = Decide(new GateDecision(gateId, GateAction.Approve, null, at), at);
-        CreateSemanticRevision(SemanticChangeKind.HumanWhatApproval, $"The human approved the WHAT at gate {gateId} (content {gate?.What?.ContentHash}).", at);
+        CreateSemanticRevision(SemanticChangeKind.HumanWhatApproval, $"The human approved the WHAT at gate {gateId} (content {gate?.What?.ContentHash}, WHAT set {gate?.What?.Artifacts.Identity}).", at);
 
         return decision;
     }
@@ -426,7 +426,8 @@ public sealed class TaskStream
         ImplementationFingerprint workspace,
         bool provisionalWork,
         DateTimeOffset at,
-        SpecificationStateFingerprint? specification = null)
+        SpecificationStateFingerprint? specification = null,
+        ReclassificationOrigin origin = ReclassificationOrigin.Agent)
     {
         var parent = _state.CurrentSemanticRevision;
         var revisionId = new SemanticRevisionId(_ids.Next());
@@ -443,7 +444,8 @@ public sealed class TaskStream
             workspace,
             provisionalWork,
             _state.GatesInvalidatedBy(stage),
-            specification);
+            specification,
+            origin);
 
         var revision = new SemanticRevision(
             revisionId,

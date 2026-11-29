@@ -22,8 +22,20 @@ internal readonly record struct EncodedPayload(string Kind, int SchemaVersion, s
 /// </summary>
 internal static class EventCodec
 {
-    /// <summary>The payload schema version of every event kind except <c>task_created</c> and <c>verification_recorded</c>.</summary>
+    /// <summary>The payload schema version of every event kind that has no constant of its own here.</summary>
     public const int CurrentPayloadVersion = 1;
+
+    /// <summary>
+    /// <c>implementation_revision_recorded</c> and <c>no_change_reported</c> are written at version 2: an implementation revision identifies the specification
+    /// artifacts beside it, which a reader that does not know of them must not drop.
+    /// </summary>
+    public const int ImplementationPayloadVersion = 2;
+
+    /// <summary><c>gate_opened</c> is written at version 2: a WHAT gate identifies specification files and carries a decision surface instead of the WHAT's text.</summary>
+    public const int GateOpenedPayloadVersion = 2;
+
+    /// <summary><c>reclassification_recorded</c> is written at version 2: it identifies the specification artifacts it was accepted over and who found the reason.</summary>
+    public const int ReclassificationPayloadVersion = 2;
 
     /// <summary><c>task_created</c> is written at version 8: the task, what the human required of it and its execution strategy.</summary>
     public const int TaskCreatedPayloadVersion = 8;
@@ -87,7 +99,7 @@ internal static class EventCodec
         {
             Revision = PayloadMapper.ToDto(e.Revision),
         }),
-        ImplementationRevisionRecorded e => Write(EventKinds.ImplementationRevisionRecorded, new ImplementationRevisionRecordedV1
+        ImplementationRevisionRecorded e => Write(EventKinds.ImplementationRevisionRecorded, new ImplementationRevisionRecordedV2
         {
             Revision = PayloadMapper.ToDto(e.Revision),
         }),
@@ -121,7 +133,7 @@ internal static class EventCodec
         {
             Run = PayloadMapper.ToDto(e.Run),
         }),
-        GateOpened e => Write(EventKinds.GateOpened, new GateOpenedV1
+        GateOpened e => Write(EventKinds.GateOpened, new GateOpenedV2
         {
             Gate = PayloadMapper.ToDto(e.Gate),
         }),
@@ -129,12 +141,12 @@ internal static class EventCodec
         {
             Decision = PayloadMapper.ToDto(e.Decision),
         }),
-        ReclassificationRecorded e => Write(EventKinds.ReclassificationRecorded, new ReclassificationRecordedV1
+        ReclassificationRecorded e => Write(EventKinds.ReclassificationRecorded, new ReclassificationRecordedV2
         {
             Reclassification = PayloadMapper.ToDto(e.Reclassification),
             Revision = PayloadMapper.ToDto(e.Revision),
         }),
-        NoChangeReported e => Write(EventKinds.NoChangeReported, new NoChangeReportedV1
+        NoChangeReported e => Write(EventKinds.NoChangeReported, new NoChangeReportedV2
         {
             Disposition = PayloadMapper.ToDto(e.Disposition),
             Revision = PayloadMapper.ToDto(e.Revision),
@@ -203,7 +215,7 @@ internal static class EventCodec
                     dto.Reason)),
                 EventKinds.SemanticRevisionCreated => Read<SemanticRevisionCreatedV1>(json, dto =>
                     new SemanticRevisionCreated(PayloadMapper.ToDomain(dto.Revision))),
-                EventKinds.ImplementationRevisionRecorded => Read<ImplementationRevisionRecordedV1>(json, dto =>
+                EventKinds.ImplementationRevisionRecorded => Read<ImplementationRevisionRecordedV2>(json, dto =>
                     new ImplementationRevisionRecorded(PayloadMapper.ToDomain(dto.Revision))),
                 EventKinds.RoleBound => Read<RoleBoundV1>(json, dto =>
                     new RoleBound(PayloadMapper.ToDomain(dto.Binding))),
@@ -222,13 +234,13 @@ internal static class EventCodec
                     new PolicyDecisionRecorded(PayloadMapper.ToDomain(dto.Decision))),
                 EventKinds.VerificationRecorded => Read<VerificationRecordedV3>(json, dto =>
                     new VerificationRecorded(PayloadMapper.ToDomain(dto.Run))),
-                EventKinds.GateOpened => Read<GateOpenedV1>(json, dto =>
+                EventKinds.GateOpened => Read<GateOpenedV2>(json, dto =>
                     new GateOpened(PayloadMapper.ToDomain(dto.Gate))),
                 EventKinds.GateDecided => Read<GateDecidedV1>(json, dto =>
                     new GateDecided(PayloadMapper.ToDomain(dto.Decision))),
-                EventKinds.ReclassificationRecorded => Read<ReclassificationRecordedV1>(json, dto =>
+                EventKinds.ReclassificationRecorded => Read<ReclassificationRecordedV2>(json, dto =>
                     new ReclassificationRecorded(PayloadMapper.ToDomain(dto.Reclassification), PayloadMapper.ToDomain(dto.Revision))),
-                EventKinds.NoChangeReported => Read<NoChangeReportedV1>(json, dto =>
+                EventKinds.NoChangeReported => Read<NoChangeReportedV2>(json, dto =>
                     new NoChangeReported(PayloadMapper.ToDomain(dto.Disposition), PayloadMapper.ToDomain(dto.Revision))),
                 EventKinds.ReviewRequested => Read<ReviewRequestedV1>(json, dto =>
                     new ReviewRequested(PayloadMapper.ToDomain(dto.Request))),
@@ -284,6 +296,9 @@ internal static class EventCodec
         {
             EventKinds.TaskCreated => TaskCreatedPayloadVersion,
             EventKinds.VerificationRecorded => VerificationPayloadVersion,
+            EventKinds.ImplementationRevisionRecorded or EventKinds.NoChangeReported => ImplementationPayloadVersion,
+            EventKinds.GateOpened => GateOpenedPayloadVersion,
+            EventKinds.ReclassificationRecorded => ReclassificationPayloadVersion,
             _ => CurrentPayloadVersion,
         };
 

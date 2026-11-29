@@ -235,11 +235,17 @@ public sealed record WorkflowTask
     /// <summary>True when a reclassification added or reopened the HOW stage. See <see cref="WhatEscalated"/>.</summary>
     public bool HowEscalated => Reclassifications.Any(r => r.Stage == ReclassificationStage.How);
 
+    /// <summary>True when this task has a WHAT stage: one was required, new evidence opened one, or one was proposed.</summary>
+    public bool HasWhatStage => WhatRequired || WhatEscalated || LatestWhatGate is not null;
+
     /// <summary>The most recent WHAT gate opened, whatever its status; null if the WHAT stage never opened.</summary>
     public Gate? LatestWhatGate => Gates.LastOrDefault(g => g.Type == GateType.What);
 
     /// <summary>True when the most recent WHAT gate was approved. A later request for changes, or a newer proposal, makes it false again until that one is approved.</summary>
     public bool WhatApproved => LatestWhatGate is { } gate && StatusOf(gate) == GateStatus.Approved;
+
+    /// <summary>The approved WHAT while it stands, or null. Whether the project files still say it is for whoever observes them.</summary>
+    public WhatProposal? ApprovedWhat => WhatApproved ? LatestWhatGate!.What : null;
 
     /// <summary>
     /// True when the WHAT stage asks nothing more before implementation: its latest proposal is approved, or it was neither required nor ever opened. A stage the
