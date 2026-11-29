@@ -117,16 +117,17 @@ public sealed class WorkflowTaskService
     public Task<TaskChange> RecordImplementationRevisionAsync(
         TaskSnapshot basis,
         ImplementationFingerprint fingerprint,
+        SpecificationStateFingerprint? specification = null,
         CancellationToken cancellationToken = default)
-        => MutateAsync(basis, (stream, at) => stream.RecordImplementationRevision(fingerprint, at), cancellationToken);
+        => MutateAsync(basis, (stream, at) => stream.RecordImplementationRevision(fingerprint, at, specification), cancellationToken);
 
     /// <summary>
     /// Records the Primary's conclusion that the task needs no project change, with the implementation revision that identifies the workspace state it is about,
     /// in one append. Core refuses it unless the task is RUNNING and may be implemented, execution is not delegated and the state is unchanged since any
     /// implementation of earlier semantics.
     /// </summary>
-    public Task<TaskChange> ReportNoChangeAsync(TaskSnapshot basis, NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, CancellationToken cancellationToken = default)
-        => MutateAsync(basis, (stream, at) => stream.ReportNoChange(category, rationale, evidence, turn, primarySession, fingerprint, at), cancellationToken);
+    public Task<TaskChange> ReportNoChangeAsync(TaskSnapshot basis, NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, SpecificationStateFingerprint? specification = null, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.ReportNoChange(category, rationale, evidence, turn, primarySession, fingerprint, at, specification), cancellationToken);
 
     public Task<TaskChange> BindRoleAsync(
         TaskSnapshot basis,
@@ -300,8 +301,9 @@ public sealed class WorkflowTaskService
         string? session,
         ImplementationFingerprint workspace,
         bool provisionalWork,
+        SpecificationStateFingerprint? specification = null,
         CancellationToken cancellationToken = default)
-        => MutateAsync(basis, (stream, at) => stream.Reclassify(id, stage, evidence, reason, turn, session, workspace, provisionalWork, at), cancellationToken);
+        => MutateAsync(basis, (stream, at) => stream.Reclassify(id, stage, evidence, reason, turn, session, workspace, provisionalWork, at, specification), cancellationToken);
 
     /// <summary>A fresh review request id.</summary>
     public ReviewRequestId NewReviewRequestId() => new(_ids.Next());

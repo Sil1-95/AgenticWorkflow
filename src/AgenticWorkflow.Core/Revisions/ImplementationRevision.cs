@@ -16,6 +16,19 @@ public sealed record ImplementationFingerprint
 }
 
 /// <summary>
+/// Opaque, externally supplied identity of the exact specification files that were on disk beside an implementation state. A second identity, never part of
+/// <see cref="ImplementationFingerprint"/>: the files may differ while the implementation is the same. Core stores it verbatim and only asks whether two are equal.
+/// </summary>
+public sealed record SpecificationStateFingerprint
+{
+    public SpecificationStateFingerprint(string value) => Value = Guard.NotBlank(value, nameof(value));
+
+    public string Value { get; }
+
+    public override string ToString() => Value;
+}
+
+/// <summary>
 /// An exact implementation state that work or verification refers to. Distinct from
 /// <see cref="SemanticRevision"/>: implementation-only changes (repairs, added tests, refactors) create these
 /// and never a semantic revision. Within a task the lineage is linear: the first has no parent, each later one
@@ -35,7 +48,8 @@ public sealed record ImplementationRevision
         SemanticRevisionId semanticRevisionId,
         ImplementationFingerprint fingerprint,
         ImplementationRevisionId? parentId,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        SpecificationStateFingerprint? specification = null)
     {
         if (parentId == id)
             throw new InvalidRevisionLineageException("An implementation revision cannot be its own parent.");
@@ -46,6 +60,7 @@ public sealed record ImplementationRevision
         Fingerprint = Guard.NotNull(fingerprint, nameof(fingerprint));
         ParentId = parentId;
         CreatedAt = createdAt;
+        Specification = specification;
     }
 
     public ImplementationRevisionId Id { get; }
@@ -60,4 +75,11 @@ public sealed record ImplementationRevision
     public ImplementationRevisionId? ParentId { get; }
 
     public DateTimeOffset CreatedAt { get; }
+
+    /// <summary>The specification files observed with this state, or null for a task that has none listed.</summary>
+    public SpecificationStateFingerprint? Specification { get; }
+
+    /// <summary>True when the two record exactly the same observed state: the same implementation beside the same specification files.</summary>
+    public bool IsSameStateAs(ImplementationRevision other)
+        => Fingerprint == Guard.NotNull(other, nameof(other)).Fingerprint && Specification == other.Specification;
 }

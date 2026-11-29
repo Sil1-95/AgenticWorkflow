@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 using AgenticWorkflow.Runtime.Herdr.Pi;
@@ -42,7 +43,7 @@ public sealed class PiExtensionTests : IDisposable
           on: (event, handler) => { (handlers[event] ??= []).push(handler); },
           getThinkingLevel: () => sc.thinking,
         };
-        const context = (session) => ({ sessionManager: { getSessionId: () => session }, model: sc.model, cwd: dir, abort: () => { aborts++; } });
+        const context = (session) => ({ sessionManager: { getSessionId: () => session }, model: sc.model, cwd: sc.cwd ?? dir, abort: () => { aborts++; } });
         const module = await import(pathToFileURL(dir + "/aw-pi-extension.mjs").href);
         module.default(pi);
         await handlers.session_start[0]({}, context(sc.session));
@@ -175,11 +176,43 @@ public sealed class PiExtensionTests : IDisposable
 
         Assert.Equal([false, false, false, false, false, false, false], Refused(open));
 
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
         using var locked = await RunAsync(channel, ToolCalls(channel));
 
         Assert.Equal([true, true, true, true, false, false, false], Refused(locked));
         Assert.Contains("request_prove", locked.RootElement.GetProperty("refusals")[0].GetString());
+    }
+
+    [NodeFact]
+    public async Task A_pi_session_locked_to_specification_authoring_may_write_the_active_changes_artifacts_with_its_file_tools_only()
+    {
+        using var channel = GuardedChannel();
+        channel.SetWriteAuthority(WriteAuthority.SpecificationAuthoring(new SpecificationLayout(activeChange: "add-login")));
+        const string proposal = "openspec/changes/add-login/proposal.md";
+        var workspace = Path.Combine(_root, "workspace");
+
+        var scenario = new
+        {
+            session = channel.SessionId,
+            cwd = workspace,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = Array.Empty<string>(),
+            results = Array.Empty<object>(),
+            calls = new object[]
+            {
+                new { tool = "write", input = new { path = proposal, content = "x" } },
+                new { tool = "edit", input = new { path = Path.Combine(workspace, "openspec", "changes", "add-login", "tasks.md") } },
+                new { tool = "write", input = new { path = "openspec/specs/auth/spec.md", content = "x" } },
+                new { tool = "edit", input = new { path = "a.txt" } },
+                new { tool = "write", input = new { path = "@" + proposal, content = "x" } },
+                new { tool = "bash", input = new { command = $"echo x > {proposal}" } },
+            },
+        };
+
+        using var result = await RunAsync(channel, scenario);
+
+        Assert.Equal([false, false, true, true, true, true], Refused(result));
     }
 
     private async Task LoseTheHookAsync(ClaudeEvidenceChannel channel)
@@ -194,7 +227,7 @@ public sealed class PiExtensionTests : IDisposable
     public async Task A_locked_pi_session_whose_check_cannot_run_refuses_everything()
     {
         using var channel = GuardedChannel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
         await LoseTheHookAsync(channel);
 
         using var result = await RunAsync(channel, ToolCalls(channel));

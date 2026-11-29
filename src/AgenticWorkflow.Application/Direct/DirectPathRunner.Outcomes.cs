@@ -13,21 +13,21 @@ public sealed partial class DirectPathRunner
         => _guard is { } guard && guard.CanGuard(actor.Profile, actor.Purpose);
 
     /// <summary>
-    /// Tells the runtime, before every turn of the Primary, whether it may change the project in it. A turn that must be locked is never sent without the lock.
-    /// A Worker is never locked: no delegation exists while the Proof Contract it would work against is missing.
+    /// Tells the runtime, before every turn of the Primary, what it may change in it. A turn that must be locked is never sent without the lock. A Worker is never
+    /// locked: no delegation exists while the Proof Contract it would work against is missing.
     /// </summary>
-    private async Task ApplyImplementationLockAsync(RunState run, Actor actor, AgentSessionId session, bool locked, CancellationToken ct)
+    private async Task ApplyImplementationLockAsync(RunState run, Actor actor, AgentSessionId session, WriteAuthority authority, CancellationToken ct)
     {
         if (actor.IsWorker)
             return;
 
         if (CanGuard(actor))
         {
-            await _guard!.SetImplementationLockedAsync(session, locked, ct).ConfigureAwait(false);
+            await _guard!.SetWriteAuthorityAsync(session, authority, ct).ConfigureAwait(false);
             return;
         }
 
-        if (locked)
+        if (!authority.IsImplementation)
         {
             throw new RunStop(
                 DirectRunStatus.ExecutionFailure,
@@ -37,16 +37,16 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// The second line of defence behind the harness's own refusal: a turn that was locked must leave the project as it found it, whether or not it also
-    /// submitted the contract. Nothing is reverted or recorded as implemented. Null when the project is unchanged, or while a stage is unapproved (the stage's
+    /// The second line of defence behind the harness's own refusal: a turn that was locked must have changed nothing beyond <paramref name="authority"/>, whether
+    /// or not it also submitted the contract. Nothing is reverted or recorded as implemented. Null when it did not, or while a stage is unapproved (the stage's
     /// own rule judges that turn).
     /// </summary>
-    private async Task<DirectRunResult?> TryRefuseWorkBeforeContractAsync(RunState run, DirectTaskDefinition definition, ImplementationState before, AgentSessionId session, int turn, CancellationToken ct)
+    private async Task<DirectRunResult?> TryRefuseWorkBeforeContractAsync(RunState run, DirectTaskDefinition definition, WriteAuthority authority, ImplementationState before, AgentSessionId session, int turn, CancellationToken ct)
     {
         if (!run.Snapshot!.Task.MayImplement)
             return null;
 
-        var changed = DifferingPaths(before, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
+        var changed = WorkspaceChanges.Beyond(authority, before, await ObserveAsync(definition, ct).ConfigureAwait(false));
         if (changed.Count == 0)
             return null;
 
@@ -66,25 +66,18 @@ public sealed partial class DirectPathRunner
             : await ReadSignalsAsync(run, "agent no-change reports", () => support.Signals.CollectNoChangeReportsAsync(session, turnNumber, ct)).ConfigureAwait(false);
 
     /// <summary>
-    /// The state the project has when nothing was implemented under the current semantics: what an earlier revision left, or, when none ever recorded an
-    /// implementation, the state this stretch of work began with.
-    /// </summary>
-    private static ImplementationFingerprint UnimplementedState(WorkflowTask task, ImplementationState baseline)
-        => task.LatestImplementationOfEarlierSemantics?.Fingerprint ?? baseline.Fingerprint;
-
-    /// <summary>
     /// Records the Primary's no-change conclusion over exactly <paramref name="current"/>, when it holds: the controller checks what it can (the state, the
     /// authority, the bounds) and leaves the meaning to the Primary and to any reviewer, prover or person who judges it. Returns why nothing was recorded, or
     /// null when it was.
     /// </summary>
-    private async Task<string?> TryRecordNoChangeAsync(RunState run, AgentNoChangeSignal report, ImplementationState baseline, ImplementationState current, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
+    private async Task<string?> TryRecordNoChangeAsync(RunState run, DirectTaskDefinition definition, AgentNoChangeSignal report, ImplementationState baseline, ImplementationState current, AgentSessionId session, AgentTurnNumber turnNumber, CancellationToken ct)
     {
         var task = run.Snapshot!.Task;
 
         if (task.NoChangeRefusal() is { } refusal)
             return refusal;
 
-        if (current.Fingerprint != UnimplementedState(task, baseline))
+        if (!IsUnimplemented(task, definition, baseline, current))
             return "the project differs from the state the task started from, so it was changed";
 
         if (!Enum.IsDefined(report.Category))
@@ -95,7 +88,7 @@ public sealed partial class DirectPathRunner
 
         run.Snapshot = await CommitAsync(
             run,
-            () => _tasks.ReportNoChangeAsync(run.Snapshot!, report.Category, report.Rationale, report.Evidence, turnNumber.Value, run.Identities[session], current.Fingerprint, ct)).ConfigureAwait(false);
+            () => _tasks.ReportNoChangeAsync(run.Snapshot!, report.Category, report.Rationale, report.Evidence, turnNumber.Value, run.Identities[session], current.Fingerprint, current.SpecificationIdentity, ct)).ConfigureAwait(false);
 
         run.Notes.Add("the Primary concluded that no project change is required; the unchanged project goes to verification and is judged as the task's result");
         return null;

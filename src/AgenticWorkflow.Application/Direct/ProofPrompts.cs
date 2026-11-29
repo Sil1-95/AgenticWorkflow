@@ -168,10 +168,17 @@ internal static class ProofPrompts
     /// A turn's message while the project is locked for want of a Proof Contract. A task whose stages are still unapproved may change nothing anyway, and is told
     /// about the contract when they are settled.
     /// </summary>
-    public static string WithLockNote(WorkflowTask task, string prompt)
-        => task.MayImplement
-            ? $"{prompt}{Environment.NewLine}{Environment.NewLine}Changes are locked: no file can be created, edited or deleted until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. Inspect what you need, then call it."
-            : prompt;
+    public static string WithLockNote(WorkflowTask task, WriteAuthority authority, string prompt)
+    {
+        if (!task.MayImplement)
+            return prompt;
+
+        var locked = authority.Authoring is { } layout
+            ? $"Changes are locked until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. The one exception: your file tools may create or edit the specification artifacts of the change `{layout.ActiveChange}` (proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md under {layout.Root}/changes/{layout.ActiveChange}/)."
+            : $"Changes are locked: no file can be created, edited or deleted until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics.";
+
+        return $"{prompt}{Environment.NewLine}{Environment.NewLine}{locked} Inspect what you need, then call it.";
+    }
 
     /// <summary>The turn sent once the Proof Contract of a locked task is recorded.</summary>
     internal static string ContractRecorded(PromptAudience audience)

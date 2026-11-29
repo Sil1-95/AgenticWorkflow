@@ -92,6 +92,32 @@ public sealed class ReclassificationPersistenceTests : IDisposable
         Assert.Null(replayed.ActiveReclassification);
     }
 
+    [Theory]
+    [InlineData("spec:one")]
+    [InlineData(null)]
+    public async Task The_specification_identity_beside_each_state_is_kept_and_written_only_where_there_is_one(string? identity)
+    {
+        var specification = identity is null ? null : new SpecificationStateFingerprint(identity);
+        var stream = TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, true);
+        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(), At(1));
+        stream.ApproveHow(how.Id, At(2));
+        stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(4), specification);
+        stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "A hidden budget.", "The strategy cannot meet it.", 3, "session-1", new ImplementationFingerprint("tree:1"), false, At(7), specification);
+        await SeedAsync(stream);
+
+        var replayed = (await LoadAndReplayAsync(await _db.OpenStoreAsync(), TaskOne)).State;
+
+        Assert.Equal(stream.State, replayed);
+        Assert.Equal(specification, replayed.ImplementationRevisions.Single().Specification);
+        Assert.Equal(specification, replayed.Reclassifications.Single().Specification);
+        Assert.Equal(
+            identity is null ? 0 : 2,
+            _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE payload_json LIKE '%\"specification\":\"spec:one\"%'"));
+        Assert.Equal(
+            identity is null ? 0 : 2,
+            _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE payload_json LIKE '%\"specification\":%'"));
+    }
+
     [Fact]
     public async Task A_reclassification_row_missing_a_member_or_with_an_unknown_stage_is_corruption()
     {

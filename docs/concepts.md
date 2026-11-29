@@ -45,6 +45,12 @@ While a task requires PROVE and has no Proof Contract for its current semantic r
 A runtime that cannot lock a session is refused for such a task, and a session whose hooks or extension do not run is ended before it is given any work
 ([the tool guard](claude-code.md#the-tool-guard)).
 
+## Specification artifacts
+
+AgenticWorkflow can tell a project's specification files (the OpenSpec layout: current specifications, and the proposal, design, tasks and specification deltas of one active change) from its
+implementation, so that before implementation is permitted a Primary could write the active change's files and nothing else. No command or setting turns this on yet, so for every task you can start today
+the rules above and the stages' own apply unchanged: see [write authority](architecture.md#write-authority-and-specification-artifacts).
+
 ## When nothing changes
 
 An unchanged workspace is never a result by itself, even when every check passes. If the request is already satisfied, or needs no project change, the Primary says so with
@@ -146,9 +152,9 @@ Completion is derived from controller evidence, never from the agent's words:
 * Every check records who produced the evidence and why it was reused or re-run.
 * The controller checks the writable and protected **scope** against the baseline it recorded. A change to a protected path, a change outside the writable scope or a moved Git `HEAD`
   fails verification. The agent gets a repair turn, and the task cannot complete while the change stands; if it remains after the last permitted turn, the task is blocked.
-* Scope is not a filesystem sandbox: nothing stops the write. The check reads what Git reports, so it does not see ignored files (`.aw` excepted), files outside the repository, or what
-  changes inside `.git` without moving `HEAD`. A Git submodule is observed only as a whole: once it counts as changed, further changes inside it are not distinguished, and untracked files
-  alone do not make it count as changed.
+* Scope is not a filesystem sandbox: nothing stops the write. The check reads what Git reports, plus, on Windows, a tracked file or directory renamed by case alone, which Git may not report. It
+  does not see ignored files (`.aw` excepted), files outside the repository, or what changes inside `.git` without moving `HEAD`. A Git submodule is observed only as a whole: once it counts as
+  changed, further changes inside it are not distinguished, and untracked files alone do not make it count as changed.
 * Completion needs passing controller checks and a current verification of the final working tree.
 * A `custom` project may define no check. Its verification is then *unavailable*, never passed, and only your ACCEPT can complete a task
   ([configuration.md](configuration.md#no-predefined-checks)).

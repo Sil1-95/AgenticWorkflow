@@ -197,15 +197,15 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     /// <summary>True when this session was launched so that it can be locked against changes.</summary>
     public bool IsGuarded => _guard;
 
-    /// <summary>Locks or unlocks the session for every tool it asks about from now on. Only for a guarded session.</summary>
-    public void SetImplementationLocked(bool locked)
+    /// <summary>Holds the session to <paramref name="authority"/> for every tool it asks about from now on. Only for a guarded session.</summary>
+    public void SetWriteAuthority(WriteAuthority authority)
     {
         ThrowIfDisposed();
 
         if (!_guard)
             throw new InvalidOperationException("This session was not launched with a lock.");
 
-        ImplementationLock.Set(_directory, locked);
+        ImplementationLock.Set(_directory, authority);
     }
 
     /// <summary>The Claude session id the session must be launched with.</summary>

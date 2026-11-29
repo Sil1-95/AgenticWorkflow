@@ -95,7 +95,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_session_is_refused_every_tool_that_is_not_known_to_change_nothing(string tool)
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         AssertRefused(Ask(channel, tool, new { file_path = Path.Combine(_workspace, "a.cs"), content = "x" }));
     }
@@ -113,7 +113,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_session_may_read_search_and_use_the_workflow_tools_and_the_hook_grants_nothing(string tool)
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         // nothing printed: the call goes on to the harness's ordinary permission handling, which this hook never overrides
         Assert.Empty(Ask(channel, tool));
@@ -126,10 +126,10 @@ public sealed class ToolGuardTests : IDisposable
 
         Assert.Empty(Ask(channel, "Write"));
 
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
         AssertRefused(Ask(channel, "Write"));
 
-        channel.SetImplementationLocked(false);
+        channel.SetWriteAuthority(WriteAuthority.Implementation);
         Assert.Empty(Ask(channel, "Write"));
         Assert.Empty(Ask(channel, "Bash", new { command = "rm -rf src" }));
     }
@@ -139,7 +139,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel();
 
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         Assert.Single(Directory.EnumerateFiles(channel.Directory, "implementation.lock"));
         Assert.Empty(Directory.EnumerateFileSystemEntries(_workspace));
@@ -154,7 +154,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_session_may_inspect_with_one_plain_command_or_run_a_configured_check(string tool, string command)
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         Assert.Empty(Ask(channel, tool, new { command }));
     }
@@ -177,7 +177,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_session_is_refused_any_command_that_is_not_recognised_as_harmless(string tool, string command)
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         AssertRefused(Ask(channel, tool, new { command }));
     }
@@ -186,7 +186,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_configured_check_is_allowed_only_in_its_own_directory()
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         AssertRefused(Ask(channel, "Bash", new { command = "dotnet test" }, cwd: _root));
     }
@@ -201,7 +201,7 @@ public sealed class ToolGuardTests : IDisposable
     public void Whatever_cannot_be_judged_while_locked_is_refused(string payload)
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         AssertRefused(AskRaw(channel, payload));
     }
@@ -210,7 +210,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_shell_command_whose_channel_configuration_is_unreadable_is_refused()
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
         File.WriteAllText(Path.Combine(channel.Directory, ClaudeEvidenceFormat.ConfigFile), "{ broken");
 
         AssertRefused(Ask(channel, "Bash", new { command = "git status" }));
@@ -232,7 +232,7 @@ public sealed class ToolGuardTests : IDisposable
 
         Assert.Equal("Bash|PowerShell|Monitor", asked.GetProperty("matcher").GetString());
         Assert.False(plain.IsGuarded);
-        Assert.ThrowsAny<Exception>(() => plain.SetImplementationLocked(true));
+        Assert.ThrowsAny<Exception>(() => plain.SetWriteAuthority(WriteAuthority.None));
     }
 
     [Theory]
@@ -326,7 +326,7 @@ public sealed class ToolGuardTests : IDisposable
 
         // A locked session is told the same, not about its lock: unlocking would not allow it.
         using var locked = Channel();
-        locked.SetImplementationLocked(true);
+        locked.SetWriteAuthority(WriteAuthority.None);
         AssertRefusedAsAPersonsOperation(Ask(locked, "Bash", new { command }));
     }
 
@@ -388,7 +388,7 @@ public sealed class ToolGuardTests : IDisposable
     public void A_locked_session_is_refused_a_monitor_even_for_a_harmless_command_because_it_runs_on()
     {
         using var channel = Channel();
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
 
         AssertRefused(Ask(channel, "Monitor", new { command = "git status" }));
     }
@@ -464,7 +464,7 @@ public sealed class ToolGuardTests : IDisposable
         Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => AssertProhibited(Ask(channel, tool, new { command }), operation));
 
         using var locked = Channel();
-        locked.SetImplementationLocked(true);
+        locked.SetWriteAuthority(WriteAuthority.None);
         AssertProhibited(Ask(locked, "PowerShell", new { command }), operation);
     }
 
@@ -571,7 +571,7 @@ public sealed class ToolGuardTests : IDisposable
         Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => Assert.Empty(Ask(channel, tool, new { command })));
 
         using var locked = Channel();
-        locked.SetImplementationLocked(true);
+        locked.SetWriteAuthority(WriteAuthority.None);
         Assert.Empty(Ask(locked, "Bash", new { command }));
     }
 
@@ -651,7 +651,7 @@ public sealed class ToolGuardTests : IDisposable
         Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => AssertUnsupportedGit(Ask(channel, tool, new { command })));
 
         using var locked = Channel();
-        locked.SetImplementationLocked(true);
+        locked.SetWriteAuthority(WriteAuthority.None);
         AssertUnsupportedGit(Ask(locked, "Bash", new { command }));
 
         // It holds for an agent left at rest in its terminal too, whose channel is gone.
@@ -802,7 +802,7 @@ public sealed class ToolGuardTests : IDisposable
 
         Assert.Empty(await Observe(channel, ClaudeEvidenceFormat.ProveRequestToolFullName, contract));
 
-        channel.SetImplementationLocked(true);
+        channel.SetWriteAuthority(WriteAuthority.None);
         Assert.Contains("\"continue\":false", await Observe(channel, ClaudeEvidenceFormat.ProveRequestToolFullName, contract), StringComparison.Ordinal);
     }
 }

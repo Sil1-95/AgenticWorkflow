@@ -45,6 +45,10 @@ internal sealed class ImplementationRevisionDto
     [JsonPropertyName("fingerprint")]
     public required string Fingerprint { get; init; }
 
+    [JsonPropertyName("specification")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Specification { get; init; }
+
     [JsonPropertyName("parent_id")]
     public string? ParentId { get; init; }
 
@@ -541,6 +545,10 @@ internal sealed class ReclassificationDto
 
     [JsonPropertyName("workspace")]
     public required string Workspace { get; init; }
+
+    [JsonPropertyName("specification")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Specification { get; init; }
 
     [JsonPropertyName("provisional_work")]
     public required bool ProvisionalWork { get; init; }

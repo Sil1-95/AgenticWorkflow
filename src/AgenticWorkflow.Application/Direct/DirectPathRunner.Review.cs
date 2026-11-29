@@ -143,8 +143,8 @@ public sealed partial class DirectPathRunner
         }
 
         var task = run.Snapshot!.Task;
-        var before = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
-        var changed = DifferingPaths(runBaseline, before);
+        var before = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var changed = WorkspaceChanges.Between(runBaseline, before);
         var prompt = ReviewPrompts.Reviewer(task, definition, changed);
 
         var request = new AgentSessionRequest(reviewerProfile, definition.WorkspacePath, $"review {run.TaskId} round {task.Reviews.Length + 1}")
@@ -174,10 +174,10 @@ public sealed partial class DirectPathRunner
             active.Stop();
 
             // Read-only is checked, never assumed: the workspace must be exactly what it was when the reviewer started.
-            var after = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
-            if (after.Fingerprint != before.Fingerprint)
+            var after = await ObserveAsync(definition, ct).ConfigureAwait(false);
+            if (WorkspaceChanges.Any(before, after))
             {
-                var paths = DifferingPaths(before, after);
+                var paths = WorkspaceChanges.Between(before, after);
 
                 return new ReviewStep(Build(
                     run,

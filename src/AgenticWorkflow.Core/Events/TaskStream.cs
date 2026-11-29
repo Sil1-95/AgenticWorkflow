@@ -138,7 +138,7 @@ public sealed class TaskStream
     /// Records the next exact implementation state (child of the current one, if any) and makes it current.
     /// It is bound to the task's current semantic revision.
     /// </summary>
-    public ImplementationRevision RecordImplementationRevision(ImplementationFingerprint fingerprint, DateTimeOffset at)
+    public ImplementationRevision RecordImplementationRevision(ImplementationFingerprint fingerprint, DateTimeOffset at, SpecificationStateFingerprint? specification = null)
     {
         var revision = new ImplementationRevision(
             new ImplementationRevisionId(_ids.Next()),
@@ -146,7 +146,8 @@ public sealed class TaskStream
             _state.CurrentSemanticRevisionId,
             fingerprint,
             _state.CurrentImplementationRevisionId,
-            at);
+            at,
+            specification);
 
         Commit(new ImplementationRevisionRecorded(revision), at);
         return revision;
@@ -159,7 +160,7 @@ public sealed class TaskStream
     /// under this revision when the strategy requires delegation), <paramref name="primarySession"/> is a recorded instance of the Primary, and the state equals the
     /// latest implementation recorded under an earlier revision, when there is one.
     /// </summary>
-    public NoChangeDisposition ReportNoChange(NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, DateTimeOffset at)
+    public NoChangeDisposition ReportNoChange(NoChangeCategory category, string rationale, string evidence, int turn, string primarySession, ImplementationFingerprint fingerprint, DateTimeOffset at, SpecificationStateFingerprint? specification = null)
     {
         var primary = _state.PrimaryBinding ?? throw new InvalidNoChangeException("The task has no Primary bound.");
         var revision = new ImplementationRevision(
@@ -168,7 +169,8 @@ public sealed class TaskStream
             _state.CurrentSemanticRevisionId,
             fingerprint,
             _state.CurrentImplementationRevisionId,
-            at);
+            at,
+            specification);
         var disposition = new NoChangeDisposition(category, rationale, evidence, turn, primary.Profile.Id, primarySession, _state.CurrentSemanticRevisionId, revision.Id);
 
         Commit(new NoChangeReported(disposition, revision), at);
@@ -423,7 +425,8 @@ public sealed class TaskStream
         string? session,
         ImplementationFingerprint workspace,
         bool provisionalWork,
-        DateTimeOffset at)
+        DateTimeOffset at,
+        SpecificationStateFingerprint? specification = null)
     {
         var parent = _state.CurrentSemanticRevision;
         var revisionId = new SemanticRevisionId(_ids.Next());
@@ -439,7 +442,8 @@ public sealed class TaskStream
             revisionId,
             workspace,
             provisionalWork,
-            _state.GatesInvalidatedBy(stage));
+            _state.GatesInvalidatedBy(stage),
+            specification);
 
         var revision = new SemanticRevision(
             revisionId,

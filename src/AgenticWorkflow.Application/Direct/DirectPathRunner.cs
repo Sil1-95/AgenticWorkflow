@@ -58,7 +58,8 @@ public sealed record DirectRunOptions
 /// </para>
 /// <para>
 /// Two things a turn can never do by itself: change the project while a required Proof Contract does not exist (the session is locked through
-/// <see cref="IImplementationGuard"/> before the turn is sent, and the workspace is checked after it), and count an unchanged project as the work, which takes
+/// <see cref="IImplementationGuard"/> before the turn is sent, and the workspace is checked after it; the one exception to both is the specification authoring a
+/// caller selected, <see cref="DirectTaskDefinition.Specification"/>), and count an unchanged project as the work, which takes
 /// the Primary's explicit no-change conclusion. A turn that ends silently with nothing changed is reminded once and then ends the run
 /// (<see cref="DirectRunStatus.UnchangedWithoutConclusion"/>).
 /// </para>
@@ -335,6 +336,26 @@ public sealed partial class DirectPathRunner
         if (Validate(snapshot.Task, definition) is { } rejection)
             return Build(run, DirectRunStatus.Rejected, rejection, snapshot);
 
+        // Writes to specification artifacts that cannot be listed could not be judged, so such a task is not started.
+        if (definition.Specification is not null && _workspace is not IWorkspaceStateProvider)
+        {
+            return Build(
+                run,
+                DirectRunStatus.Rejected,
+                "specification_unavailable: the task has a specification layout, but this workspace provider cannot list its artifacts, so no write to them could be judged",
+                snapshot);
+        }
+
+        // A kept baseline that does not list the artifacts this task is judged by could not show what was written since it was taken.
+        if (stretchBaseline is not null && !WorkspaceChanges.ListsSelection(stretchBaseline, definition.Specification))
+        {
+            return Build(
+                run,
+                DirectRunStatus.Rejected,
+                "specification_baseline_unavailable: the workspace baseline kept for this continuation does not list the specification artifacts of the task's layout, so no write to them could be judged",
+                snapshot);
+        }
+
         PendingHumanInput? humanInput = null;
         if (stretch != Stretch.Initial)
         {
@@ -347,7 +368,7 @@ public sealed partial class DirectPathRunner
         var actor = ActorFor(snapshot.Task, definition);
 
         // ---- 2. baseline of the workspace, then one conversation at a time ------------------------------------
-        var baseline = stretchBaseline ?? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+        var baseline = stretchBaseline ?? await ObserveAsync(definition, ct).ConfigureAwait(false);
 
         // Where implementation must wait for a Proof Contract, the Primary needs a way to submit it and the runtime a way to hold it back until then.
         if (!actor.IsWorker && snapshot.Task.IsProofContractMissing && !(CanSignal(actor) && CanGuard(actor)))
@@ -450,7 +471,7 @@ public sealed partial class DirectPathRunner
 
         // The state a stage must leave untouched. A Primary that works after a Worker did is judged against the workspace as it found it.
         var untouched = !actor.IsWorker && !run.Snapshot!.Task.Delegations.IsEmpty
-            ? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false)
+            ? await ObserveAsync(definition, ct).ConfigureAwait(false)
             : baseline;
 
         // The first delegation of a semantic revision does not use up a turn of the work: it adds back the turn it took. A repeated one does, so that work handed
@@ -460,16 +481,17 @@ public sealed partial class DirectPathRunner
         // ---- 3. the loop ----------------------------------------------------------------------------------------
         for (var turn = 1; turn <= limit; turn++)
         {
-            // A turn sent while a required Proof Contract is missing may read, diagnose and bind the contract; it may change nothing.
+            // A turn sent while a required Proof Contract is missing may read, diagnose and bind the contract; it may change only what may be written before implementation.
             var locked = !actor.IsWorker && run.Snapshot!.Task.IsProofContractMissing;
-            await ApplyImplementationLockAsync(run, actor, session, locked, ct).ConfigureAwait(false);
-            var beforeLockedTurn = locked ? await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false) : null;
+            var authority = locked ? AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor) : WriteAuthority.Implementation;
+            await ApplyImplementationLockAsync(run, actor, session, authority, ct).ConfigureAwait(false);
+            var beforeLockedTurn = locked ? await ObserveAsync(definition, ct).ConfigureAwait(false) : null;
 
             await BeginEvidenceWindowAsync(session, run, ct).ConfigureAwait(false);
 
             // What is known if this fails: before the send returns, the turn may or may not have reached the agent; after it, the turn was submitted.
             run.Phase = Phases.Sending;
-            var turnNumber = await _runtime.SendTurnAsync(session, locked ? ProofPrompts.WithLockNote(run.Snapshot!.Task, prompt) : prompt, ct).ConfigureAwait(false);
+            var turnNumber = await _runtime.SendTurnAsync(session, locked ? ProofPrompts.WithLockNote(run.Snapshot!.Task, authority, prompt) : prompt, ct).ConfigureAwait(false);
 
             run.Phase = Phases.Waiting;
             var outcome = await _runtime.WaitForTurnAsync(session, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);
@@ -500,7 +522,7 @@ public sealed partial class DirectPathRunner
                 if (actor.MustDelegate && await TryRefusePrimaryChangesAsync(run, definition, untouched, session, turn, ct).ConfigureAwait(false) is { } changedByPrimary)
                     return changedByPrimary;
 
-                if (beforeLockedTurn is not null && await TryRefuseWorkBeforeContractAsync(run, definition, beforeLockedTurn, session, turn, ct).ConfigureAwait(false) is { } beforeContract)
+                if (beforeLockedTurn is not null && await TryRefuseWorkBeforeContractAsync(run, definition, authority, beforeLockedTurn, session, turn, ct).ConfigureAwait(false) is { } beforeContract)
                     return beforeContract;
 
                 if (await TryDelegateAsync(run, actor, definition, session, turnNumber, turn, ct).ConfigureAwait(false) is { } delegation)
@@ -553,7 +575,7 @@ public sealed partial class DirectPathRunner
                 }
 
                 (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReturned(run.Snapshot!.Task.Delegations[^1].Handback!), ct).ConfigureAwait(false);
-                untouched = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+                untouched = await ObserveAsync(definition, ct).ConfigureAwait(false);
                 snapshot = run.Snapshot!;
                 continue;
             }
@@ -581,7 +603,7 @@ public sealed partial class DirectPathRunner
                 if (actor.IsWorker)
                 {
                     (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1]), ct).ConfigureAwait(false);
-                    untouched = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+                    untouched = await ObserveAsync(definition, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
                 }
 
@@ -619,8 +641,8 @@ public sealed partial class DirectPathRunner
                 }
             }
 
-            // Stop before implementation: while a pre-implementation stage is unsatisfied no implementation may exist. A turn that ended without a proposal
-            // either changed the workspace (a violation, refused) or changed nothing (reminded once per remaining turn). Nothing is recorded as implemented either way.
+            // Stop before implementation: while a pre-implementation stage is unsatisfied no implementation may exist. A turn that ended without a proposal either
+            // changed more than may be written now (a violation, refused) or did not (reminded once per remaining turn). Nothing is recorded as implemented either way.
             // The stages are ordered: the WHAT first, and only then the HOW.
             if (!snapshot.Task.MayImplement)
             {
@@ -628,7 +650,7 @@ public sealed partial class DirectPathRunner
 
                 run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
-                var changedBefore = StageViolationPaths(snapshot.Task, untouched, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
+                var changedBefore = StageViolationPaths(snapshot.Task, AuthorityBeforeImplementation(snapshot.Task, definition, actor), untouched, await ObserveAsync(definition, ct).ConfigureAwait(false));
                 if (changedBefore.Count > 0)
                     return Build(run, stage.Violation, WorkBeforeApprovalReason(stage, changedBefore), snapshot);
 
@@ -660,9 +682,9 @@ public sealed partial class DirectPathRunner
                 var refusal = snapshot.Task.NoChangeRefusal();
 
                 if (conclusions.Count == 1 && refusal is null)
-                    current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+                    current = await ObserveAsync(definition, ct).ConfigureAwait(false);
 
-                if (current is null || current.Fingerprint != UnimplementedState(snapshot.Task, baseline))
+                if (current is null || !IsUnimplemented(snapshot.Task, definition, baseline, current))
                 {
                     run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
@@ -683,11 +705,11 @@ public sealed partial class DirectPathRunner
             var observed = await CollectEvidenceAsync(session, run, ct).ConfigureAwait(false);
 
             // scope observation + exact fingerprint
-            current ??= await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+            current ??= await ObserveAsync(definition, ct).ConfigureAwait(false);
             var violations = ObserveScope(definition.Scope, baseline, current);
 
             var noChangeProblem = conclusions.Count == 1
-                ? await TryRecordNoChangeAsync(run, conclusions[0], baseline, current, session, turnNumber, ct).ConfigureAwait(false)
+                ? await TryRecordNoChangeAsync(run, definition, conclusions[0], baseline, current, session, turnNumber, ct).ConfigureAwait(false)
                 : null;
 
             if (noChangeProblem is not null)
@@ -698,11 +720,11 @@ public sealed partial class DirectPathRunner
             // The implementation revision (bound to the current semantic revision by Core), unless the recorded conclusion already identifies this state. A
             // recorded state of the current semantics that was left as it is (a repair turn that disputes a finding) is simply verified again.
             var concluded = conclusions.Count == 1 && noChangeProblem is null;
-            var alreadyRecorded = snapshot.Task.IsImplementationCurrent && snapshot.Task.CurrentImplementationRevision!.Fingerprint == current.Fingerprint;
+            var alreadyRecorded = snapshot.Task.IsImplementationCurrent && WorkspaceChanges.IsAt(current, snapshot.Task.CurrentImplementationRevision!);
 
             if (!concluded && !alreadyRecorded)
             {
-                if (current.Fingerprint == UnimplementedState(snapshot.Task, baseline))
+                if (IsUnimplemented(snapshot.Task, definition, baseline, current))
                 {
                     // Nothing was implemented and nobody concluded that nothing should be: this is not a result, whatever the checks would say.
                     run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, violations));
@@ -722,7 +744,7 @@ public sealed partial class DirectPathRunner
                     continue;
                 }
 
-                snapshot = await CommitAsync(run, () => _tasks.RecordImplementationRevisionAsync(snapshot, current.Fingerprint, ct)).ConfigureAwait(false);
+                snapshot = await CommitAsync(run, () => _tasks.RecordImplementationRevisionAsync(snapshot, current.Fingerprint, current.SpecificationIdentity, ct)).ConfigureAwait(false);
             }
 
             run.Snapshot = snapshot;
@@ -754,8 +776,8 @@ public sealed partial class DirectPathRunner
             // A verification may only describe the state the revision was recorded for. If the workspace moved while the
             // checks ran, the evidence is about some other state, so it is recorded as failed and the new state is
             // observed (and recorded as its own revision) on the next turn.
-            var afterChecks = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
-            if (afterChecks.Fingerprint != current.Fingerprint)
+            var afterChecks = await ObserveAsync(definition, ct).ConfigureAwait(false);
+            if (WorkspaceChanges.Any(current, afterChecks))
                 diagnostics.Add(WorkspaceMovedDiagnostic());
 
             run.LastVerification = diagnostics;
@@ -1353,10 +1375,13 @@ public sealed partial class DirectPathRunner
         if (questions.Count > 0)
             return await OpenClarificationAsync(run, support, session, turnNumber, turn, baseline, questions, ct).ConfigureAwait(false);
 
+        // A proposal describes work not yet done, whether or not implementation was permitted when the turn began.
+        var authority = AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor);
+
         if (whats.Count > 0)
         {
             return await OpenProposalAsync(
-                run, support, session, turnNumber, turn, baseline, untouched, definition, ProposalStage.What, whats.Count,
+                run, support, session, turnNumber, turn, baseline, untouched, definition, authority, ProposalStage.What, whats.Count,
                 () => new WhatProposal(whats[0].Objective, whats[0].RequiredBehavior, whats[0].Scope, whats[0].Constraints, whats[0].NonGoals, whats[0].AcceptanceConditions, whats[0].Rationale, turnNumber.Value),
                 (basis, gateId, proposal) => _tasks.OpenWhatGateAsync(basis, gateId, proposal, ct),
                 ct).ConfigureAwait(false);
@@ -1371,7 +1396,7 @@ public sealed partial class DirectPathRunner
         }
 
         return await OpenProposalAsync(
-            run, support, session, turnNumber, turn, baseline, untouched, definition, ProposalStage.How, hows.Count,
+            run, support, session, turnNumber, turn, baseline, untouched, definition, authority, ProposalStage.How, hows.Count,
             () => new HowProposal(hows[0].Strategy, hows[0].Components, hows[0].DataAndControlFlow, hows[0].Compatibility, hows[0].RisksAndTradeoffs, hows[0].VerificationApproach, hows[0].Rationale, turnNumber.Value),
             (basis, gateId, proposal) => _tasks.OpenHowGateAsync(basis, gateId, proposal, ct),
             ct).ConfigureAwait(false);
@@ -1422,7 +1447,7 @@ public sealed partial class DirectPathRunner
         if (task.ReclassificationRefusal(report.Stage) is { } refusal)
             return Stopped(run, $"reclassification_refused: {refusal}; nothing was recorded");
 
-        var current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
 
         // The report's text is validated by Core's own rules before anything is kept or recorded (a probe with placeholder identities), so an invalid one is a clean refusal.
         try
@@ -1438,7 +1463,8 @@ public sealed partial class DirectPathRunner
                 new SemanticRevisionId(Guid.NewGuid()),
                 current.Fingerprint,
                 provisionalWork: false,
-                []);
+                [],
+                current.SpecificationIdentity);
         }
         catch (ArgumentException e)
         {
@@ -1446,8 +1472,9 @@ public sealed partial class DirectPathRunner
         }
 
         // Provisional work: the workspace differs from the last recorded implementation, or, when none was ever recorded, from the state the stretch began with.
-        var reference = task.CurrentImplementationRevision?.Fingerprint ?? baseline.Fingerprint;
-        var provisional = current.Fingerprint != reference;
+        var provisional = task.CurrentImplementationRevision is { } recorded
+            ? !WorkspaceChanges.IsAt(current, recorded)
+            : WorkspaceChanges.Any(baseline, current);
 
         var id = _tasks.NewReclassificationId();
 
@@ -1464,7 +1491,7 @@ public sealed partial class DirectPathRunner
         {
             run.Snapshot = await CommitAsync(
                 run,
-                () => _tasks.ReclassifyAsync(run.Snapshot!, id, report.Stage, report.Evidence, report.Reason, turnNumber.Value, session.Value, current.Fingerprint, provisional, ct)).ConfigureAwait(false);
+                () => _tasks.ReclassifyAsync(run.Snapshot!, id, report.Stage, report.Evidence, report.Reason, turnNumber.Value, session.Value, current.Fingerprint, provisional, current.SpecificationIdentity, ct)).ConfigureAwait(false);
         }
         catch (RunStop stop) when (stop.Status == DirectRunStatus.Rejected)
         {
@@ -1549,8 +1576,8 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// Validates the agent's WHAT or HOW proposal, enforces the stop-before-implementation invariant, records it durably and ends the stretch: the workspace must
-    /// still be exactly <paramref name="untouched"/> (the state the stretch began with, or the one the Primary found) (reading and diagnostics change nothing; any edit does, and is refused as the stage's violation), the baseline
+    /// Validates the agent's WHAT or HOW proposal, enforces the stop-before-implementation invariant, records it durably and ends the stretch: nothing beyond
+    /// <paramref name="authority"/> may differ from <paramref name="untouched"/> (the state the stretch began with, or the one the Primary found) (reading and diagnostics change nothing; any other edit is refused as the stage's violation), the baseline
     /// is saved first (keyed by the gate it is about to belong to), then the gate is opened under the current semantic revision and the workflow becomes
     /// AWAITING_HUMAN. Nothing is claimed about the unfinished work: no implementation revision, no verification, no ACCEPT gate. A malformed, conflicting or
     /// unrecordable proposal ends the run as an execution failure with nothing recorded; the agent's own conversation is untouched either way.
@@ -1564,6 +1591,7 @@ public sealed partial class DirectPathRunner
         ImplementationState baseline,
         ImplementationState untouched,
         DirectTaskDefinition definition,
+        WriteAuthority authority,
         ProposalStage stage,
         int proposed,
         Func<TProposal> build,
@@ -1590,7 +1618,7 @@ public sealed partial class DirectPathRunner
         }
 
         // Stop before implementation: a proposal describes work not yet done. If the agent already changed the workspace, it is refused, not recorded.
-        var changed = StageViolationPaths(run.Snapshot!.Task, untouched, await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false));
+        var changed = StageViolationPaths(run.Snapshot!.Task, authority, untouched, await ObserveAsync(definition, ct).ConfigureAwait(false));
         if (changed.Count > 0)
         {
             run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
@@ -1616,34 +1644,6 @@ public sealed partial class DirectPathRunner
         run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, null, null, []));
 
         return Build(run, stage.Awaiting, $"awaiting_{stage.Name}: the agent proposed the {stage.Label} (gate {gateId}); awaiting the human's decision", run.Snapshot);
-    }
-
-    /// <summary>The paths whose content (or presence) differs between two workspace states, plus the repository HEAD when it moved. Empty means the workspace is unchanged.</summary>
-    private static IReadOnlyList<string> DifferingPaths(ImplementationState before, ImplementationState after)
-    {
-        var differing = before.PathDigests.Keys
-            .Union(after.PathDigests.Keys, StringComparer.Ordinal)
-            .Where(path => !string.Equals(before.PathDigests.GetValueOrDefault(path), after.PathDigests.GetValueOrDefault(path), StringComparison.Ordinal))
-            .Order(StringComparer.Ordinal)
-            .ToList();
-
-        if (!string.Equals(before.BaseIdentity, after.BaseIdentity, StringComparison.Ordinal))
-            differing.Insert(0, "(repository history)");
-
-        return differing;
-    }
-
-    /// <summary>
-    /// The paths that changed while a pre-implementation stage is unsatisfied. Normally that is the difference from the state the stretch began with. After a
-    /// reclassification the workspace may legitimately hold provisional work from before it, so the reference is the state recorded when the reclassification was
-    /// accepted: the provisional work is preserved exactly, and any further change before the rerouted stage is approved is a violation.
-    /// </summary>
-    private static IReadOnlyList<string> StageViolationPaths(WorkflowTask task, ImplementationState baseline, ImplementationState current)
-    {
-        if (task.ActiveReclassification is { } active)
-            return active.Workspace == current.Fingerprint ? [] : ["(the workspace changed after the reclassification was accepted)"];
-
-        return DifferingPaths(baseline, current);
     }
 
     private static string WorkBeforeApprovalReason(ProposalStage stage, IReadOnlyList<string> changed)
@@ -1675,16 +1675,10 @@ public sealed partial class DirectPathRunner
         var violations = new List<ScopeViolation>();
 
         if (!string.Equals(baseline.BaseIdentity, current.BaseIdentity, StringComparison.Ordinal))
-            violations.Add(new ScopeViolation("(repository history)", "the repository HEAD changed; commits and branch moves are not permitted"));
+            violations.Add(new ScopeViolation(WorkspaceChanges.RepositoryHistory, "the repository HEAD changed; commits and branch moves are not permitted"));
 
-        var changed = baseline.PathDigests.Keys
-            .Union(current.PathDigests.Keys, StringComparer.Ordinal)
-            .Where(path =>
-            {
-                var hadBefore = baseline.PathDigests.TryGetValue(path, out var before);
-                var hasNow = current.PathDigests.TryGetValue(path, out var now);
-                return hadBefore != hasNow || !string.Equals(before, now, StringComparison.Ordinal);
-            });
+        // The moved HEAD is reported above; everything else is judged path by path, an artifact Git ignores like one it reports.
+        var changed = WorkspaceChanges.Between(baseline, current).Where(path => path != WorkspaceChanges.RepositoryHistory);
 
         violations.AddRange(scope.Evaluate(changed));
         return violations;

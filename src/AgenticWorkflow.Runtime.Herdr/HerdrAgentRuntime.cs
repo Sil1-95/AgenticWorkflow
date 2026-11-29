@@ -112,7 +112,8 @@ internal sealed class HcSharedCoreControl(HcClient client) : IHerdrServerControl
 /// <see cref="ClaudeClarificationServer"/>), and the questions the agent raised in a turn are read back from the records of that session's own channel,
 /// windowed by the moment each turn was sent. The runtime never reads screen text or the transcript to find one.</item>
 /// <item>Optional lock capability (<see cref="IImplementationGuard"/>): a guarded profile's harness asks the hook before every tool, and while the controller's
-/// lock is in the session's channel only tools that cannot change the project run (<see cref="ToolGuardHook"/>). Every other session with a channel asks it
+/// lock is in the session's channel only tools that cannot change the project, and file tools writing what the controller's authority permits, run
+/// (<see cref="ToolGuardHook"/>). Every other session with a channel asks it
 /// before a shell command, so that none runs the workflow's own command line. A session that was given workflow tools or a lock is not used unless its channel
 /// was set up and its harness shows that it runs it.</item>
 /// </list>
@@ -640,22 +641,24 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose)
         => _profiles.TryGetValue((profile, purpose), out var launch) && launch.Evidence is { Guarded: true };
 
-    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    public Task SetWriteAuthorityAsync(AgentSessionId session, WriteAuthority authority, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(authority);
+
         if (Find(session).Evidence is not { IsGuarded: true } channel)
         {
-            return locked
+            return !authority.IsImplementation
                 ? throw new AgentRuntimeException($"session {session} has no workflow channel that could keep it from changing the project")
                 : Task.CompletedTask;
         }
 
         try
         {
-            channel.SetImplementationLocked(locked);
+            channel.SetWriteAuthority(authority);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new AgentRuntimeException($"session {session} could not be {(locked ? "locked against changes" : "unlocked")}: {e.Message}", e);
+            throw new AgentRuntimeException($"session {session} could not be {(authority.IsImplementation ? "unlocked" : "locked against changes")}: {e.Message}", e);
         }
 
         return Task.CompletedTask;

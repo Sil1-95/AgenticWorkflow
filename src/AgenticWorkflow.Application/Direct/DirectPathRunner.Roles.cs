@@ -130,9 +130,9 @@ public sealed partial class DirectPathRunner
     /// <summary>The Worker's context packet for the active delegation, over the workspace as it is now.</summary>
     private async Task<string> WorkerPromptAsync(RunState run, DirectTaskDefinition definition, Actor actor, ImplementationState baseline, bool resumed, bool recovering, CancellationToken ct)
     {
-        var current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
+        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
 
-        return RolePrompts.Worker(run.Snapshot!.Task, definition, DifferingPaths(baseline, current), resumed, recovering, CanSignal(actor));
+        return RolePrompts.Worker(run.Snapshot!.Task, definition, WorkspaceChanges.Between(baseline, current), resumed, recovering, CanSignal(actor));
     }
 
     /// <summary>
@@ -164,8 +164,8 @@ public sealed partial class DirectPathRunner
     private async Task<DirectRunResult?> TryRefusePrimaryChangesAsync(RunState run, DirectTaskDefinition definition, ImplementationState reference, AgentSessionId session, int turn, CancellationToken ct)
     {
         var task = run.Snapshot!.Task;
-        var current = await _workspace.CaptureAsync(definition.WorkspacePath, ct).ConfigureAwait(false);
-        var changed = task.MayImplement ? DifferingPaths(reference, current) : StageViolationPaths(task, reference, current);
+        var current = await ObserveAsync(definition, ct).ConfigureAwait(false);
+        var changed = task.MayImplement ? WorkspaceChanges.Between(reference, current) : StageViolationPaths(task, WriteAuthority.None, reference, current);
 
         if (changed.Count == 0)
             return null;

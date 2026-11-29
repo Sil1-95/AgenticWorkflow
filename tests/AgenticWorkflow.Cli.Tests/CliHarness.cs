@@ -26,9 +26,9 @@ internal sealed class ScriptedRuntime : IAgentRuntime, IImplementationGuard
 
     public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose) => true;
 
-    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    public Task SetWriteAuthorityAsync(AgentSessionId session, WriteAuthority authority, CancellationToken cancellationToken = default)
     {
-        if (locked)
+        if (!authority.IsImplementation)
             _locked.Add(session);
         else
             _locked.Remove(session);

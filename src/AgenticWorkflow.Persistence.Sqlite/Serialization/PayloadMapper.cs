@@ -45,6 +45,7 @@ internal static class PayloadMapper
         PriorSemanticRevisionId = Text(reclassification.PriorSemanticRevisionId.Value),
         SemanticRevisionId = Text(reclassification.SemanticRevisionId.Value),
         Workspace = reclassification.Workspace.Value,
+        Specification = reclassification.Specification?.Value,
         ProvisionalWork = reclassification.ProvisionalWork,
         InvalidatedGates = [.. reclassification.InvalidatedGates.Select(g => Text(g.Value))],
     };
@@ -274,6 +275,7 @@ internal static class PayloadMapper
         TaskId = Text(revision.TaskId.Value),
         SemanticRevisionId = Text(revision.SemanticRevisionId.Value),
         Fingerprint = revision.Fingerprint.Value,
+        Specification = revision.Specification?.Value,
         ParentId = revision.ParentId is { } parent ? Text(parent.Value) : null,
         CreatedAt = Timestamps.ToText(revision.CreatedAt),
     };
@@ -496,7 +498,8 @@ internal static class PayloadMapper
         new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
         new ImplementationFingerprint(dto.Workspace),
         dto.ProvisionalWork,
-        dto.InvalidatedGates.Select(g => new GateId(ParseGuid(g))));
+        dto.InvalidatedGates.Select(g => new GateId(ParseGuid(g))),
+        ToSpecification(dto.Specification));
 
     public static ReviewRequest ToDomain(ReviewRequestDto dto) => new(
         new ReviewRequestId(ParseGuid(dto.Id)),
@@ -590,7 +593,10 @@ internal static class PayloadMapper
         new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
         new ImplementationFingerprint(dto.Fingerprint),
         dto.ParentId is null ? null : new ImplementationRevisionId(ParseGuid(dto.ParentId)),
-        ParseInstant(dto.CreatedAt));
+        ParseInstant(dto.CreatedAt),
+        ToSpecification(dto.Specification));
+
+    private static SpecificationStateFingerprint? ToSpecification(string? value) => value is null ? null : new SpecificationStateFingerprint(value);
 
     public static RoleBinding ToDomain(RoleBindingDto dto) => new(
         new Role(

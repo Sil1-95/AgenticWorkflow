@@ -277,4 +277,152 @@ public sealed class GitImplementationStateProviderTests : IDisposable
             }
         }
     }
+
+    // ---- a rename by case alone, which Git does not report where it ignores case -----------------------------------------
+
+    /// <summary>The repository as Git sets it up on Windows, whatever this machine's own settings say.</summary>
+    private void IgnoreCase() => _repo.Git("config", "core.ignorecase", "true");
+
+    private void Rename(string from, string to)
+    {
+        // Through a third name: a file system that ignores case may not rename one spelling straight to the other.
+        var parked = _repo.PathOf(from) + ".parked";
+
+        if (Directory.Exists(_repo.PathOf(from)))
+        {
+            Directory.Move(_repo.PathOf(from), parked);
+            Directory.Move(parked, _repo.PathOf(to));
+        }
+        else
+        {
+            File.Move(_repo.PathOf(from), parked);
+            File.Move(parked, _repo.PathOf(to));
+        }
+    }
+
+    private static string Digest(string content) => GitImplementationStateProvider.ContentDigest(System.Text.Encoding.UTF8.GetBytes(content));
+
+    [Fact]
+    public async Task Renaming_a_tracked_file_by_case_alone_is_a_workspace_change()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        IgnoreCase();
+        var before = await CaptureAsync();
+
+        Rename("src/Greeting.cs", "src/greeting.cs");
+        var after = await CaptureAsync();
+
+        Assert.Empty(_repo.Git("status", "--porcelain", "--untracked-files=all").Trim());          // Git itself reports nothing
+        Assert.NotEqual(before.Fingerprint, after.Fingerprint);
+        Assert.Equal(after.Fingerprint, after.OnDiskFingerprint);
+        Assert.Equal(["src/Greeting.cs", "src/greeting.cs"], after.PathDigests.Keys);
+        Assert.Equal("deleted", after.PathDigests["src/Greeting.cs"]);
+        Assert.Equal(Digest(_repo.Read("src/greeting.cs")), after.PathDigests["src/greeting.cs"]);
+
+        Rename("src/greeting.cs", "src/Greeting.cs");
+
+        Assert.Equal(before.Fingerprint, (await CaptureAsync()).Fingerprint);
+    }
+
+    [Fact]
+    public async Task Renaming_a_directory_of_tracked_files_by_case_alone_is_a_workspace_change()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        _repo.Write("src/Deep/Inner/One.cs", "one\n");
+        _repo.Git("add", "-A");
+        _repo.Git("commit", "-q", "-m", "deeper");
+        IgnoreCase();
+
+        Rename("src/Deep", "src/deep");
+        var after = await CaptureAsync();
+
+        Assert.Equal(["src/Deep/Inner/One.cs", "src/deep/Inner/One.cs"], after.PathDigests.Keys);
+        Assert.Equal("deleted", after.PathDigests["src/Deep/Inner/One.cs"]);
+    }
+
+    [Fact]
+    public async Task A_tracked_file_the_project_also_ignores_is_not_renamed_unnoticed()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        _repo.Write(".gitignore", "*.log\n");
+        _repo.Write("docs/Kept.log", "kept\n");
+        _repo.Git("add", "-f", "-A");
+        _repo.Git("commit", "-q", "-m", "a tracked log");
+        IgnoreCase();
+
+        Rename("docs/Kept.log", "docs/kept.log");
+
+        Assert.Equal(["docs/Kept.log", "docs/kept.log"], (await CaptureAsync()).PathDigests.Keys);
+    }
+
+    [Fact]
+    public async Task A_file_renamed_by_case_and_edited_is_listed_once_under_each_spelling()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        IgnoreCase();
+
+        Rename("src/Greeting.cs", "src/greeting.cs");
+        _repo.Write("src/greeting.cs", "edited\n");
+        var after = await CaptureAsync();
+
+        Assert.Equal(["src/Greeting.cs", "src/greeting.cs"], after.PathDigests.Keys);
+        Assert.Equal("deleted", after.PathDigests["src/Greeting.cs"]);
+        Assert.Equal(Digest("edited\n"), after.PathDigests["src/greeting.cs"]);
+    }
+
+    [Fact]
+    public async Task A_rename_by_case_alone_is_seen_before_the_first_commit_and_under_a_name_outside_ascii()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        _repo.Write("src/Été.cs", "summer\n");
+        _repo.Git("add", "-A");
+        _repo.Git("commit", "-q", "-m", "accented");
+        _repo.Git("checkout", "-q", "--orphan", "unborn");
+        IgnoreCase();
+
+        Rename("src/Été.cs", "src/été.cs");
+        var after = await CaptureAsync();
+
+        Assert.Equal(GitImplementationStateProvider.UnbornHead, after.BaseIdentity);
+        Assert.Equal("deleted", after.PathDigests["src/Été.cs"]);
+        Assert.Equal(Digest("summer\n"), after.PathDigests["src/été.cs"]);
+    }
+
+    [Fact]
+    public async Task Untouched_names_and_ignored_files_beside_tracked_ones_add_nothing()
+    {
+        _repo.Write(".gitignore", "bin/\nobj/\n*.tmp\n");
+        _repo.Git("add", "-A");
+        _repo.Git("commit", "-q", "-m", "ignore");
+        IgnoreCase();
+
+        _repo.Write("src/GREETING.tmp", "ignored\n");
+        _repo.Write("bin/readme.md", "ignored\n");
+
+        Assert.Empty((await CaptureAsync()).PathDigests);
+    }
+
+    [Fact]
+    public async Task A_capture_reads_the_repository_settings_and_never_writes_them()
+    {
+        IgnoreCase();
+        var config = File.ReadAllBytes(_repo.PathOf(".git/config"));
+        var index = File.ReadAllBytes(_repo.PathOf(".git/index"));
+
+        Rename("src/Greeting.cs", "src/greeting.cs");
+        await CaptureAsync();
+
+        Assert.Equal(config, File.ReadAllBytes(_repo.PathOf(".git/config")));
+        Assert.Equal(index, File.ReadAllBytes(_repo.PathOf(".git/index")));
+    }
 }

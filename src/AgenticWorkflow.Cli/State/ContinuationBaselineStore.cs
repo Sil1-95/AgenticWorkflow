@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Revisions;
 
@@ -10,7 +11,7 @@ namespace AgenticWorkflow.Cli.State;
 /// <summary>
 /// The workspace a continuation of human-requested changes is judged against, as persisted: what the working tree looked like when the person asked for the
 /// changes, path by path. Operational, not semantic (see <see cref="ContinuationBaselineStore"/> for why it exists at all). It names the gate whose decision it
-/// belongs to; it holds file paths and digests only, no file content, no secret and no transcript.
+/// belongs to; it holds file paths, digests and the names of a specification layout only, no file content, no secret and no transcript.
 /// </summary>
 internal sealed record ContinuationBaselineRecord(
     [property: JsonPropertyName("baselineVersion")] int BaselineVersion,
@@ -19,9 +20,10 @@ internal sealed record ContinuationBaselineRecord(
     [property: JsonPropertyName("baseIdentity")] string BaseIdentity,
     [property: JsonPropertyName("fingerprint")] string Fingerprint,
     [property: JsonPropertyName("pathDigests")] Dictionary<string, string> PathDigests,
-    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt)
+    [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt,
+    [property: JsonPropertyName("specification"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpecificationBaselineRecord? Specification = null)
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 }
 
 /// <summary>
@@ -55,7 +57,8 @@ internal sealed class ContinuationBaselineStore(RunStore store, IClock clock)
             baseline.BaseIdentity,
             baseline.Fingerprint.Value,
             new Dictionary<string, string>(baseline.PathDigests, StringComparer.Ordinal),
-            clock.UtcNow);
+            clock.UtcNow,
+            baseline.Specification is { } specification ? SpecificationBaselineRecord.From(specification) : null);
 
         var path = PathOf(run);
         var temporary = path + ".tmp";
@@ -101,6 +104,22 @@ internal sealed class ContinuationBaselineStore(RunStore store, IClock clock)
         if (string.IsNullOrWhiteSpace(record.BaseIdentity) || string.IsNullOrWhiteSpace(record.Fingerprint) || record.PathDigests is null)
             return (null, $"'{FileName}' is incomplete");
 
-        return (new ImplementationState(new ImplementationFingerprint(record.Fingerprint), record.BaseIdentity, new Dictionary<string, string>(record.PathDigests, StringComparer.Ordinal)), null);
+        SpecificationManifest? specification;
+
+        try
+        {
+            specification = record.Specification?.Restore();
+        }
+        catch (ArgumentException e)
+        {
+            return (null, $"'{FileName}' lists specification artifacts that cannot be trusted ({e.Message})");
+        }
+
+        var baseline = new ImplementationState(new ImplementationFingerprint(record.Fingerprint), record.BaseIdentity, new Dictionary<string, string>(record.PathDigests, StringComparer.Ordinal))
+        {
+            Specification = specification,
+        };
+
+        return (baseline, null);
     }
 }

@@ -449,7 +449,7 @@ internal static class TaskProjection
     {
         var next = ApplyImplementationRevision(current, envelope, revision);
 
-        if (current.LatestImplementationOfEarlierSemantics?.Fingerprint == revision.Fingerprint)
+        if (current.LatestImplementationOfEarlierSemantics?.IsSameStateAs(revision) == true)
             throw new InvalidRevisionLineageException(
                 $"Implementation revision {revision.Id} records the same state the task had under an earlier semantic revision: nothing was implemented. Only a recorded no-change conclusion can stand for an unchanged state.");
 
@@ -474,7 +474,7 @@ internal static class TaskProjection
         if (!current.RoleInstances.Any(i => i.Role == WellKnownRoles.Primary && i.Profile == disposition.PrimaryProfile && i.Session == disposition.PrimarySession))
             throw new InvalidNoChangeException("A no-change conclusion comes from a recorded conversation of the Primary.");
 
-        if (current.LatestImplementationOfEarlierSemantics is { } earlier && earlier.Fingerprint != revision.Fingerprint)
+        if (current.LatestImplementationOfEarlierSemantics is { } earlier && !earlier.IsSameStateAs(revision))
             throw new InvalidNoChangeException(
                 $"The workspace differs from implementation revision {earlier.Id}, recorded under an earlier semantic revision, so the project was changed since: that is implementation, not a no-change conclusion.");
 

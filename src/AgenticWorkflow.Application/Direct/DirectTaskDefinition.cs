@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Roles;
 
@@ -125,6 +126,8 @@ public sealed record DirectTaskDefinition
 {
     public const int MaxAllowedTurns = 20;
 
+    private readonly SpecificationLayout? _specification;
+
     public DirectTaskDefinition(
         string objective,
         string workspacePath,
@@ -185,6 +188,19 @@ public sealed record DirectTaskDefinition
     /// pre-approved). Sent verbatim in the first prompt. It carries no authority: permissions are enforced by the runtime profile.
     /// </summary>
     public string? OperatingNotes { get; init; }
+
+    /// <summary>
+    /// Null (the ordinary case) when the task has no specification artifacts of its own. Naming a layout with an active change is the caller's explicit selection of
+    /// specification authoring: while implementation is not yet permitted, the Primary may then write that change's artifacts and nothing else
+    /// (<see cref="WriteAuthority.SpecificationAuthoring"/>). An <c>openspec</c> directory in the workspace selects nothing.
+    /// </summary>
+    public SpecificationLayout? Specification
+    {
+        get => _specification;
+        init => _specification = value is { ActiveChange: null }
+            ? throw new ArgumentException("Specification authoring needs a layout that names the active change.", nameof(value))
+            : value;
+    }
 
     /// <summary>
     /// What the project explicitly configured for the Reviewer role, or null when it configured nothing. It is the only thing that can bind the role: with no

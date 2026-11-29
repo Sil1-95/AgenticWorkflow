@@ -4,6 +4,7 @@ using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Tests;
@@ -67,11 +68,18 @@ internal sealed class FakeAgentRuntime : IAgentRuntime, IImplementationGuard
     /// <summary>For every entry of <see cref="Sends"/>, whether its session was locked when the turn was sent.</summary>
     public List<bool> LockedSends { get; } = [];
 
+    /// <summary>For every entry of <see cref="Sends"/>, what its session was allowed to write when the turn was sent.</summary>
+    public List<WriteAuthority> SendAuthorities { get; } = [];
+
+    private readonly Dictionary<AgentSessionId, WriteAuthority> _authorities = [];
+
     public bool CanGuard(ProfileId profile, AgentSessionPurpose purpose) => Guards;
 
-    public Task SetImplementationLockedAsync(AgentSessionId session, bool locked, CancellationToken cancellationToken = default)
+    public Task SetWriteAuthorityAsync(AgentSessionId session, WriteAuthority authority, CancellationToken cancellationToken = default)
     {
-        if (locked)
+        _authorities[session] = authority;
+
+        if (!authority.IsImplementation)
             Locked.Add(session);
         else
             Locked.Remove(session);
@@ -116,6 +124,7 @@ internal sealed class FakeAgentRuntime : IAgentRuntime, IImplementationGuard
         Assert.True(_turns.ContainsKey(session), "Unknown session.");
         Sends.Add((session, prompt));
         LockedSends.Add(Locked.Contains(session));
+        SendAuthorities.Add(_authorities.GetValueOrDefault(session, WriteAuthority.Implementation));
 
         if (FailSend is { } failure)
             throw failure;
@@ -171,7 +180,7 @@ internal sealed class FakeAgentRuntime : IAgentRuntime, IImplementationGuard
 }
 
 /// <summary>An in-memory "repository": files, a committed baseline, a fingerprint over the differences. Read-only to the runner.</summary>
-internal sealed class FakeWorkspace : IImplementationStateProvider
+internal sealed class FakeWorkspace : IImplementationStateProvider, IWorkspaceStateProvider
 {
     private readonly Dictionary<string, string> _committed = new()
     {
@@ -181,6 +190,9 @@ internal sealed class FakeWorkspace : IImplementationStateProvider
     };
 
     public Dictionary<string, string> Files { get; }
+
+    /// <summary>Paths the project's ignore rules hide: no capture reports them as changed, though the artifacts of a layout are listed all the same.</summary>
+    public HashSet<string> Ignored { get; } = [];
 
     public string Head { get; set; } = "HEAD-1";
 
@@ -196,7 +208,7 @@ internal sealed class FakeWorkspace : IImplementationStateProvider
         Captures++;
 
         var digests = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in Files.Keys.Union(_committed.Keys))
+        foreach (var path in Files.Keys.Union(_committed.Keys).Where(p => !Ignored.Contains(p)))
         {
             Files.TryGetValue(path, out var now);
             _committed.TryGetValue(path, out var before);
@@ -211,6 +223,23 @@ internal sealed class FakeWorkspace : IImplementationStateProvider
             Head,
             new Dictionary<string, string>(digests)));
     }
+
+    /// <summary>How often the artifacts of a layout were asked for.</summary>
+    public int SpecificationCaptures { get; private set; }
+
+    public async Task<ImplementationState> CaptureWithSpecificationAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default)
+    {
+        SpecificationCaptures++;
+
+        var artifacts = Files
+            .Where(f => layout.Classify(f.Key) is not null)
+            .Select(f => (f.Key, SpecificationContent.Of(Encoding.UTF8.GetBytes(f.Value))));
+
+        return await CaptureAsync(workspacePath, cancellationToken) with { Specification = new SpecificationManifest(layout, artifacts) };
+    }
+
+    public Task<WorkspaceState> CapturePartitionedAsync(string workspacePath, SpecificationLayout? layout, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("The direct path judges writes against whole captures.");
 
     /// <summary>The renamed state: both files use GetFood.</summary>
     public void RenameToGetFood()

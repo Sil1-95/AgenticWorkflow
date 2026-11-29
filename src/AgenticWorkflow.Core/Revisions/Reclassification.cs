@@ -42,7 +42,8 @@ public sealed record Reclassification
         SemanticRevisionId semanticRevisionId,
         ImplementationFingerprint workspace,
         bool provisionalWork,
-        IEnumerable<GateId> invalidatedGates)
+        IEnumerable<GateId> invalidatedGates,
+        SpecificationStateFingerprint? specification = null)
     {
         if (!Enum.IsDefined(stage))
             throw new ArgumentOutOfRangeException(nameof(stage), stage, "Unknown reclassification stage.");
@@ -64,6 +65,7 @@ public sealed record Reclassification
         Workspace = Guard.NotNull(workspace, nameof(workspace));
         ProvisionalWork = provisionalWork;
         InvalidatedGates = [.. Guard.NotNull(invalidatedGates, nameof(invalidatedGates))];
+        Specification = specification;
 
         if (InvalidatedGates.Distinct().Count() != InvalidatedGates.Length)
             throw new InvalidRevisionLineageException("A reclassification invalidates each gate at most once.");
@@ -94,6 +96,9 @@ public sealed record Reclassification
 
     /// <summary>The exact workspace state when the report was accepted: the deterministic baseline of the provisional work, which may not change until the rerouted stages are approved.</summary>
     public ImplementationFingerprint Workspace { get; }
+
+    /// <summary>The specification files at that same moment, which may not change either; null for a task that has none listed.</summary>
+    public SpecificationStateFingerprint? Specification { get; }
 
     /// <summary>True when the workspace held edits that were not recorded as an implementation revision (work done under the assumptions now invalid).</summary>
     public bool ProvisionalWork { get; }
@@ -146,6 +151,7 @@ public sealed record Reclassification
            && PriorSemanticRevisionId == other.PriorSemanticRevisionId
            && SemanticRevisionId == other.SemanticRevisionId
            && Workspace == other.Workspace
+           && Specification == other.Specification
            && ProvisionalWork == other.ProvisionalWork
            && InvalidatedGates.SequenceEqual(other.InvalidatedGates);
 

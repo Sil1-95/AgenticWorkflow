@@ -236,6 +236,19 @@ public sealed record ImplementationState(
     /// only where a change the product made for a person is left out of the implementation.
     /// </summary>
     public ImplementationFingerprint OnDiskFingerprint { get; init; } = Fingerprint;
+
+    /// <summary>
+    /// The specification artifacts that were there when this state was captured (<see cref="IWorkspaceStateProvider.CaptureWithSpecificationAsync"/>), or null when
+    /// they were not listed. It takes nothing out of this state and changes no fingerprint: it is what lets a later comparison tell which changed paths were artifacts.
+    /// </summary>
+    public SpecificationManifest? Specification { get; init; }
+
+    /// <summary>
+    /// The identity of the exact files <see cref="Specification"/> lists, as it is recorded beside <see cref="Fingerprint"/>, or null when none were listed. Whether
+    /// a workspace is exactly as recorded is a question to both (<see cref="WorkspaceChanges.IsAt(ImplementationState, ImplementationFingerprint, SpecificationStateFingerprint?)"/>).
+    /// </summary>
+    public SpecificationStateFingerprint? SpecificationIdentity
+        => Specification is { } manifest ? new SpecificationStateFingerprint(manifest.WorkspaceFingerprint.Value) : null;
 }
 
 /// <summary>Captures the exact implementation state of a workspace without modifying it. Everything observed counts as implementation, specification artifacts included.</summary>
@@ -254,8 +267,8 @@ public interface IImplementationStateProvider
 public sealed record WorkspaceState(ImplementationState Implementation, SpecificationManifest? Specification);
 
 /// <summary>
-/// Captures the partitions of a workspace without modifying it. This is observation only: it permits nothing, and a caller that judges what an agent changed must
-/// judge both partitions: <see cref="ImplementationState.Fingerprint"/> and <see cref="SpecificationManifest.WorkspaceFingerprint"/>.
+/// Observes a workspace together with its specification artifacts, without modifying it. This is observation only: it permits nothing, and a caller that judges what
+/// an agent changed must judge both partitions: <see cref="ImplementationState.Fingerprint"/> and <see cref="SpecificationManifest.WorkspaceFingerprint"/>.
 /// </summary>
 public interface IWorkspaceStateProvider
 {
@@ -263,6 +276,12 @@ public interface IWorkspaceStateProvider
     /// <param name="layout">Which files are specification artifacts, or null when the workspace has none that are treated apart.</param>
     /// <param name="cancellationToken">Cancels the capture.</param>
     Task<WorkspaceState> CapturePartitionedAsync(string workspacePath, SpecificationLayout? layout, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The whole workspace, exactly as <see cref="IImplementationStateProvider.CaptureAsync"/> captures it, with the layout's artifacts listed beside it in
+    /// <see cref="ImplementationState.Specification"/>. It is what writes are judged against.
+    /// </summary>
+    Task<ImplementationState> CaptureWithSpecificationAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

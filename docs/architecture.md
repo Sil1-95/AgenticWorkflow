@@ -23,9 +23,9 @@ Controller authority versus agent intelligence: the agent proposes, asks and cha
 
 ```text
 Core                 provider-neutral domain: tasks, revisions, gates, roles, events, deterministic replay (no dependencies)
-Application          the safe unit  load → replay → command → append, the controller protocol, the TaskReadModel
+Application          the safe unit  load → replay → command → append, the controller protocol, the TaskReadModel, write authority
 Persistence.Sqlite   durable event store
-Execution.Local      Git fingerprints and the verification runner
+Execution.Local      Git fingerprints, the specification artifact listing and the verification runner
 Runtime.Herdr        Herdr process boundary, agent runtime, Claude and Pi adapters
 ClaudeEvidenceHook   hook host that records the agent's tool evidence
 Cli                  the `aw` executable: composition root, controller host, commands
@@ -109,13 +109,66 @@ come from the channel, not from tool input, a record is accepted only for the ma
 ## Holding implementation back
 
 Whether a task may be implemented is domain state: Core refuses an implementation revision or a delegation while a required Proof Contract is missing, both live and on replay. Before each turn
-of the Primary the controller tells the runtime whether the session is locked; both harnesses then ask the same hook before every tool, and it refuses anything not known to change nothing.
+of the Primary the controller tells the runtime whether the session is locked, which it is while that contract is missing, and with it the [write authority](#write-authority-and-specification-artifacts)
+that bounds it. Both harnesses then ask the same hook before every tool, and while the session is locked it refuses anything not known to change nothing, except a file write the authority permits.
 
 The same hook is asked before every shell command of every session. It refuses AgenticWorkflow's own command line, so that approving a native prompt for it does not become a workflow
 decision, the [commands no agent session runs](configuration.md#commands-no-agent-session-runs) and
 [every Git command outside the supported inspection forms](configuration.md#git-in-agent-sessions). It recognises command lines on a [best-effort basis](../SECURITY.md#what-the-workflow-enforces).
 A session in which the hook or extension does not run is ended at launch. The workspace comparison after the turn is the second line of defence. An unchanged project concluded with `report_no_change` is recorded as one event that names the exact state, so verification,
 REVIEW, PROVE and ACCEPT bind to it like any other revision without counting it as implemented work.
+
+## Write authority and specification artifacts
+
+This is groundwork for specifications kept as files. No command, setting or cockpit control selects it yet: a task gets it only when the code that builds the run names a *specification layout*, and
+every other task is judged as described above.
+
+A layout follows the OpenSpec project convention: a root (`openspec`) and one explicitly named **active change**. Under the root, `specs/<capability>/spec.md` and `design.md` are **current truth**, what
+the project is accepted to do and how. `changes/<active change>/` holds what is being proposed: `proposal.md`, `design.md`, `tasks.md`, `.openspec.yaml` and `specs/<capability>/spec.md`. Nothing
+else is an artifact. AgenticWorkflow reads these files itself and does not run OpenSpec.
+
+**The controller decides what may be written; paths only bound it.** A directory or file name never grants anything.
+
+| Write authority | When | May write |
+|---|---|---|
+| none | Implementation is not permitted: a required WHAT, HOW or Proof Contract is missing | nothing |
+| specification authoring | The same, for a Primary that does its own work on a task with a layout | the active change's artifacts, less the task's protected paths |
+| implementation | Implementation is permitted | unchanged: the session's tool policy, with [scope](concepts.md#verification-and-evidence) judged by verification |
+
+A reviewer and a prover are always read-only. A `delegate_execution` Primary writes nothing, and so does any agent between a reclassification and the approval it calls for, when the workspace must stay
+exactly as it was when the new evidence was accepted: provisional work reported by then is kept, and any later change is refused. Current truth stays read-only while a change is being authored,
+because turning a proposal into accepted truth is a decision, not an edit; other changes and everything else are ordinary project files.
+
+Two things enforce the authority, the same way for both harnesses:
+
+* **The workspace comparison**, after every turn that must not implement. With a layout, a capture lists every artifact, ignored ones included, with its exact path and a digest of its bytes. A changed path is covered only if the authority
+  permits it and the two captures show nothing but an artifact there: at least one lists it, and the other lists it or shows no file. So a deletion is recognised from the list taken *before*, never from
+  the deleted name, and a rename is a deletion and a creation that must both be covered. Without both lists, nothing is covered. A moved `HEAD` never is. One turn that writes an artifact and anything else is
+  refused as a whole, naming only what was not covered; nothing is reverted.
+* **The tool guard**, which applies while a Proof Contract is missing. Besides what a locked session may always do, the file tools (`Write`, `Edit`, `MultiEdit`; `write`, `edit` in Pi) may write a
+  permitted path that is written plainly, stays inside the workspace and passes through no link. Shells are not widened, so nothing is deleted or renamed under the lock.
+
+Two identities of the artifacts are kept apart. The **workspace** identity covers exact bytes and spelling and is the only one writes are judged by: converting line endings or renaming by case alone is a
+change. The **semantic** identity reads every `CRLF` and lone `CR` as `LF` and leaves out `tasks.md`; any other difference in the bytes, a byte order mark included, changes it. On Windows it also
+disregards the case a path is written in. It is meant for what a person approves, and nothing is bound to it yet.
+
+**The implementation fingerprint says which implementation it is, not that nothing moved.** On a task with a layout, each recorded implementation, no-change conclusion and reclassification keeps the
+artifacts' workspace identity beside that fingerprint, and a question about the exact state (is anything unchanged, did the checks, a review or a proof see this state, has the frozen workspace moved) is
+asked of both. An artifact the project ignores therefore counts like one Git reports.
+
+A run that waits for a person keeps its comparison baseline in `continuation.json`, including each artifact's path and content digests, never its text. A continuation that is judged against it does not
+start when it is missing, damaged, of another version, or does not list the artifacts of the task's layout.
+
+Authoring is planning, not implementation: on a task with a layout and a stage before implementation, artifact writes alone are not recorded as the work, and an otherwise unchanged project still needs
+the [no-change conclusion](concepts.md#when-nothing-changes).
+
+Not there yet:
+
+* WHAT and HOW are still proposed and approved through their signals, and their instructions still ask the agent to change no file.
+* Nothing merges a change into current truth or archives it.
+* Once implementation is permitted, artifacts count as project files like any other: in the implementation fingerprint, the scope check and the changed paths a reviewer is given.
+* ACCEPT, the status views and the reuse of an agent's own check run compare the implementation fingerprint only, so none of them notices a later change to an ignored artifact.
+* The comparison sees what Git reports, the artifacts and, on Windows, tracked paths renamed by case alone. Other ignored files are not seen.
 
 ## Native session ownership
 

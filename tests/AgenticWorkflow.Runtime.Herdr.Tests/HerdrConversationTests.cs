@@ -213,15 +213,15 @@ public sealed class HerdrConversationTests : IAsyncLifetime
 
         if (guarded)
         {
-            await runtime.SetImplementationLockedAsync(session, locked: true);
+            await runtime.SetWriteAuthorityAsync(session, WriteAuthority.None);
             Assert.True(File.Exists(lockFile));
         }
         else
         {
-            await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.SetImplementationLockedAsync(session, locked: true));
+            await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.SetWriteAuthorityAsync(session, WriteAuthority.None));
         }
 
-        await runtime.SetImplementationLockedAsync(session, locked: false);
+        await runtime.SetWriteAuthorityAsync(session, WriteAuthority.Implementation);
         Assert.False(File.Exists(lockFile));
 
         await runtime.StopSessionAsync(session);

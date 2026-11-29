@@ -1,4 +1,6 @@
 using System.Text.Json;
+using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
@@ -12,7 +14,8 @@ namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 /// <item>in every session, a shell command that runs Git other than in a supported inspection form (<see cref="ReadOnlyGit"/>), so that a native permission prompt
 /// never decides about Git;</item>
 /// <item>while the controller's lock is in place in the session's channel, every tool that could change the project: only reading and searching, the workflow's
-/// own tools and the shell commands <see cref="LockedShellCommand"/> recognises are let through.</item>
+/// own tools, the shell commands <see cref="LockedShellCommand"/> recognises and a file tool writing what the lock's <see cref="WriteAuthority"/> permits
+/// (<see cref="LockedFileWrite"/>) are let through.</item>
 /// </list>
 /// It never grants anything: a tool it does not refuse goes on to the harness's ordinary permission handling, and then it prints nothing. What it cannot read is
 /// refused.
@@ -25,10 +28,20 @@ public static class ToolGuardHook
     /// <summary>The harness's exit code for "do not run the tool", used when the hook itself fails and so cannot answer.</summary>
     public const int RefusalExitCode = 2;
 
-    private const string LockRefusal =
-        "AgenticWorkflow: changes are locked until the Proof Contract is recorded, so this tool was refused and nothing was changed. Call request_prove first. "
-        + "Until then you can read and search, use the workflow tools, and run one plain command at a time (read-only git such as status, diff, log, show, grep and ls-files, "
+    private const string LockedRefusalStart =
+        "AgenticWorkflow: changes are locked until the Proof Contract is recorded, so this tool was refused and nothing was changed. Call request_prove first. ";
+
+    private const string LockedRefusalEnd =
+        "Until then you can read and search, use the workflow tools, and run one plain command at a time (read-only git such as status, diff, log, show, grep and ls-files, "
         + "or a configured check exactly as written); pipes, redirections and chained commands are refused.";
+
+    private const string LockRefusal = LockedRefusalStart + LockedRefusalEnd;
+
+    private static string LockRefusalUnder(WriteAuthority permitted)
+        => permitted.Authoring is { } layout
+            ? $"{LockedRefusalStart}Before that, your file tools may write only the specification artifacts of the change '{layout.ActiveChange}' (proposal.md, design.md, "
+              + $"tasks.md, .openspec.yaml and specs/<capability>/spec.md under {layout.Root}/changes/{layout.ActiveChange}/). {LockedRefusalEnd}"
+            : LockRefusal;
 
     private const string HumanControlRefusal =
         "AgenticWorkflow: its control operations (accept, approve, answer, request changes, bind, abort, project configuration) are a person's, so an agent may not "
@@ -131,13 +144,22 @@ public static class ToolGuardHook
         if (!locked || InspectionTools.Contains(tool) || tool.StartsWith(ClaudeEvidenceFormat.ToolPrefix, StringComparison.Ordinal))
             return null;
 
+        var permitted = ImplementationLock.Permitted(channelDirectory);
+
         if (!LockedShellTools.Contains(tool))
-            return LockRefusal;
+        {
+            return permitted.Authoring is not null && Config(channelDirectory) is { } channel && LockedFileWrite.IsAllowed(permitted, tool, input, Text(root, "cwd"), channel.Workspace)
+                ? null
+                : LockRefusalUnder(permitted);
+        }
 
-        var config = JsonSerializer.Deserialize<ChannelConfig>(File.ReadAllText(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)), ClaudeEvidenceFormat.Json);
-
-        return config is not null && LockedShellCommand.IsAllowed(command, Text(root, "cwd"), config.Workspace, config.Candidates) ? null : LockRefusal;
+        return Config(channelDirectory) is { } config && LockedShellCommand.IsAllowed(command, Text(root, "cwd"), config.Workspace, config.Candidates)
+            ? null
+            : LockRefusalUnder(permitted);
     }
+
+    private static ChannelConfig? Config(string channelDirectory)
+        => JsonSerializer.Deserialize<ChannelConfig>(File.ReadAllText(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)), ClaudeEvidenceFormat.Json);
 
     private static string? Text(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -145,7 +167,10 @@ public static class ToolGuardHook
             : null;
 }
 
-/// <summary>The controller's lock of one session, as a file in that session's channel (outside the workspace): present means no tool may change the project.</summary>
+/// <summary>
+/// The controller's lock of one session, as a file in that session's channel (outside the workspace): present means no tool may change the project, except a file
+/// tool writing what the authority recorded in it permits.
+/// </summary>
 internal static class ImplementationLock
 {
     public const string FileName = "implementation.lock";
@@ -154,11 +179,38 @@ internal static class ImplementationLock
 
     public static bool IsSet(string channelDirectory) => File.Exists(PathIn(channelDirectory));
 
-    public static void Set(string channelDirectory, bool locked)
+    /// <summary><see cref="WriteAuthority.Implementation"/> removes the lock; any other authority is recorded in it.</summary>
+    public static void Set(string channelDirectory, WriteAuthority authority)
     {
-        if (locked)
-            File.WriteAllText(PathIn(channelDirectory), string.Empty);
-        else
+        if (authority.IsImplementation)
+        {
             File.Delete(PathIn(channelDirectory));
+            return;
+        }
+
+        var recorded = authority.Authoring is { } layout
+            ? JsonSerializer.Serialize(new Authoring(layout.Root, layout.ActiveChange!, authority.ProtectedPaths), ClaudeEvidenceFormat.Json)
+            : string.Empty;
+
+        File.WriteAllText(PathIn(channelDirectory), recorded);
     }
+
+    /// <summary>What the lock in place still permits: nothing, unless it records an authoring authority that can be read.</summary>
+    public static WriteAuthority Permitted(string channelDirectory)
+    {
+        try
+        {
+            var recorded = File.ReadAllText(PathIn(channelDirectory));
+
+            return recorded.Length > 0 && JsonSerializer.Deserialize<Authoring>(recorded, ClaudeEvidenceFormat.Json) is { } authoring
+                ? WriteAuthority.SpecificationAuthoring(new SpecificationLayout(authoring.Root, authoring.ActiveChange), authoring.ProtectedPaths)
+                : WriteAuthority.None;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return WriteAuthority.None;
+        }
+    }
+
+    private sealed record Authoring(string Root, string ActiveChange, IReadOnlyList<string> ProtectedPaths);
 }
