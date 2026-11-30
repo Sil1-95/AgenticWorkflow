@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Revisions;
 
@@ -84,6 +85,13 @@ public sealed record ClaudeEvidenceOptions
     public bool OfferNoChange { get; init; }
 
     /// <summary>
+    /// Whether sessions are also given the task context reader, through the same MCP server: the agent can read the durable context of the task it works on, which
+    /// the controller publishes into the session's channel. It reads only. Off means the agent has no way to read it, so a task that changed since it was given
+    /// cannot be worked on or judged by that session.
+    /// </summary>
+    public bool OfferTaskContext { get; init; }
+
+    /// <summary>
     /// Whether the session's harness asks AgenticWorkflow before every tool (<see cref="ToolGuardHook"/>), so that the controller can lock the session
     /// against changes. Without a lock in place only the commands every session refuses are refused (the workflow's own command line and the prohibited commands),
     /// which every session with a channel asks about. Set only on the profile used for the Primary.
@@ -130,6 +138,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     private readonly bool _handback;
     private readonly bool _noChange;
     private readonly bool _guard;
+    private readonly bool _taskContext;
     private readonly ChannelOffers _offers;
     private bool _disposed;
 
@@ -147,6 +156,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         _handback = offers.Handback;
         _noChange = offers.NoChange;
         _guard = offers.Guard;
+        _taskContext = offers.TaskContext;
         _offers = offers;
         _directory = directory;
         _runId = runId;
@@ -193,6 +203,24 @@ public sealed class ClaudeEvidenceChannel : IDisposable
 
     /// <summary>True when this session was launched with the no-change tool, so the Primary's conclusions can be collected.</summary>
     public bool OffersNoChange => _noChange;
+
+    /// <summary>True when this session was launched with the task context reader.</summary>
+    public bool OffersTaskContext => _taskContext;
+
+    /// <summary>
+    /// Replaces the task context the session's reader serves. It is written whole beside the old one and then put in its place, so a read never sees part of it.
+    /// </summary>
+    /// <exception cref="IOException">The copy could not be written.</exception>
+    public void PublishTaskContext(TaskContextView context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ThrowIfDisposed();
+
+        var temporary = Path.Combine(_directory, $".tmp-{Guid.NewGuid():N}");
+
+        File.WriteAllText(temporary, TaskReadModelJson.Serialize(context));
+        File.Move(temporary, Path.Combine(_directory, ClaudeEvidenceFormat.TaskContextFile), overwrite: true);
+    }
 
     /// <summary>True when this session was launched so that it can be locked against changes.</summary>
     public bool IsGuarded => _guard;
@@ -396,6 +424,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 DelegationReason = offers.Delegation == DelegationOrigin.Adaptive,
                 Handback = offers.Handback,
                 NoChange = offers.NoChange,
+                TaskContext = offers.TaskContext,
                 Candidates = checks
                     .Select(c => new ChannelCandidate { Executable = c.Executable, Arguments = c.Arguments, WorkingDirectory = c.WorkingDirectory })
                     .ToArray(),
@@ -774,8 +803,11 @@ public sealed class ClaudeEvidenceChannel : IDisposable
 
         var settings = new Dictionary<string, object> { ["hooks"] = hooks };
 
-        if (tools.Length > 0)
-            settings["permissions"] = new { allow = tools };
+        // The reader is allowed like the signals and, unlike them, no hook observes it: a read is not something the controller records.
+        string[] allowed = offers.TaskContext ? [.. tools, ClaudeEvidenceFormat.TaskContextToolFullName] : tools;
+
+        if (allowed.Length > 0)
+            settings["permissions"] = new { allow = allowed };
 
         return JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
     }

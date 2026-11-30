@@ -529,7 +529,7 @@ internal sealed class StatusCommand(CliServices services)
         try
         {
             return new RunConversationStore(store, services.Clock, fileName).Find(runId) is null
-                ? "native conversation: none recorded (a fresh session would be started, with the task and everything people added to it so far)"
+                ? "native conversation: none recorded (a fresh session would be started, with the task as given; it reads later changes from the task context)"
                 : "native conversation recorded";
         }
         catch (InvalidAgentConversationException e)

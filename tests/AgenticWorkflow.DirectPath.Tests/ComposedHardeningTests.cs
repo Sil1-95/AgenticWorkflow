@@ -38,9 +38,9 @@ public sealed class ComposedHardeningTests : IDisposable
     private async Task<(DirectRunResult Result, WorkflowTaskService Service)> RunAsync(IAgentRuntime runtime, int maxTurns = 3)
     {
         var service = await DirectPathSetup.OpenServiceAsync(_database);
-        await DirectPathSetup.CreateTaskAsync(service, "Rename GetMeal to GetFood");
+        await DirectPathSetup.CreateTaskAsync(service, DirectPathSetup.Intent);
 
-        var runner = new DirectPathRunner(service, runtime, new GitImplementationStateProvider(), new LocalVerificationRunner());
+        var runner = new DirectPathRunner(service, runtime, new GitImplementationStateProvider(), new LocalVerificationRunner(), taskContext: DirectPathSetup.UnreadTaskContext);
         var result = await runner.RunAsync(DirectPathSetup.TaskId, DirectPathSetup.Definition(_repo.Root, DirectPathSetup.SymbolChecks(), maxTurns));
         return (result, service);
     }

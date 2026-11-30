@@ -8,6 +8,7 @@ internal static class Help
         "status" => Status,
         "show" => Show,
         "spec" => Spec,
+        "context" => Context,
         "runs" => Runs,
         "abort" => Abort,
         "accept" => Accept,
@@ -33,6 +34,7 @@ internal static class Help
           aw runs [--limit <n>]
           aw status <run-id> [--json]
           aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]
+          aw context <run-id> [--history [--after <revision>] | --json]
           aw accept <run-id> [--gate <gate-id>]
           aw approve <run-id> --gate <gate-id> [--interactive | --non-interactive]
           aw request-changes <run-id> --feedback "<what to change>" [--gate <gate-id>] [--interactive | --non-interactive]
@@ -56,6 +58,7 @@ internal static class Help
           runs             List the most recent runs (id, state, start time, workspace, task) to find a run id again. Reads the durable state only.
           status           Replay a run's durable event stream and show its state and pending gate (works from any later process).
           spec             Read the WHAT or HOW a run proposed: its decisions and files, and their content exactly as offered ('spec show'). Read-only.
+          context          Read the durable context of a run's task: the task as given, every later change of it, and what is approved. Read-only.
           accept           ACCEPT the result at the run's gate (acceptance human only); the run completes. No agent or model is involved.
           approve          APPROVE the agent's WHAT proposal (the requirements) or HOW proposal (the design); the agent then continues in its own conversation. Completes nothing.
           request-changes  Do not accept / approve: close the gate, give feedback, and continue the work in the agent's own native conversation (resumed when possible).
@@ -253,9 +256,9 @@ internal static class Help
         same conversation is told to revise the WHAT and not to implement yet; the run ends with exit 20 again once the revised proposal is recorded. A HOW proposal works the
         same way (a human_how_changes revision; exit 22 again once the revised HOW is recorded).
         Closes the open gate as not approved (it can never be accepted afterwards), returns the run to RUNNING under a new semantic
-        revision, and continues the work in the agent's own native conversation: it is resumed in a new process and sent only your feedback. Only when it cannot
-        be resumed (an explicit, reported fallback) is a fresh session started, which is sent the original task as well. The controller then verifies again and a
-        new ACCEPT gate opens (exit 17). Feedback is bounded (2000 characters). The run works from the settings recorded when it started, whatever the project's configuration says now.
+        revision, and continues the work in the agent's own native conversation: it is resumed in a new process and sent your feedback with where the task stands.
+        Only when it cannot be resumed (an explicit, reported fallback) is a fresh session started, which is sent the original task as well; earlier changes it
+        reads from the task context ('aw context'). The controller then verifies again and a new ACCEPT gate opens (exit 17). Feedback is bounded (2000 characters). The run works from the settings recorded when it started, whatever the project's configuration says now.
         If the runtime fails after your decision was recorded, the run is BLOCKED (exit 14, or 11 / 130) and 'aw continue' retries the same work.
 
         """;
@@ -267,8 +270,9 @@ internal static class Help
         question, why it matters and its id). The question id is required: an answer is always about a named question, so a stale or wrong one cannot be applied
         by accident. Free text is valid here because it is an answer; it is never read as an approval, and nothing is accepted by answering.
         Records the answer and a new semantic revision (human_clarification) in one step, returns the run to RUNNING and continues the work in the agent's own
-        native conversation, resumed in a new process and sent only the question and your answer. Only when it cannot be resumed (an explicit, reported
-        fallback) is a fresh session started, which is sent the task and everything people added so far, in order; if that does not fit its bound it is refused.
+        native conversation, resumed in a new process and sent the question and your answer with where the task stands. Only when it cannot be resumed (an
+        explicit, reported fallback) is a fresh session started, which is sent the task as given and your answer. Earlier changes of the task are not
+        repeated, however many there are: the agent reads them from the task context ('aw context').
         Then the controller verifies: the run completes (acceptance none, exit 0) or its ACCEPT gate opens (acceptance human, exit 17).
         Refused (exit 18, nothing recorded) when the question is unknown to the run, already answered, stale, or is not the run's open question, or when the files of
         an approved WHAT or HOW no longer say what was approved or cannot be read (restore them, or cancel the run); the answer
@@ -327,6 +331,26 @@ internal static class Help
           --working           With --artifact or --all: print what the project holds now instead.
 
         Read-only: nothing is decided or recorded. A preserved copy that is missing or damaged is reported (exit 4) and nothing is shown in its place.
+
+        """;
+
+    private const string Context = """
+        Usage: aw context <run-id> [--history [--after <revision>] | --work] [--page [--cursor <cursor>]] [--json]
+
+        The durable context of the run's task, projected from its recorded history and settings: what the task's agents read with their read_task_context tool, and what
+        you need when you want to know what was asked, what was decided and where the work stands. Without options it prints where the task stands, what is approved (the
+        files, by digest, never their content) and the task exactly as it was given.
+
+          --history           Print every change of the task since it was given, oldest first and complete: requested changes, answers, sent-back proposals, approvals
+                              and reported evidence, each with its semantic revision, its source and the recorded words.
+          --after <revision>  With --history: only the changes after that semantic revision.
+          --work              Print the current work: who holds it and what they may change, the rules and checks, the implementation and its verification, the Proof
+                              Contract, the latest review and proof with their findings, and the delegation.
+          --page              Print one page of the chosen part, as an agent reads it. A page that is not the last names the cursor to read on with.
+          --cursor <cursor>   With --page: the page that cursor names. A cursor of the current work stops being accepted once the work changes.
+          --json              Without --page: the whole task context as one JSON document. With --page: that page as one JSON document.
+
+        Read-only, in any state of the run: nothing is decided or recorded.
 
         """;
 

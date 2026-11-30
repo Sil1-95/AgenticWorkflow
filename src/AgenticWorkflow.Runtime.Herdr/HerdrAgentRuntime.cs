@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
@@ -118,7 +119,7 @@ internal sealed class HcSharedCoreControl(HcClient client) : IHerdrServerControl
 /// was set up and its harness shows that it runs it.</item>
 /// </list>
 /// </summary>
-public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource, IAgentConversationRuntime, IAgentSignalSource, IImplementationGuard, IAsyncDisposable
+public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource, IAgentConversationRuntime, IAgentSignalSource, IImplementationGuard, IAgentTaskContextAccess, IAsyncDisposable
 {
     private static readonly TimeSpan CheckIn = TimeSpan.FromSeconds(5);
 
@@ -484,6 +485,31 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         }
     }
 
+    // ---- IAgentTaskContextAccess -----------------------------------------------------------------------------------
+
+    public bool CanReadTaskContext(ProfileId profile, AgentSessionPurpose purpose)
+        => _profiles.TryGetValue((profile, purpose), out var launch) && launch.Evidence is { OfferTaskContext: true };
+
+    public Task PublishTaskContextAsync(AgentSessionId session, TaskContextView context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (Find(session).Evidence is not { OffersTaskContext: true } channel)
+            throw new AgentRuntimeException($"Agent session {session} was not given {AgentTaskContextReader.ToolName}, so it cannot be given the task context.");
+
+        try
+        {
+            channel.PublishTaskContext(context);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentRuntimeException($"The task context could not be written for agent session {session}: {e.Message}", e);
+        }
+
+        return Task.CompletedTask;
+    }
+
     // ---- IAgentSignalSource ----------------------------------------------------------------------------------------
 
     public bool CanSignal(ProfileId profile)
@@ -492,7 +518,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
     public bool CanSignal(ProfileId profile, AgentSessionPurpose purpose)
         => _profiles.TryGetValue((profile, purpose), out var launch)
            && launch.Evidence is { } evidence
-           && OffersOf(evidence).Any;
+           && OffersOf(evidence).AnySignal;
 
     public Task<IReadOnlyList<AgentClarificationSignal>> CollectClarificationsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
     {
@@ -720,7 +746,8 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         options.OfferDelegation,
         options.OfferHandback,
         options.OfferNoChange,
-        options.Guarded)
+        options.Guarded,
+        options.OfferTaskContext)
     {
         AlsoProhibited = options.AlsoProhibited,
     };

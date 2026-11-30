@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -38,7 +39,7 @@ public sealed class HowStageTests
         public ImplementationState Baseline => Baselines.Saved[^1].Baseline;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -480,7 +481,7 @@ public sealed class HowStageTests
 
         var prompt = rig.PromptOf(result);
         Assert.StartsWith("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains("Approved HOW:", prompt, StringComparison.Ordinal);
+        Assert.Contains("The approved HOW in force:", prompt, StringComparison.Ordinal);
         Assert.Contains(gate.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
         Assert.Contains(HowFixtures.Design, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain(HowFixtures.DefaultApproach, prompt, StringComparison.Ordinal);   // the design is read from its file, never sent
@@ -691,7 +692,7 @@ public sealed class HowStageTests
     // ---- history and the fresh fallback ------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_conversation_that_cannot_be_resumed_falls_back_explicitly_with_the_ordered_history_and_pointers_to_the_approved_design()
+    public async Task A_conversation_that_cannot_be_resumed_falls_back_explicitly_with_pointers_to_the_approved_design_and_a_readable_history()
     {
         var (rig, _, v1) = await ProposedAsync();
         await rig.Gates.RequestChangesAsync(Fixture.TaskOne, v1.Id, "Hard rename only.");
@@ -701,11 +702,9 @@ public sealed class HowStageTests
         var v2 = second.Task!.Task.PendingGate!;
         await rig.ApproveHowAsync(v2.Id);
 
-        var entries = HumanInputHistory.Of(await rig.LoadAsync());
-        Assert.Equal([HumanInputKind.WhatApproved, HumanInputKind.HowChangesRequested, HumanInputKind.HowApproved], entries.Select(e => e.Kind).ToArray());
-        Assert.True(HumanInputHistory.TryRender(entries, out var history));
-        Assert.True(history.IndexOf("Hard rename only.", StringComparison.Ordinal) < history.IndexOf("Human approved the HOW", StringComparison.Ordinal));
-        Assert.DoesNotContain("no alias.", history, StringComparison.Ordinal);
+        var context = TaskContextProjector.Project(await rig.LoadAsync());
+        Assert.Equal([TaskContextEntryKind.WhatApproved, TaskContextEntryKind.HowChangesRequested, TaskContextEntryKind.HowApproved], context.History.Select(e => e.Kind).ToArray());
+        Assert.DoesNotContain("no alias.", TaskContextText.History(context), StringComparison.Ordinal);
 
         rig.Store.Records.Clear();   // nothing recorded to resume
         rig.H.Runtime.Enqueue(rig.H.Renames());
@@ -715,12 +714,13 @@ public sealed class HowStageTests
         Assert.Equal(new AgentContinuation(AgentContinuationKind.FreshSession, AgentContinuationReasons.NoConversationRecorded), result.Continuation);
         var prompt = rig.H.Runtime.Sends[^1].Prompt;
         Assert.Contains("Rename the public method", prompt, StringComparison.Ordinal);   // the fresh session is told the task
-        Assert.Contains("Hard rename only.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hard rename only.", prompt, StringComparison.Ordinal);   // an earlier change is read, not replayed
+        Assert.Contains("Hard rename only.", TaskContextText.History(rig.H.TaskContext.Published[^1].Context), StringComparison.Ordinal);
         Assert.Contains("The approved HOW in force:", prompt, StringComparison.Ordinal);
         Assert.Contains(v2.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
         Assert.Contains(HowFixtures.Design, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("Hard rename, no alias.", prompt, StringComparison.Ordinal);   // the design is read from its file
-        Assert.Contains("Human approved the HOW", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Human approved", prompt, StringComparison.Ordinal);
     }
 
     // ---- recovery ----------------------------------------------------------------------------------------------------------------

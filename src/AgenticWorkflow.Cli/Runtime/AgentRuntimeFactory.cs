@@ -29,7 +29,8 @@ internal sealed class AgentRuntimeHost(
     IAgentConversationRuntime? conversations = null,
     IAgentSignalSource? signals = null,
     string? ownedSession = null,
-    IImplementationGuard? guard = null) : IAsyncDisposable
+    IImplementationGuard? guard = null,
+    IAgentTaskContextAccess? taskContext = null) : IAsyncDisposable
 {
     public IAgentRuntime Runtime { get; } = runtime;
 
@@ -44,6 +45,9 @@ internal sealed class AgentRuntimeHost(
 
     /// <summary>Null when the runtime cannot keep a session from changing the project: a task whose implementation must wait for a Proof Contract then cannot run on it.</summary>
     public IImplementationGuard? Guard { get; } = guard;
+
+    /// <summary>Null when the runtime cannot let an agent read the durable task context: a task that has changed since it was given then cannot run on it.</summary>
+    public IAgentTaskContextAccess? TaskContext { get; } = taskContext;
 
     /// <summary>
     /// The name of what this host will start that outlives the process that started it: its own isolated Herdr core, or its terminals in a task tab of a person's core. It is
@@ -300,10 +304,10 @@ internal sealed class HerdrAgentRuntimeFactory(
 
         var owned = display is null ? runtime.Session : HerdrTaskTerminals.OwnedName(runtime.Marker, runtime.Session);
 
-        return new AgentRuntimeHost(runtime, runtime, runtime, runtime, runtime, owned, runtime);
+        return new AgentRuntimeHost(runtime, runtime, runtime, runtime, runtime, owned, runtime, runtime);
     }
 
-    private AgentLaunchProfile LaunchOf(LaunchBinding binding, (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) session)
+    internal AgentLaunchProfile LaunchOf(LaunchBinding binding, (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) session)
         => string.Equals(binding.Execution.Harness, Harnesses.Pi, StringComparison.Ordinal)
             ? PiLaunch.Profile(
                 binding.Profile,
@@ -341,10 +345,10 @@ internal sealed class HerdrAgentRuntimeFactory(
     private (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) RoleSessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy, bool keepsSpecification)
     {
         if (role == DirectPathRoles.ReviewerRoleId)
-            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferReview = true }, AgentSessionPurpose.Review, PiToolSet.ReadOnly);
+            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferReview = true }, AgentSessionPurpose.Review, PiToolSet.ReadOnly);
 
         if (role == DirectPathRoles.ProverRoleId)
-            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferProve = true }, AgentSessionPurpose.Prove, PiToolSet.ReadOnly);
+            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferProve = true }, AgentSessionPurpose.Prove, PiToolSet.ReadOnly);
 
         // A Worker performs what was delegated: it can ask, report evidence that returns the work to the Primary, recommend an independent review (which approves nothing)
         // and hand the work back. It is never offered the Proof Contract: adding formal proof is the Primary's. Where the task has specification files in force, its
@@ -353,7 +357,7 @@ internal sealed class HerdrAgentRuntimeFactory(
         {
             return (
                 settings.ToolPolicy,
-                new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferClarification = true, OfferReclassification = true, OfferReviewRequest = true, OfferHandback = true, Guarded = keepsSpecification },
+                new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferClarification = true, OfferReclassification = true, OfferReviewRequest = true, OfferHandback = true, Guarded = keepsSpecification },
                 AgentSessionPurpose.Worker,
                 PiToolSet.All);
         }
@@ -368,6 +372,7 @@ internal sealed class HerdrAgentRuntimeFactory(
             new ClaudeEvidenceOptions
             {
                 HookExecutable = HookPath,
+                OfferTaskContext = true,
                 OfferClarification = true,
                 OfferWhat = true,
                 OfferHow = true,

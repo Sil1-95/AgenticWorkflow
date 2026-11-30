@@ -221,6 +221,13 @@ export class AwClient {
     return projectReply(result, () => (result.code === EXIT.stale ? { kind: KIND.stale, code: "commands_changed" } : { kind: KIND.refused, code: "trust_refused" }));
   }
 
+  /** One page of the task's durable context, as its agents read it: `view` is "current", "history" or "work", and `cursor` continues it. */
+  taskContextPage(taskId, view, cursor = null) {
+    const part = view === "current" ? [] : [`--${view}`];
+    const from = cursor ? ["--cursor", cursor] : [];
+    return this.#run(["context", taskId, ...part, "--page", ...from, "--json"], 60000);
+  }
+
   /** One file of the WHAT or HOW a gate offered, from the task's preserved copy: `aw spec show` answers with the text itself, not a JSON document. */
   async showSpecification(taskId, gateId, artifact) {
     let result;

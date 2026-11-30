@@ -105,7 +105,13 @@ internal static class ClaudeEvidenceFormat
     /// <summary>The no-change tool as the harness names it: what the hook matcher and the session's allow rule refer to.</summary>
     public const string NoChangeToolFullName = ToolPrefix + AgentNoChangeSignal.ToolName;
 
+    /// <summary>The task context reader as the harness names it: what the session's allow rule refers to. Reading records nothing, so no hook matches it.</summary>
+    public const string TaskContextToolFullName = ToolPrefix + AgentTaskContextReader.ToolName;
+
     public const string McpConfigFile = "mcp.json";
+
+    /// <summary>The copy of the task context the controller gives a session for its reader, replaced before each turn.</summary>
+    public const string TaskContextFile = "task-context.json";
 
     /// <summary>The first argument of the hook executable when it is started as the clarification MCP server instead of as a hook.</summary>
     public const string McpModeArgument = ClaudeClarificationServer.ModeArgument;
@@ -204,6 +210,10 @@ internal sealed class ChannelConfig
     /// <summary>True when the session is a Primary that was given the no-change tool; only then does the hook record (and stop the turn for) such a conclusion.</summary>
     [JsonPropertyName("no_change")]
     public bool NoChange { get; init; }
+
+    /// <summary>True when the session was given the task context reader.</summary>
+    [JsonPropertyName("task_context")]
+    public bool TaskContext { get; init; }
 
     [JsonPropertyName("candidates")]
     public required IReadOnlyList<ChannelCandidate> Candidates { get; init; }

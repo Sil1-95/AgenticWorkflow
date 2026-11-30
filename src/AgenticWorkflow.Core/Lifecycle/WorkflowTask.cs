@@ -177,6 +177,17 @@ public sealed record WorkflowTask
     }
 
     /// <summary>
+    /// True when <paramref name="reclassification"/> invalidated an approval of the stage it names, which is then revised; otherwise it made a stage nothing had
+    /// approved one that a person must now approve.
+    /// </summary>
+    public bool Reopens(Reclassification reclassification)
+    {
+        var stage = reclassification.Stage == ReclassificationStage.What ? GateType.What : GateType.How;
+
+        return reclassification.InvalidatedGates.Any(id => Gates.First(g => g.Id == id).Type == stage);
+    }
+
+    /// <summary>
     /// Why an approved <paramref name="gate"/> is no longer current, or null while it is (or when it was never approved). Derived from the history alone:
     /// a reclassification names the gates it invalidated, and an approved HOW is also not current once a WHAT is proposed after it, whether that replaces the WHAT
     /// it was designed against or is the first the task has. It is never inferred from the mere existence of a later semantic revision.

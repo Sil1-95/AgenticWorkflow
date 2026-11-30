@@ -48,10 +48,10 @@ public sealed class ComposedDirectPathTests : IDisposable
     private async Task<(DirectRunResult Result, WorkflowTaskService Service, ScriptedRuntime Runtime)> RunAsync(params Action[] turns)
     {
         var service = await DirectPathSetup.OpenServiceAsync(_database);
-        await DirectPathSetup.CreateTaskAsync(service, "Rename GetMeal to GetFood");
+        await DirectPathSetup.CreateTaskAsync(service, DirectPathSetup.Intent);
 
         var runtime = new ScriptedRuntime(turns);
-        var runner = new DirectPathRunner(service, runtime, new GitImplementationStateProvider(), new LocalVerificationRunner());
+        var runner = new DirectPathRunner(service, runtime, new GitImplementationStateProvider(), new LocalVerificationRunner(), taskContext: DirectPathSetup.UnreadTaskContext);
 
         var result = await runner.RunAsync(DirectPathSetup.TaskId, DirectPathSetup.Definition(_repo.Root, DirectPathSetup.SymbolChecks()));
         return (result, service, runtime);

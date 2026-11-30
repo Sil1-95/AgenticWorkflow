@@ -75,7 +75,8 @@ public static class ClaudeHookHandler
             }
 
             var raw = await stdin.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-            var record = await BuildRecordAsync(config, raw, state, clock, cancellationToken).ConfigureAwait(false);
+            if (await BuildRecordAsync(config, raw, state, clock, cancellationToken).ConfigureAwait(false) is not { } record)
+                return 0;
 
             Write(directory, record);
 
@@ -112,7 +113,8 @@ public static class ClaudeHookHandler
         return 0;
     }
 
-    private static async Task<RawEvent> BuildRecordAsync(
+    /// <summary>The record of one hook event, or null for a read of the task context, which is nothing the controller observes.</summary>
+    private static async Task<RawEvent?> BuildRecordAsync(
         ChannelConfig config,
         string raw,
         IImplementationStateProvider state,
@@ -161,6 +163,7 @@ public static class ClaudeHookHandler
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.DelegationToolFullName => DelegationRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.HandbackToolFullName => HandbackRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.NoChangeToolFullName => NoChangeRecord(config, root, clock),
+                "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.TaskContextToolFullName => null,
                 "PostToolUse" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolSuccess, clock),
                 "PostToolUseFailure" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolFailure, clock),
                 "PostToolBatch" => await BatchRecordAsync(config, root, state, clock, cancellationToken).ConfigureAwait(false),

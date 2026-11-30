@@ -84,6 +84,9 @@ internal sealed class CliApp(CliServices services)
                 case SpecShowRequest spec:
                     return await new SpecShowCommand(services).ExecuteAsync(spec, cancellationToken).ConfigureAwait(false);
 
+                case ContextRequest context:
+                    return await new ContextCommand(services).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+
                 case ShowRequest show:
                     return await new ShowCommand(services).ExecuteAsync(show, cancellationToken).ConfigureAwait(false);
 

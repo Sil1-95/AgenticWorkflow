@@ -214,7 +214,9 @@ internal static class TaskProjection
         return withRevision with
         {
             Reclassifications = current.Reclassifications.Add(reclassification),
-            StateReason = $"Reclassified: new evidence invalidated the {reclassification.StageName}; it must be approved again before anything is implemented.",
+            StateReason = current.Reopens(reclassification)
+                ? $"Reclassified: new evidence invalidated the approved {reclassification.StageName}; it must be approved again before anything is implemented."
+                : $"Reclassified: new evidence made a human-approved {reclassification.StageName} required; it must be approved before anything is implemented.",
         };
     }
 

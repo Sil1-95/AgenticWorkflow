@@ -72,6 +72,11 @@ public sealed class AgentCliIsolationTests
 
     [Theory]
     [MemberData(nameof(Sessions))]
+    public void Every_session_is_given_the_read_only_task_context_in_place_of_the_command_line(string role, ExecutionStrategy strategy)
+        => Assert.True(SessionOf(role, strategy).Evidence.OfferTaskContext);
+
+    [Theory]
+    [MemberData(nameof(Sessions))]
     public void Every_session_s_guard_refuses_what_its_toolchain_adds_to_the_product_s_own_refusals(string role, ExecutionStrategy strategy)
     {
         Assert.Equal(["flutter pub", "dart pub"], SessionOf(role, strategy, toolchain: "flutter").Evidence.AlsoProhibited);

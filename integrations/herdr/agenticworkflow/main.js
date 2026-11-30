@@ -14,6 +14,7 @@ import { AwClient, explain, KIND } from "./lib/aw.js";
 import { rowOf, sortRows, detailOf } from "./lib/model.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
+import { CONTEXT_PARTS, newContext, pageSections, readContextPage, readLabel, staleContext } from "./lib/task-context.js";
 import { bindRequest, withDisplay } from "./lib/commands.js";
 import { agentsOfTask, jumpCommand, renamePlan } from "./lib/agents.js";
 import { newTaskContext, newTaskRequest, validateNewTask } from "./lib/forms.js";
@@ -71,6 +72,8 @@ export default class Cockpit extends View {
     this.profilePicker = null;
     // The files of the WHAT the person opened to read: {gateId, sections}, sections null while they are being read.
     this.specification = null;
+    // What has been read of the task context the person opened (lib/task-context.js).
+    this.taskContext = null;
     this.catalog = loadingCatalog();
     this.scroll = ScrollHandle.new();
     // The inputs on screen by field key, and the fields of each row of the scroll area: where a failed submit takes the person.
@@ -288,6 +291,7 @@ export default class Cockpit extends View {
     this.taskProfiles = null;
     this.profilePicker = null;
     this.specification = null;
+    this.taskContext = null;
     this.taskOpenedAt = Date.now();
     this.flash = null;
     this.gateInputKey = null;
@@ -304,6 +308,7 @@ export default class Cockpit extends View {
     this.taskId = null;
     this.task = null;
     this.specification = null;
+    this.taskContext = null;
     this.poller?.closeTask();
     this.flash = null;
     this.scroll.scroll_to_item(0);
@@ -1083,6 +1088,7 @@ export default class Cockpit extends View {
     if (panel) out.child(this.renderDecision(t, task, panel));
     out.child(this.renderRoles(t, task, d, roles, recovery?.changeRole));
     if (!this.shownAgents(task).length) out.child(this.renderNative(t, task));
+    out.child(this.renderTaskContext(task));
     for (const s of d.sections) out.child(v_flex().w_full().gap(4).child(heading(s.title)).child(markdown(`sec-${s.id}`, s.markdown)));
     if (d.unavailable.length) out.child(para(`Not available right now: ${d.unavailable.join(", ")}`, { dim: true, size: 11.5 }));
     out.child(para(`task ${shortId(d.id)} · version ${d.streamVersion}`, { dim: true, size: 11 }));
@@ -1242,6 +1248,54 @@ export default class Cockpit extends View {
       if (reading !== this.specification) return;
       reading.sections = fileSections(files);
       cx.notify();
+    });
+    this.cx.notify();
+  }
+
+  /** The durable task context, closed until the person asks for it. */
+  renderTaskContext(task) {
+    const open = this.taskContext?.taskId === task.taskId;
+    const label = open ? "Hide the task context" : "Read the task context";
+    const kids = [
+      para("The task as it was given, what is approved, every later change in the recorded words and the current work. Its agents read the same pages.", { dim: true, size: 11.5 }),
+      h_flex().child(button("context-toggle", label, { style: "secondary", onClick: () => this.toggleTaskContext(task.taskId) })),
+    ];
+    if (open) {
+      const stale = staleContext(task, this.taskContext);
+      if (stale) kids.push(notice(stale, "attention"));
+      for (const part of CONTEXT_PARTS) kids.push(...this.contextPart(this.taskContext, part));
+    }
+    return card("context", { title: "Task context", children: kids });
+  }
+
+  /** The pages read of one part of the task context, and the way to the next one. */
+  contextPart(context, part) {
+    const { reading, error, restarted } = context.parts[part.id];
+    const next = readLabel(context, part);
+    const kids = pageSections(context, part).map((s, i) => cardSection(`context-${part.id}-${i}`, s.heading, s.text));
+    if (restarted) kids.unshift(notice("The work changed while it was being read, so it was read again from the start.", "attention"));
+    if (reading) kids.push(para("Reading the task context…", { dim: true, size: 11.5 }));
+    if (error) kids.push(notice(explain(error), "attention"));
+    if (next) kids.push(h_flex().child(button(`context-read-${part.id}`, next, { style: "secondary", onClick: () => this.readTaskContext(part.id) })));
+    return kids;
+  }
+
+  /** Opens (or closes) the task context, read afresh from the task's history: where the task stands first, everything else as the person asks. */
+  toggleTaskContext(taskId) {
+    if (this.taskContext?.taskId === taskId) {
+      this.taskContext = null;
+      this.cx.notify();
+      return;
+    }
+    this.taskContext = newContext(taskId);
+    this.readTaskContext("current");
+  }
+
+  readTaskContext(part) {
+    const context = this.taskContext;
+    this.cx.spawn(async (cx) => {
+      await readContextPage(this.client, context, part);
+      if (context === this.taskContext) cx.notify();
     });
     this.cx.notify();
   }

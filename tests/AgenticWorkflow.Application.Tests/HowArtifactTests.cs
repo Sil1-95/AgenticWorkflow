@@ -43,7 +43,7 @@ public sealed class HowArtifactTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public DirectTaskDefinition Definition(int maxTurns = 5)
             => H.Definition(maxTurns) with

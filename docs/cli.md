@@ -16,6 +16,7 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 | `aw answer <run-id> --question <id> --text "…"` | Answers the agent's CLARIFY question. Approves nothing. Refused while the files of an approved WHAT or HOW differ or cannot be read. |
 | `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. A proposal is refused once its files differ from what was offered or cannot be read, and a HOW designed against a WHAT also once that WHAT's files do. |
 | `aw spec show <run-id> [--gate <id>] [--artifact <path> \| --all] [--working]` | [Reads a WHAT or a HOW](#reading-a-what-or-a-how): its decisions and files, and their content as offered. Read-only. |
+| `aw context <run-id> [--history [--after <revision>] \| --work] [--page [--cursor <cursor>]] [--json]` | [Reads a task's context](#reading-a-tasks-context): the task as given, what is approved, every later change of it and the current work. Read-only. |
 | `aw accept <run-id> [--gate <id>]` | Accepts the result at the ACCEPT gate; the task completes. No agent or model is involved. |
 | `aw request-changes <run-id> --feedback "…" [--gate <id>]` | Declines a gate and sends feedback; the agent's native conversation resumes. |
 | `aw continue <run-id>` | Resumes the workflow after a runtime failure interrupted its work (the first attempt, or what followed your decision). Records no new decision. |
@@ -45,6 +46,22 @@ A [WHAT](concepts.md#the-what-as-project-files) and a [HOW](concepts.md#the-how-
 
 A byte order mark is left out, and control characters other than line breaks and tabs are shown as `?`. A kept copy that is missing or damaged is reported (exit 4) and nothing is shown in its
 place. A run that proposed neither, or a path that is not one of the gate's files, is a usage error (exit 2).
+
+## Reading a task's context
+
+`aw context` reads the [durable task context](architecture.md#the-durable-task-context), the same one the task's agents read, in any state of the run.
+
+* Without options it prints the semantic revision and workflow state, the approved WHAT and HOW in force (files by digest, never their content) and the task exactly as it was given.
+* `--history` prints every change since, oldest first and complete: requested changes, answers, proposals sent back, approvals (saying whether each is still in force) and recorded evidence,
+  each with its semantic revision and the recorded words. `--after <revision>` prints only the later ones.
+* `--work` prints the current work: who holds it and what they may change, the rules it is held to, the implementation, verification, Proof Contract, findings and delegation. An agent's own
+  view of the same record begins with what its session is.
+* `--page` prints one bounded page of the chosen part, the pages the agents read, and `--cursor <cursor>` reads on from the cursor a page named. With `--json` the answer is
+  `{schemaVersion, taskId, view, semanticRevision, text, nextCursor}`. A cursor that was not given for that part, or one into work that has since changed, is refused (`invalid_cursor`,
+  exit 2).
+* `--json` without `--page` prints the whole context, meaning and work, as one document.
+
+Control characters other than line breaks and tabs are shown as `?` in the text forms. An unknown run is exit 3, an unreadable one exit 4; the work also needs the run's recorded settings.
 
 ## Controller, project and session commands
 

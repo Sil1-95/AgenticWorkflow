@@ -44,6 +44,10 @@ writes for that session only. The evidence hooks are observational (the only hoo
 the evidence host (`AgenticWorkflow.ClaudeEvidenceHook.exe`, shipped beside `aw.exe`). This record is what lets the agent's own run of a check
 [count as evidence](concepts.md#verification-and-evidence). How records are attributed to a task is in [architecture.md](architecture.md#common-signal-semantics-harness-specific-attribution).
 
+The same server gives every role `read_task_context`, the read-only [task context](architecture.md#the-durable-task-context) of the session's own task: what the task means and the
+current work. Nothing is sent to a session that cannot have it. It is allowed in that session's
+settings, and no hook records its use.
+
 ## The tool guard
 
 Every session's settings file also installs AgenticWorkflow's `PreToolUse` hook. It runs before each shell tool (`Bash`, `PowerShell`, `Monitor`) and, for a Primary and for the Worker of a

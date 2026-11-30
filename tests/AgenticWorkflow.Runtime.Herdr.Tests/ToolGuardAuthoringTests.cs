@@ -122,6 +122,62 @@ public sealed class ToolGuardAuthoringTests : IDisposable
         Assert.Contains("openspec/changes/add-login/", reason);
     }
 
+    // ---- what a refusal says comes next ------------------------------------------------------------------------------------------
+
+    /// <summary>Everything a project held still refuses: a file write, a command, and a call that cannot be checked.</summary>
+    private async Task<string[]> HeldRefusalsAsync()
+        => [ReasonOf(Write("src/Greeting.cs")), ReasonOf(Ask("bash", new { command = "touch src/Greeting.cs" })), await UncheckedRefusalAsync()];
+
+    private async Task<string> UncheckedRefusalAsync()
+    {
+        var output = new StringWriter();
+        Assert.Equal(0, await ToolGuardHook.RunAsync(_channel.Directory, new StringReader("not json"), output));
+
+        return ReasonOf(output.ToString());
+    }
+
+    [Theory]
+    [InlineData(AwaitedStage.What, "WHAT", "propose_what")]
+    [InlineData(AwaitedStage.How, "HOW", "propose_how")]
+    public async Task While_a_stage_awaits_approval_a_refusal_names_that_stage_and_never_asks_for_the_Proof_Contract_first(AwaitedStage stage, string name, string proposalTool)
+    {
+        foreach (var held in new[] { Authoring.Awaiting(stage), WriteAuthority.None.Awaiting(stage) })
+        {
+            _channel.SetWriteAuthority(held);
+
+            Assert.All(await HeldRefusalsAsync(), reason =>
+            {
+                Assert.Contains($"this task's {name} is not approved", reason);
+                Assert.Contains($"propose it with {proposalTool}", reason);
+                Assert.Contains("The Proof Contract comes after the approvals", reason);
+                Assert.DoesNotContain("request_prove", reason);
+                Assert.Equal(held.Authoring is not null, reason.Contains("openspec/changes/add-login/", StringComparison.Ordinal));
+            });
+        }
+    }
+
+    [Fact]
+    public async Task Once_no_stage_awaits_approval_a_project_held_for_its_Proof_Contract_asks_for_it()
+    {
+        _channel.SetWriteAuthority(WriteAuthority.SpecificationAuthoring(Authoring.Authoring!, approved: ApprovedSpecification.What | ApprovedSpecification.How));
+
+        Assert.All(await HeldRefusalsAsync(), reason =>
+        {
+            Assert.Contains("locked until the Proof Contract is recorded", reason);
+            Assert.Contains("Call request_prove first", reason);
+            Assert.DoesNotContain("is not approved", reason);
+        });
+    }
+
+    [Fact]
+    public async Task Where_only_files_are_fenced_no_refusal_asks_for_a_Proof_Contract()
+    {
+        _channel.SetWriteAuthority(Authoring.Awaiting(AwaitedStage.What).AllowingCommands());
+
+        Assert.DoesNotContain("request_prove", ReasonOf(Write("src/Greeting.cs")));
+        Assert.DoesNotContain("request_prove", await UncheckedRefusalAsync());
+    }
+
     [Fact]
     public void The_path_is_judged_where_it_leads_from_the_calls_working_directory()
     {

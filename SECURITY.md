@@ -45,7 +45,8 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
 * **Refused commands.** Every session refuses `aw`, whose operations are a person's, and the [commands no agent session runs](docs/configuration.md#commands-no-agent-session-runs). A
   project cannot allow them again.
 * **Human control.** AgenticWorkflow-managed agent sessions are denied the human CLI and control operations (`aw`) and are expected to use the typed workflow signals, none of which
-  approves a gate or rebinds a role. This is an enforcement boundary, with the limits of the tool guard below, not cryptographic proof that a caller is human.
+  approves a gate or rebinds a role. The one thing they can read of the workflow's state is the context of their own task (`read_task_context`): its meaning and the part of its current
+  work that the session's role works from. It is read-only and names no task or run. This is an enforcement boundary, with the limits of the tool guard below, not cryptographic proof that a caller is human.
 * **The tool guard.** AgenticWorkflow's [tool guard](docs/claude-code.md#the-tool-guard) is asked before every shell command of every session, Claude Code or Pi. It recognises those
   commands named directly or handed to another interpreter in the ordinary ways (`cmd /c`, `powershell -Command`, `bash -c`, `Start-Process` and the like). Claude Code sessions are also
   launched with Claude Code's own deny rules for them, and with its `WebFetch` and `WebSearch` tools denied. A refusal comes before any permission prompt, and a session whose guard does not

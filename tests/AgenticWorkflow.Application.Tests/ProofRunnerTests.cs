@@ -50,7 +50,7 @@ public sealed class ProofRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 5, Profile? prover = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, prover));
@@ -494,7 +494,7 @@ public sealed class ProofRunnerTests
         var packet = rig.ProverPrompt(1);
         var workingAgentPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
 
-        Assert.Contains("Rename GetMeal() to GetFood()", packet);
+        Assert.Contains(DirectHarness.Intent, packet);
         Assert.Contains("Semantic revision 1", packet);
         Assert.Contains("Claim c1:", packet);
         Assert.Contains("requires: verification:tests", packet);
@@ -504,7 +504,7 @@ public sealed class ProofRunnerTests
         Assert.Contains("src/Greeting.cs", packet);                         // the files changed
         Assert.Contains(AgentProofSubmission.ToolName, packet);
         Assert.Contains("read-only", packet);
-        Assert.DoesNotContain("Rename the public method", packet);          // the working agent's own working prompt
+        Assert.DoesNotContain("Your assignment now: implement", packet);     // the working agent's own working prompt
         Assert.DoesNotContain(workingAgentPrompt, packet);
         Assert.DoesNotContain("Done.", packet);
     }

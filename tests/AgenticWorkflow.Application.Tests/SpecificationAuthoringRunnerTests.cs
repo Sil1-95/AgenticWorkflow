@@ -38,7 +38,7 @@ public sealed class SpecificationAuthoringRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public DirectTaskDefinition Definition(int maxTurns = 3, bool layout = true)
             => H.Definition(maxTurns, new WorkspaceScope(protectedPaths: ["Fixture.sln"])) with { Specification = layout ? Layout : null };
@@ -278,6 +278,25 @@ public sealed class SpecificationAuthoringRunnerTests
         Assert.True(implementing.Permits(Source));
         Assert.False(implementing.Permits(Proposal));
         Assert.Contains("openspec/changes/rename-food/", rig.H.Runtime.Sends[1].Prompt);
+    }
+
+    [Fact]
+    public async Task The_authority_held_for_the_Proof_Contract_says_which_stage_still_awaits_approval()
+    {
+        var rig = await NewRigAsync(what: true, how: true, prove: true);
+        rig.H.Runtime.Enqueue(rig.Writes(Proposal), rig.Writes(Design), rig.Writes(Tasks));
+        rig.Signals.RaiseWhat(1, What());
+        rig.Signals.RaiseHow(2, How());
+        await rig.RunAsync();
+        var baseline = Assert.Single(rig.Baselines.Saved).Baseline;
+        await rig.ApproveWhatAsync();
+        await rig.ContinueAsync(baseline);
+        await rig.ApproveHowAsync();
+
+        await rig.ContinueAsync(baseline, maxTurns: 1);
+
+        Assert.Equal([AwaitedStage.What, AwaitedStage.How, AwaitedStage.None], rig.H.Runtime.SendAuthorities.Select(a => a.Awaited));
+        Assert.All(rig.H.Runtime.SendAuthorities, a => Assert.True(a.RestrictsCommands));
     }
 
     [Fact]

@@ -76,7 +76,7 @@ public sealed class LiveEvidenceReuseTests(ITestOutputHelper output)
 
         var database = Path.Combine(Path.GetTempPath(), "aw-live-evidence-" + Guid.NewGuid().ToString("N")[..8] + ".db");
         var suffix = Guid.NewGuid().ToString("N")[..8];
-        var hook = HookExecutable();
+        var hook = LiveFixtureSupport.HookExecutable();
 
         using var fixture = TrustedLiveFixture.ResetToBaseline(guard);
         var baselineHead = fixture.Git("rev-parse", "HEAD").Trim();
@@ -90,12 +90,12 @@ public sealed class LiveEvidenceReuseTests(ITestOutputHelper output)
             await LiveFixtureSupport.AssertBaselineIsKnownGoodAsync(fixture);
 
             var service = await DirectPathSetup.OpenServiceAsync(database);
-            await DirectPathSetup.CreateTaskAsync(service, "Rename GetMeal to GetFood in the fixture repository (evidence reuse)");
+            await DirectPathSetup.CreateTaskAsync(service, DirectPathSetup.Intent);
 
             await using var runtime = new HerdrAgentRuntime(new HerdrAgentRuntimeOptions
             {
                 Session = $"agenticworkflow-m2d-{suffix}",
-                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile, evidence: new ClaudeEvidenceOptions { HookExecutable = hook })],
+                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile, evidence: new ClaudeEvidenceOptions { HookExecutable = hook, OfferTaskContext = true })],
                 StartupTimeout = TimeSpan.FromSeconds(120),
             });
 
@@ -108,7 +108,8 @@ public sealed class LiveEvidenceReuseTests(ITestOutputHelper output)
                 new GitImplementationStateProvider(),
                 verifier,
                 new DirectRunOptions { TurnTimeout = TimeSpan.FromMinutes(10) },
-                evidence: runtime);
+                evidence: runtime,
+                taskContext: runtime);
 
             var definition = DirectPathSetup.Definition(fixture.Root, Checks(), maxTurns: 3) with
             {
@@ -199,25 +200,5 @@ public sealed class LiveEvidenceReuseTests(ITestOutputHelper output)
             LiveFixtureSupport.RestoreBaseline(guard, output.WriteLine);
             LiveFixtureSupport.DeleteDatabase(database);
         }
-    }
-
-    private static string HookExecutable()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "AgenticWorkflow.sln")))
-            directory = directory.Parent;
-
-        var root = directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
-
-        foreach (var configuration in new[] { "Debug", "Release" })
-        {
-            var path = Path.Combine(root, "src", "AgenticWorkflow.ClaudeEvidenceHook", "bin", configuration, "net10.0", "AgenticWorkflow.ClaudeEvidenceHook.exe");
-
-            if (File.Exists(path))
-                return path;
-        }
-
-        throw new FileNotFoundException("The hook executable has not been built (build the solution first).");
     }
 }

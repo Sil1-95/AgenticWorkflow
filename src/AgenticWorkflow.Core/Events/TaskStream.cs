@@ -448,13 +448,17 @@ public sealed class TaskStream
             specification,
             origin);
 
+        var effect = _state.Reopens(reclassification)
+            ? $"invalidated the approved {reclassification.StageName}"
+            : $"made a human-approved {reclassification.StageName} required";
+
         var revision = new SemanticRevision(
             revisionId,
             _state.Id,
             parent.Ordinal + 1,
             parent.Id,
             SemanticChangeKind.AgentReclassification,
-            $"New evidence invalidated the {reclassification.StageName} (reclassification {id}).",
+            $"New evidence {effect} (reclassification {id}).",
             at);
 
         Commit(new ReclassificationRecorded(reclassification, revision), at);

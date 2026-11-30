@@ -2,7 +2,7 @@ using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
-/// <summary>The workflow signal tools one session was given. The meaning of each is common to every harness; only how a harness is told about them differs.</summary>
+/// <summary>The workflow tools one session was given: the signals it may raise and the read of its task context. The meaning of each is common to every harness; only how a harness is told about them differs.</summary>
 public sealed record ChannelOffers(
     bool Clarification = false,
     bool What = false,
@@ -15,15 +15,19 @@ public sealed record ChannelOffers(
     DelegationOrigin? Delegation = null,
     bool Handback = false,
     bool NoChange = false,
-    bool Guard = false)
+    bool Guard = false,
+    bool TaskContext = false)
 {
     /// <summary>Commands the session's guard refuses besides the product's own (<see cref="ProhibitedCommands"/>).</summary>
     public IReadOnlyList<string> AlsoProhibited { get; init; } = [];
 
-    /// <summary>True when the session has a workflow tool. <see cref="Guard"/> is not one: it is the harness asking before every tool, so the session can be locked.</summary>
-    public bool Any => Clarification || What || How || Reclassification || ReviewRequest || Review || ProveRequest || Prove || Delegation is not null || Handback || NoChange;
+    /// <summary>True when the session has a tool to report to the workflow with.</summary>
+    public bool AnySignal => Clarification || What || How || Reclassification || ReviewRequest || Review || ProveRequest || Prove || Delegation is not null || Handback || NoChange;
 
-    /// <summary>True when the workflow depends on the channel: the session has a tool to report with, or must be lockable. Observing its commands alone does not.</summary>
+    /// <summary>True when the session has a workflow tool. <see cref="Guard"/> is not one: it is the harness asking before every tool, so the session can be locked.</summary>
+    public bool Any => AnySignal || TaskContext;
+
+    /// <summary>True when the workflow depends on the channel: the session has a workflow tool, or must be lockable. Observing its commands alone does not.</summary>
     public bool Required => Any || Guard;
 }
 

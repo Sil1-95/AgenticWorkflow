@@ -22,7 +22,10 @@ public sealed class WorkflowSignalPromptTests
         var h = await DirectHarness.CreateAsync(whatRequired: whatRequired, reviewRequired: reviewRequired, reviewerProfile: reviewRequired ? "reviewer-profile" : null, proveRequired: proveRequired);
         var task = (await h.Service.LoadAsync(Fixture.TaskOne)).Task;
 
-        return DirectPathPrompts.Initial(task, h.Definition(), clarify, what, how);
+        var definition = h.Definition();
+        var reader = new ContextReader(AgentSessionPurpose.Primary, new ProfileId(DirectHarness.ProfileName), WriteAuthority.Implementation);
+
+        return DirectPathPrompts.Initial(task, definition, ContextProjection.Complete(task, definition, reader, [])!, clarify, what, how);
     }
 
     private static int Line(string prompt, string signal)
@@ -169,7 +172,8 @@ public sealed class WorkflowSignalPromptTests
         var line = LineOf(await PromptAsync(), Reclassify);
 
         Assert.Contains("new evidence", line, StringComparison.Ordinal);
-        Assert.Contains("approved WHAT or HOW", line, StringComparison.Ordinal);
+        Assert.Contains("assumption behind your own plan", line, StringComparison.Ordinal);   // nothing is approved yet
+        Assert.DoesNotContain("approved", line, StringComparison.Ordinal);
         Assert.Contains("earliest stage to reconsider", line, StringComparison.Ordinal);
         Assert.Contains("\"how\"", line, StringComparison.Ordinal);
         Assert.Contains("\"what\"", line, StringComparison.Ordinal);

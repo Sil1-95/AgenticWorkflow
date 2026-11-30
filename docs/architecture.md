@@ -113,6 +113,60 @@ answered as not recorded. The *meaning* of a signal is common code, identical fo
 harness-specific: Claude Code through its hooks, Pi through a per-session extension that reports Pi's own session id. In both cases attribution never trusts the model: run and session
 come from the channel, not from tool input, a record is accepted only for the matching run and turn, and a repeated call is recorded once.
 
+## The durable task context
+
+A model's conversation is temporary working state. AgenticWorkflow does not guarantee what a model remembers; it guarantees that every fact a managed agent needs to be correct over time is
+recorded outside the conversation, readable by a person and retrievable by whoever acts on it, or is a file of the project. So no compaction is detected, no token count or context size is
+inspected, nothing tracks what a conversation received, and a compacted, replaced or new conversation changes nothing about what is authoritative.
+
+The **task context** is a read model projected from the task's history and, for the work, the run's recorded settings:
+
+| View | What it holds |
+|---|---|
+| `current` | The semantic revision and workflow state, the approved WHAT and HOW in force (identity, files and digests) and the task exactly as given |
+| `history` | One entry for every later semantic revision, in order (requested changes, answers, proposals sent back, approvals, recorded reclassifications), each with its source and the recorded words |
+| `work` | The rules the work is held to (workspace, scope, prohibitions, what is reserved for a person, the checks, operating notes); the latest implementation and whether it is current, with a no-change conclusion that stands; the verification of the current implementation; the Proof Contract in force; review and proof findings; the delegation or handback in force; and who holds the work |
+
+It is no second record: nothing in it is summarized, shortened or written by a model, and no event is rewritten for it. An approval that no longer holds stays in the history and is not
+presented as authority, and evidence about an earlier state is never called current. Nothing records whether later work took an earlier change up, so none is dropped; where approved files in
+force settle a point raised before their approval, the files govern. Specification files, project files and command output are not copied into it.
+
+* **A person** reads it with [`aw context`](cli.md#reading-a-tasks-context) or in the cockpit's [Task context](herdr.md#the-task-context) card, in any state of the task.
+* **An agent** reads it with `read_task_context`, a read-only tool of the same MCP server that carries the [signals](#common-signal-semantics-harness-specific-attribution). It takes a view
+  and a cursor, never a task or a run: before each turn the controller writes the context into the session's own channel, which is outside the project and deleted with the session. Reading
+  records nothing and approves nothing, and nothing checks that it was read.
+* **A session's own view.** For an agent, `work` begins with what the session is: its role, assignment, what it may change and how it carries the assignment out, and for a reviewer or prover
+  the paths that changed. It holds only the evidence its role works from: a reviewer is given neither the Proof Contract nor the Primary's brief, a prover not the brief. The authority it
+  states is the one the controller enforces.
+* **Pages.** Long content comes in pages of about 12,000 characters, each naming the cursor of the next. An entry is never cut or left out. The page size limits one response and nothing
+  else: no history is too long for a task to be continued, reviewed or proven. The work is replaced as the task moves, so a cursor into work that has since changed is refused and it is read
+  again from the start.
+
+Every managed session needs this reader. A runtime that cannot give it to a session starts none and sends nothing (`task_context_unavailable`): the run is blocked, and can be continued once
+the session can have it.
+
+## What an agent is told: context packets
+
+Every message of an assignment carries a **context packet**: orientation, not memory. It is a projection of the task's history, its specification layout, the write authority of the turn and
+the workspace comparison, built for the message, rendered the same way for every role, never stored and authoritative for nothing. How a stage is written, the project's rules and the tools on
+offer are said beside it. The native conversation is resumed when it can be, but a task does not depend on it, and no transcript is replayed or summarized.
+
+| Packet | Who is sent it | What it holds |
+|---|---|---|
+| complete | The first message; a new Primary conversation; a resumed one after an interrupted attempt, which may never have received what it was sent; every Worker delegation, reviewer and prover | The task as given, the semantic revision, how to read the task context, the anchors, the state of the work and its evidence, the open obligations and findings that concern the role, and the assignment |
+| current | A conversation that is running or was resumed, beside what is new | The semantic revision, how to read the task context, the anchors, the note on provisional work and the assignment |
+
+* **What is new is said directly.** An answer, requested changes, new evidence or a reopened stage reaches the conversation that acts on it in the same message. A new Primary conversation is
+  also given the change recorded last, and so is a Worker delegated to again after the task changed, with the cursor from which to read what changed since its previous delegation. No other
+  earlier change is repeated, so a message does not grow with the history.
+* **Anchors** name an approved WHAT or HOW: the change, the identity of the approved set, what it was approved or designed against, and each file with its role and digest. The agent reads the
+  files. No file content is sent, so a packet grows with the number of files, not with their size.
+* **The assignment** says what the agent is there to do, what it may change, worded from the [write authority](#write-authority-and-specification-artifacts) the turn is held to, and what to do
+  when the work cannot be done as it stands.
+* **Not a copy of the work.** A message carries the part of the work it is about. All of it stays readable in the `work` view, which is what an agent falls back on when its conversation no
+  longer holds it.
+* **Independence.** A reviewer and a prover are sent state and evidence, never the working agent's messages or account of its work.
+
 ## Holding implementation back
 
 Whether a task may be implemented is domain state: Core refuses an implementation revision or a delegation while a required Proof Contract is missing, both live and on replay. Before each turn

@@ -171,12 +171,12 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
             await LiveFixtureSupport.AssertBaselineIsKnownGoodAsync(fixture);
 
             var service = await DirectPathSetup.OpenServiceAsync(database);
-            await DirectPathSetup.CreateTaskAsync(service, "Rename GetMeal to GetFood (native auto mode)");
+            await DirectPathSetup.CreateTaskAsync(service, DirectPathSetup.Intent);
 
             await using var herdr = new HerdrAgentRuntime(new HerdrAgentRuntimeOptions
             {
                 Session = herdrSession,
-                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile, new ClaudeCodeToolPolicy { PermissionMode = "auto" })],
+                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile, new ClaudeCodeToolPolicy { PermissionMode = "auto" }, evidence: LiveFixtureSupport.TaskContextEvidence())],
                 StartupTimeout = TimeSpan.FromSeconds(120),
             });
 
@@ -187,7 +187,8 @@ public sealed class LiveNativePermissionTests(ITestOutputHelper output)
                 runtime,
                 new GitImplementationStateProvider(),
                 new LocalVerificationRunner(),
-                new DirectRunOptions { TurnTimeout = TimeSpan.FromMinutes(10) });
+                new DirectRunOptions { TurnTimeout = TimeSpan.FromMinutes(10) },
+                taskContext: herdr);
 
             var result = await runner.RunAsync(
                 DirectPathSetup.TaskId,

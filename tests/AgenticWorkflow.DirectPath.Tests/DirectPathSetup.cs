@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
@@ -28,8 +29,22 @@ internal static class DirectPathSetup
     /// <summary>How the one bound role is launched: Claude Code with its own default model and reasoning.</summary>
     private static ExecutionConfiguration ClaudeLaunch { get; } = new("claude-code", null, null, "live-test");
 
+    /// <summary>The task context reader every managed session needs, for an agent that is scripted and reads nothing.</summary>
+    public static IAgentTaskContextAccess UnreadTaskContext { get; } = new Unread();
+
+    private sealed class Unread : IAgentTaskContextAccess
+    {
+        public bool CanReadTaskContext(ProfileId profile, AgentSessionPurpose purpose) => true;
+
+        public Task PublishTaskContextAsync(AgentSessionId session, TaskContextView context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     public static async Task<WorkflowTaskService> OpenServiceAsync(string databasePath)
         => new(await SqliteEventStore.OpenAsync(databasePath), new GuidIdSource(), new SystemClock());
+
+    /// <summary>The task the live runs ask for.</summary>
+    public const string Intent =
+        "Rename the public method Menu.GetMeal() to GetFood() and update every reference to it (source and tests). Keep behavior identical.";
 
     /// <summary>Creates the task with an explicit working-tree boundary and the one explicit role binding.</summary>
     public static async Task<TaskSnapshot> CreateTaskAsync(
@@ -60,7 +75,6 @@ internal static class DirectPathSetup
 
     public static DirectTaskDefinition Definition(string workspace, IReadOnlyList<VerificationCheckSpec> checks, int maxTurns = 3)
         => new(
-            "Rename the public method Menu.GetMeal() to GetFood() and update every reference to it (source and tests). Keep behavior identical.",
             workspace,
             ClaudeProfile,
             new WorkspaceScope(

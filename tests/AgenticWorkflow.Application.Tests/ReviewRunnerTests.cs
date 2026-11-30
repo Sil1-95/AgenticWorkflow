@@ -38,7 +38,7 @@ public sealed class ReviewRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4, Profile? reviewer = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, reviewer));
@@ -234,14 +234,14 @@ public sealed class ReviewRunnerTests
         var packet = rig.ReviewerPrompt(1);
         var workingAgentPrompt = rig.PromptsOf(new AgentSessionId("session-1")).First();
 
-        Assert.Contains("Rename GetMeal() to GetFood()", packet);                // the task
+        Assert.Contains(DirectHarness.Intent, packet);                // the task
         Assert.Contains("Semantic revision 1", packet);
         Assert.Contains("Implementation revision:", packet);
         Assert.Contains("tests:", packet);                                       // the verification the controller already holds
         Assert.Contains("Do NOT run the configured checks again", packet);
         Assert.Contains("src/Greeting.cs", packet);                              // the files changed
         Assert.Contains(AgentReviewSubmission.ToolName, packet);                 // the output schema's capability
-        Assert.DoesNotContain("Rename the public method", packet);               // the working agent's own working prompt
+        Assert.DoesNotContain("Your assignment now: implement", packet);          // the working agent's own working prompt
         Assert.DoesNotContain(workingAgentPrompt, packet);
         Assert.DoesNotContain("Done.", packet);
     }

@@ -323,6 +323,25 @@ public sealed class ReclassificationTests
         Assert.Equal(stream.State, replayed);
     }
 
+    [Fact]
+    public void Only_a_stage_whose_approval_was_invalidated_is_said_to_need_approval_again()
+    {
+        var added = NewStream(how: false);
+        var addition = Reclassify(added, ReclassificationStage.How, 2);
+
+        Assert.False(added.State.Reopens(addition));
+        Assert.Contains("made a human-approved HOW required", added.State.StateReason, StringComparison.Ordinal);
+        Assert.Contains("made a human-approved HOW required", added.State.CurrentSemanticRevision.Explanation, StringComparison.Ordinal);
+
+        var revised = NewStream(how: true);
+        ApproveHow(revised, 2);
+        var revision = Reclassify(revised, ReclassificationStage.How, 5);
+
+        Assert.True(revised.State.Reopens(revision));
+        Assert.Contains("invalidated the approved HOW; it must be approved again", revised.State.StateReason, StringComparison.Ordinal);
+        Assert.Contains("invalidated the approved HOW", revised.State.CurrentSemanticRevision.Explanation, StringComparison.Ordinal);
+    }
+
     // ---- the agent cannot lower rigor ----------------------------------------------------------------------------------------------------
 
     [Fact]

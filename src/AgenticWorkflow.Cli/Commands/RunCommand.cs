@@ -101,7 +101,7 @@ internal sealed class RunCommand(CliServices services)
         var metadata = new RunMetadata(RunMetadata.CurrentVersion, runId.ToString(), project.Workspace, services.Clock.UtcNow, project.ConfigPath, project.ConfigSha256);
         store.Create(runId, metadata, executionSettings);
         var settings = store.ReadSettings(runId, store.ReadMetadata(runId).Metadata!);
-        var definition = settings.ToDefinition(objective, resolved);
+        var definition = settings.ToDefinition(resolved);
 
         // Held until the stretch ends: while it is, the run's agent session (if one is waiting for a person) can still be answered natively.
         var liveLock = store.AcquireLiveLock(runId);

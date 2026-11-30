@@ -560,7 +560,7 @@ public sealed class DirectPathRunnerTests
         Assert.Throws<ArgumentOutOfRangeException>(() => h.Definition(maxTurns: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => h.Definition(maxTurns: DirectTaskDefinition.MaxAllowedTurns + 1));
         Assert.Throws<ArgumentException>(() => new DirectTaskDefinition(
-            "x", @"C:\w", good.PrimaryProfile, good.Scope, [good.Checks[0], good.Checks[0]], 3));
+            @"C:\w", good.PrimaryProfile, good.Scope, [good.Checks[0], good.Checks[0]], 3));
     }
 
     [Theory]

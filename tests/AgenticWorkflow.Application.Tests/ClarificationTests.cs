@@ -259,7 +259,7 @@ public sealed class ClarificationTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync() => Runner().RunAsync(Fixture.TaskOne, H.Definition());
 
@@ -561,45 +561,30 @@ public sealed class ClarificationTests
     }
 
     [Fact]
-    public async Task The_fresh_projection_lists_every_human_input_in_order_and_is_refused_deterministically_when_it_does_not_fit()
+    public async Task A_fresh_session_is_given_the_latest_answer_and_reads_every_earlier_one_however_much_was_answered()
     {
         var (rig, _, gate) = await AskedAsync();
-        var first = new string('a', GateDecision.MaxAnswerLength);
-        await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, first, DirectHarness.WorkspacePath);
-        var task = await rig.LoadAsync();
+        var answers = Enumerable.Range(0, 30).Select(n => $"Answer {n}: {new string('a', 1_900)}").ToList();
+        var snapshot = (await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, answers[0], DirectHarness.WorkspacePath)).Change.Snapshot;
 
-        var entries = HumanInputHistory.Of(task);
-        Assert.Equal([HumanInputKind.Clarification], entries.Select(e => e.Kind).ToArray());
-        Assert.True(HumanInputHistory.TryRender(entries, out var text));
-        Assert.Contains(Question, text, StringComparison.Ordinal);
-
-        // more than the bounded budget: refused, never truncated or summarised
-        var many = Enumerable.Repeat(entries[0], HumanInputHistory.MaxCharacters / GateDecision.MaxAnswerLength + 2).ToList();
-        Assert.False(HumanInputHistory.TryRender(many, out _));
-    }
-
-    [Fact]
-    public async Task A_history_too_large_for_a_fresh_session_is_refused_before_any_session_is_started()
-    {
-        var (rig, _, gate) = await AskedAsync();
-        var big = new string('a', GateDecision.MaxAnswerLength);
-        var snapshot = (await rig.Clarifications.AnswerAsync(Fixture.TaskOne, gate.Id, big, DirectHarness.WorkspacePath)).Change.Snapshot;
-
-        // more rounds of question and answer, until the ordered history no longer fits
-        for (var round = 0; round < HumanInputHistory.MaxCharacters / GateDecision.MaxAnswerLength + 1; round++)
+        foreach (var answer in answers.Skip(1))
         {
-            snapshot = (await rig.H.Service.OpenClarifyGateAsync(snapshot, rig.H.Service.NewGateId(), new ClarificationRequest($"Question {round}?", "why", 1))).Snapshot;
-            snapshot = (await rig.H.Service.AnswerClarificationAsync(snapshot, snapshot.Task.PendingGate!.Id, big)).Snapshot;
+            snapshot = (await rig.H.Service.OpenClarifyGateAsync(snapshot, rig.H.Service.NewGateId(), new ClarificationRequest("Another question?", "why", 1))).Snapshot;
+            snapshot = (await rig.H.Service.AnswerClarificationAsync(snapshot, snapshot.Task.PendingGate!.Id, answer)).Snapshot;
         }
 
-        rig.Store.Records.Clear();   // nothing to resume: the fresh fallback would be needed
-        var sessionsBefore = rig.H.Runtime.Starts.Count;
+        rig.Store.Records.Clear();   // nothing recorded to resume
+        rig.H.Runtime.Enqueue(rig.H.Renames());
 
         var result = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Rejected, result.Status);
-        Assert.Contains("fresh_context_too_large", result.Reason, StringComparison.Ordinal);
-        Assert.Equal(sessionsBefore, rig.H.Runtime.Starts.Count);
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.Equal(AgentContinuationKind.FreshSession, result.Continuation!.Kind);
+        var prompt = rig.H.Runtime.Sends[^1].Prompt;
+        Assert.Contains(answers[^1], prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(answers[0], prompt, StringComparison.Ordinal);
+        Assert.True(prompt.Length < 10_000, $"the prompt is {prompt.Length} characters");
+        Assert.Equal(answers, rig.H.TaskContext.Published[^1].Context.History.Select(e => e.Text));
     }
 
     // ---- recovery -----------------------------------------------------------------------------------------------------------------

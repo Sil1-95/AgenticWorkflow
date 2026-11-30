@@ -25,7 +25,7 @@ public static partial class TaskReadModelProjector
         CurrentReviewId = task.CurrentReview?.Id.Value,
     };
 
-    private static ReviewRoundView ReviewRound(WorkflowTask task, Review review) => new()
+    internal static ReviewRoundView ReviewRound(WorkflowTask task, Review review) => new()
     {
         Id = review.Id.Value,
         Round = review.Round,
@@ -67,7 +67,7 @@ public static partial class TaskReadModelProjector
         CurrentProofId = task.CurrentProof?.Id.Value,
     };
 
-    private static ProofContractView ProofContract(WorkflowTask task, ProofContract contract) => new()
+    internal static ProofContractView ProofContract(WorkflowTask task, ProofContract contract) => new()
     {
         Id = contract.Id.Value,
         ContentHash = contract.ContentHash,
@@ -85,7 +85,7 @@ public static partial class TaskReadModelProjector
         })],
     };
 
-    private static ProofRoundView ProofRound(WorkflowTask task, Proof proof) => new()
+    internal static ProofRoundView ProofRound(WorkflowTask task, Proof proof) => new()
     {
         Id = proof.Id.Value,
         Round = proof.Round,

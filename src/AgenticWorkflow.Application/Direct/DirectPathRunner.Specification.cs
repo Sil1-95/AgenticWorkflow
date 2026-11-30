@@ -335,23 +335,6 @@ public sealed partial class DirectPathRunner
         return step;
     }
 
-    /// <summary>
-    /// A resumed conversation may no longer hold where the approved files are, so what takes it up again points at them. Unchanged without anything approved.
-    /// </summary>
-    /// <param name="task">The task as it stands.</param>
-    /// <param name="prompt">What the conversation is about to be sent.</param>
-    /// <param name="carried">The approval <paramref name="prompt"/> is itself about, whose anchor it already carries.</param>
-    private static string WithAnchors(WorkflowTask task, string prompt, HumanInputKind? carried = null)
-    {
-        if (task.ApprovedWhat is { } what && carried != HumanInputKind.WhatApproved)
-            prompt = $"{prompt}{Environment.NewLine}{Environment.NewLine}The approved WHAT in force:{Environment.NewLine}{WhatText.Anchor(what, forWork: true)}";
-
-        if (task.ApprovedHow is { } how && carried != HumanInputKind.HowApproved)
-            prompt = $"{prompt}{Environment.NewLine}{Environment.NewLine}The approved HOW in force:{Environment.NewLine}{HowText.Anchor(task, how, forWork: true)}";
-
-        return prompt;
-    }
-
     private static DirectRunResult UnresolvedDrift(RunState run, int limit)
     {
         var stage = run.Snapshot!.Task.Reclassifications[^1].StageName;
@@ -372,8 +355,9 @@ public sealed partial class DirectPathRunner
         Actor actor,
         AgentSessionId session,
         ReclassificationStep step,
+        ImplementationState baseline,
         CancellationToken ct)
         => actor.IsWorker
-            ? await ReturnToPrimaryAsync(run, definition, step.Prompt!, ct).ConfigureAwait(false)
-            : (actor, session, RolePrompts.WithDirective(actor.Audience, step.Prompt!));
+            ? await ReturnToPrimaryAsync(run, definition, baseline, step.Prompt!, ct).ConfigureAwait(false)
+            : (actor, session, RolePrompts.WithDirective(actor.Audience, FollowUp(run, definition, actor, step.Prompt!)));
 }

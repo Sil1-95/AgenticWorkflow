@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core;
@@ -38,6 +39,9 @@ public static class ClaudeClarificationServer
         + "When a tool's result says to stop, end your turn: the controller resumes your conversation once a person has decided.";
 
     private const Tools SignalTools = Tools.Clarification | Tools.What | Tools.How | Tools.Reclassification | Tools.ReviewRequest | Tools.ProveRequest | Tools.Delegation | Tools.Handback | Tools.NoChange;
+
+    private const string TaskContextInstructions =
+        "read_task_context reads the authoritative context of the task you work on and of your own work on it. It records and changes nothing; use it as often as you need.";
 
     /// <summary>The answer to any call once the session's channel is gone: nothing can read the signal any more, so the agent must not be told it was sent.</summary>
     internal const string NotListening =
@@ -132,6 +136,9 @@ public static class ClaudeClarificationServer
         DelegationReason = 512,
         Handback = 1024,
         NoChange = 2048,
+
+        /// <summary>The read of the session's task context.</summary>
+        TaskContext = 4096,
     }
 
     /// <summary>Which tools the session behind <paramref name="channelDirectory"/> was given, from the channel's own configuration. Unreadable means clarification only, the original contract.</summary>
@@ -146,7 +153,7 @@ public static class ClaudeClarificationServer
 
             return config is null
                 ? Tools.Clarification
-                : (config.Clarification ? Tools.Clarification : Tools.None) | (config.What ? Tools.What : Tools.None) | (config.How ? Tools.How : Tools.None) | (config.Reclassification ? Tools.Reclassification : Tools.None) | (config.ReviewRequest ? Tools.ReviewRequest : Tools.None) | (config.Review ? Tools.Review : Tools.None) | (config.ProveRequest ? Tools.ProveRequest : Tools.None) | (config.Prove ? Tools.Prove : Tools.None) | (config.Delegation ? Tools.Delegation : Tools.None) | (config.DelegationReason ? Tools.DelegationReason : Tools.None) | (config.Handback ? Tools.Handback : Tools.None) | (config.NoChange ? Tools.NoChange : Tools.None);
+                : (config.Clarification ? Tools.Clarification : Tools.None) | (config.What ? Tools.What : Tools.None) | (config.How ? Tools.How : Tools.None) | (config.Reclassification ? Tools.Reclassification : Tools.None) | (config.ReviewRequest ? Tools.ReviewRequest : Tools.None) | (config.Review ? Tools.Review : Tools.None) | (config.ProveRequest ? Tools.ProveRequest : Tools.None) | (config.Prove ? Tools.Prove : Tools.None) | (config.Delegation ? Tools.Delegation : Tools.None) | (config.DelegationReason ? Tools.DelegationReason : Tools.None) | (config.Handback ? Tools.Handback : Tools.None) | (config.NoChange ? Tools.NoChange : Tools.None) | (config.TaskContext ? Tools.TaskContext : Tools.None);
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -163,7 +170,8 @@ public static class ClaudeClarificationServer
                 ToolsOf(channelDirectory),
                 cancellationToken,
                 channelDirectory is null ? null : () => LatestTurnStart(channelDirectory),
-                channelDirectory is null ? null : () => File.Exists(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)))
+                channelDirectory is null ? null : () => File.Exists(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)),
+                channelDirectory is null ? null : () => PublishedTaskContext(channelDirectory))
             .ConfigureAwait(false);
 
     /// <returns>0 when the client closed the stream.</returns>
@@ -187,8 +195,22 @@ public static class ClaudeClarificationServer
         }
     }
 
+    /// <summary>The task context the controller last gave the session, or null when there is none to read.</summary>
+    private static TaskContextView? PublishedTaskContext(string channelDirectory)
+    {
+        try
+        {
+            return TaskReadModelJson.DeserializeContext(File.ReadAllText(Path.Combine(channelDirectory, ClaudeEvidenceFormat.TaskContextFile)));
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <param name="listening">Whether anything can still read what a call records; null means it always can.</param>
-    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null, Func<bool>? listening = null)
+    /// <param name="taskContext">What the task context reader serves, asked on every read; null when there is nothing to serve.</param>
+    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null)
     {
         var raised = false;
         var proposed = false;
@@ -210,7 +232,7 @@ public static class ClaudeClarificationServer
             AllowAgainInLaterTurn(ref proposed, ref whatAcceptedAt, latestTurnStart);
             AllowAgainInLaterTurn(ref proposedHow, ref howAcceptedAt, latestTurnStart);
 
-            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening);
+            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening, taskContext);
 
             if (proposed)
                 whatAcceptedAt ??= DateTime.UtcNow.Ticks;
@@ -262,7 +284,7 @@ public static class ClaudeClarificationServer
     }
 
     /// <summary>The server's answer to one JSON-RPC line, or null for a notification (which is never answered).</summary>
-    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null, ExecutionCalls? execution = null, Func<bool>? listening = null)
+    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null, ExecutionCalls? execution = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null)
     {
         reviews ??= new ReviewCalls();
         proves ??= new ProveCalls();
@@ -299,6 +321,8 @@ public static class ClaudeClarificationServer
             }),
             "tools/list" => Result(id, new JsonObject { ["tools"] = ToolList(tools) }),
             "tools/call" when listening?.Invoke() == false => Result(id, Text(NotListening, isError: true)),
+            "tools/call" when tools.HasFlag(Tools.TaskContext) && request["params"]?["name"]?.GetValue<string>() == AgentTaskContextReader.ToolName
+                => Result(id, CallTaskContext((JsonObject)request["params"]!, taskContext?.Invoke())),
             "tools/call" => Result(id, Call(request["params"] as JsonObject, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution)),
             "ping" => Result(id, new JsonObject()),
             _ => Error(id, -32601, $"method '{method}' is not supported"),
@@ -366,6 +390,7 @@ public static class ClaudeClarificationServer
                 (tools & SignalTools) != Tools.None ? SignalInstructions : null,
                 tools.HasFlag(Tools.Review) ? ReviewInstructions : null,
                 tools.HasFlag(Tools.Prove) ? ProveInstructions : null,
+                tools.HasFlag(Tools.TaskContext) ? TaskContextInstructions : null,
             }.OfType<string>());
 
     private static JsonArray ToolList(Tools tools)
@@ -405,8 +430,72 @@ public static class ClaudeClarificationServer
         if (tools.HasFlag(Tools.NoChange))
             list.Add(NoChangeToolDefinition());
 
+        if (tools.HasFlag(Tools.TaskContext))
+            list.Add(TaskContextToolDefinition());
+
         return list;
     }
+
+    /// <summary>
+    /// One page of the session's task context (<see cref="TaskContextPages"/>). It takes no task or run identifier: there is only the one context the controller
+    /// gave this session. It can be called any number of times and changes nothing.
+    /// </summary>
+    private static JsonObject CallTaskContext(JsonObject parameters, TaskContextView? context)
+    {
+        var arguments = parameters["arguments"] as JsonObject ?? new JsonObject();
+        string? view = null;
+        string? cursor = null;
+
+        foreach (var (name, value) in arguments)
+        {
+            if (name is not ("view" or "cursor") || (value is not null && value.GetValueKind() != JsonValueKind.String))
+                return Text($"Nothing was read: only the texts 'view' and 'cursor' are accepted, not '{name}' as given.", isError: true);
+
+            if (name == "view")
+                view = value?.GetValue<string>();
+            else
+                cursor = value?.GetValue<string>();
+        }
+
+        if (context is null)
+            return Text("The task context could not be read: the workflow controller has given this session none, or it cannot be read now.", isError: true);
+
+        try
+        {
+            return Text(TaskContextPages.Read(context, string.IsNullOrEmpty(view) ? null : view, cursor).Text, isError: false);
+        }
+        catch (ArgumentException e)
+        {
+            return Text($"Nothing was read: {e.Message}", isError: true);
+        }
+    }
+
+    private static JsonObject TaskContextToolDefinition() => new()
+    {
+        ["name"] = AgentTaskContextReader.ToolName,
+        ["description"] =
+            "Read the authoritative context of the task you are working on: what it stands under now, the task as first given, every later change of its meaning in the words recorded "
+            + "(a person's answers and requested changes, reported evidence, approvals), the approved WHAT and HOW files, and your work: your role and assignment, what you may change, the "
+            + "rules and checks, and the implementation, verification, contract, findings and delegation your role works from. Use it whenever prior task or work state matters and this "
+            + "conversation may not hold it as it now stands, and before you decide anything that depends on it. It only reads: it records, approves and changes nothing. Long content comes "
+            + "in pages: call again with the cursor a page names.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["view"] = new JsonObject
+                {
+                    ["type"] = "string",
+                    ["description"] = "\"current\" (default): where the task stands and the task as first given. \"history\": every change since, oldest first. \"work\": your assignment, what you may change, and the state and evidence of the work.",
+                    ["enum"] = new JsonArray(TaskContextPages.CurrentSection, TaskContextPages.HistorySection, TaskContextPages.WorkSection),
+                },
+                ["cursor"] = new JsonObject { ["type"] = "string", ["description"] = "Optional. A cursor an earlier page named, to read on from there." },
+            },
+            ["additionalProperties"] = false,
+        },
+        ["annotations"] = new JsonObject { ["readOnlyHint"] = true },
+    };
 
     private static JsonObject Call(JsonObject? parameters, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls reviews, ProveCalls proves, ExecutionCalls execution)
     {

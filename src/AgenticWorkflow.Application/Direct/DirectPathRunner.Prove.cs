@@ -206,7 +206,10 @@ public sealed partial class DirectPathRunner
         var task = run.Snapshot!.Task;
         var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
         var changed = WorkspaceChanges.Between(runBaseline, before);
-        var prompt = ProofPrompts.Prover(task, definition, changed);
+        RequireTaskContext(run, proverProfile, AgentSessionPurpose.Prove);
+        var judge = JudgeFor(proverProfile, AgentSessionPurpose.Prove, changed);
+        var context = ContextProjection.Complete(task, definition, judge, changed);
+        var prompt = ProofPrompts.Prover(task, definition, context);
 
         var request = new AgentSessionRequest(proverProfile, definition.WorkspacePath, $"prove {run.TaskId} round {task.Proofs.Length + 1}")
         {
@@ -235,7 +238,7 @@ public sealed partial class DirectPathRunner
 
             for (var attempt = 1; attempt <= ProverTurns; attempt++)
             {
-                var submitted = await CollectProofSubmissionAsync(run, support, definition, before, prover, prompt, ct).ConfigureAwait(false);
+                var submitted = await CollectProofSubmissionAsync(run, support, definition, before, judge, prover, prompt, ct).ConfigureAwait(false);
                 if (submitted.Stop is { } stopped)
                     return new ReviewStep(stopped);
 
@@ -251,7 +254,7 @@ public sealed partial class DirectPathRunner
                         return new ReviewStep(Build(run, DirectRunStatus.ExecutionFailure, reason, run.Snapshot));
                     }
 
-                    prompt = ProofPrompts.NotSubmitted();
+                    prompt = FollowUp(run, definition, judge, ProofPrompts.NotSubmitted());
                     continue;
                 }
 
@@ -287,7 +290,7 @@ public sealed partial class DirectPathRunner
 
                 report = null;
                 refused = Bound(refusal, 200);
-                prompt = ProofPrompts.Refused(Bound(refusal, 300), recordedCount);
+                prompt = FollowUp(run, definition, judge, ProofPrompts.Refused(Bound(refusal, 300), recordedCount));
             }
 
             active.Stop();
@@ -355,14 +358,14 @@ public sealed partial class DirectPathRunner
         AgentClarificationSupport support,
         DirectTaskDefinition definition,
         ImplementationState before,
+        ContextReader judge,
         AgentSessionId prover,
         string prompt,
         CancellationToken ct)
     {
         await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
 
-        run.Phase = Phases.Sending;
-        var turnNumber = await _runtime.SendTurnAsync(prover, prompt, ct).ConfigureAwait(false);
+        var turnNumber = await SendAsync(run, definition, prover, judge, prompt, ct).ConfigureAwait(false);
 
         run.Phase = Phases.WaitingForProver;
         var outcome = await _runtime.WaitForTurnAsync(prover, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);

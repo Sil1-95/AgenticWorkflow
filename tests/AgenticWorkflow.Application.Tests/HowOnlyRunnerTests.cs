@@ -40,7 +40,7 @@ public sealed class HowOnlyRunnerTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public DirectTaskDefinition Definition(int maxTurns = 5)
             => H.Definition(maxTurns) with
@@ -167,7 +167,7 @@ public sealed class HowOnlyRunnerTests
 
         var result = await new DirectPathRunner(
                 rig.H.Service, rig.H.Runtime, rig.H.Workspace, rig.H.Verifier, options: null, evidence: null,
-                new AgentConversationSupport(rig.Conversations, rig.Store), new AgentClarificationSupport(signals, rig.Baselines, rig.H.Snapshots, rig.H.UnjudgedTurns), guard: rig.H.Runtime)
+                new AgentConversationSupport(rig.Conversations, rig.Store), new AgentClarificationSupport(signals, rig.Baselines, rig.H.Snapshots, rig.H.UnjudgedTurns), guard: rig.H.Runtime, taskContext: rig.H.TaskContext)
             .RunAsync(Fixture.TaskOne, rig.Definition());
 
         Assert.Equal(DirectRunStatus.Rejected, result.Status);

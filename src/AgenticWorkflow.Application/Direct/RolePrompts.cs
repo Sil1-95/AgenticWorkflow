@@ -1,10 +1,9 @@
 using System.Text;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
-using AgenticWorkflow.Core.Reviews;
-using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core.Roles;
 
@@ -24,64 +23,26 @@ internal static class RolePrompts
     public static string WithDirective(PromptAudience audience, string delta)
         => audience == PromptAudience.DelegatingPrimary ? $"{delta}{Environment.NewLine}{Environment.NewLine}{DelegatingDirective}" : delta;
 
-    /// <summary>
-    /// The Worker's context packet for the active delegation: only authoritative state, never the Primary's conversation. A resumed Worker is told what happened
-    /// since its previous delegation; a fresh one is told the task and everything since it began. Both are told the approved stages, the proof obligations, the
-    /// state of the work, the open findings and the Primary's brief as they stand now.
-    /// </summary>
-    /// <param name="changedPaths">The workspace paths that differ from the state this stretch of work began with.</param>
-    public static string Worker(WorkflowTask task, DirectTaskDefinition definition, IReadOnlyList<string> changedPaths, bool resumed, bool recovering, bool maySignal)
+    private const string WorkerRole =
+        "You are the Worker for this task. The Primary, which owns the task, delegates the execution described in its brief to you: do that work. What a person approved is settled; do not reopen it.";
+
+    /// <summary>The Worker's message for the active delegation: its context, never the Primary's conversation, then what holds for every turn of it.</summary>
+    /// <param name="context">What the Worker is given to take up the delegation (<see cref="ContextProjection.Complete"/>).</param>
+    public static string Worker(WorkflowTask task, DirectTaskDefinition definition, ContextPacket context, bool resumed, bool recovering, bool maySignal)
     {
-        var delegation = task.ActiveDelegation ?? throw new InvalidOperationException("No delegation is active.");
+        var introduction = !resumed
+            ? WorkerRole
+            : $"{(recovering ? "Continue the work delegated to you. A previous attempt was interrupted by a runtime failure." : "Further work of the same task is delegated to you.")} What follows is current and takes precedence over anything earlier in this conversation.{ChangedSinceDelegation(task)}";
         var text = new StringBuilder();
 
-        if (resumed)
+        text.AppendLine(ContextRenderer.Render(context, introduction));
+
+        // What changed the task since this conversation was last delegated to is read from the task context, except the change recorded last, which it is given.
+        if (resumed && PreviousDelegationRevision(task) is not null)
         {
-            text.AppendLine(recovering
-                ? "Continue the work delegated to you. A previous attempt was interrupted by a runtime failure."
-                : "Further work of the same task is delegated to you.");
-            text.AppendLine($"It is delegated under semantic revision {task.CurrentSemanticRevision.Ordinal}; what follows is current and takes precedence over anything earlier in this conversation.");
-        }
-        else
-        {
-            text.AppendLine($"Task: {definition.Objective}");
             text.AppendLine();
-            text.AppendLine("You are the Worker for this task. The Primary, which owns the task, delegates the execution described below to you: do that work. What a person approved is settled; do not reopen it.");
-            text.AppendLine($"Semantic revision: {task.CurrentSemanticRevision.Ordinal}.");
+            text.AppendLine(DirectPathPrompts.JustRecorded(TaskContextProjector.Project(task).History[^1]));
         }
-
-        AppendApprovedStages(text, task);
-        AppendProofObligations(text, task);
-
-        // A resumed Worker already knows what was settled up to its previous delegation.
-        var since = resumed && task.Delegations.Length > 1
-            ? task.SemanticRevisions.First(r => r.Id == task.Delegations[^2].SemanticRevisionId).Ordinal
-            : 0;
-
-        var history = HumanInputHistory.Of(task).Where(e => e.Revision > since).ToList();
-
-        if (history.Count > 0)
-        {
-            // Whether it fits is decided before a session is started on it; the text itself is never cut.
-            HumanInputHistory.TryRender(history, out var historyText, toProposer: false);
-            text.AppendLine();
-            text.AppendLine(resumed
-                ? "Since your previous delegation, oldest first; a later item takes precedence:"
-                : "Since the task began, people have added the following, or new evidence was reported; oldest first, a later item takes precedence:");
-            text.AppendLine(historyText);
-        }
-
-        AppendWorkState(text, task, changedPaths);
-        AppendOpenFindings(text, task);
-
-        text.AppendLine();
-        text.AppendLine("The Primary's brief:");
-        text.AppendLine("<<<");
-        text.AppendLine(delegation.Brief.Trim());
-        text.AppendLine(">>>");
-
-        if (delegation.Origin == DelegationOrigin.Adaptive)
-            text.AppendLine($"Why it was delegated: {delegation.Rationale.Trim()}");
 
         if (recovering)
         {
@@ -93,6 +54,33 @@ internal static class RolePrompts
 
         return DirectPathPrompts.AppendTaskBody(text, task, definition, maySignal, mayProposeWhat: false, mayProposeHow: false, PromptAudience.Worker);
     }
+
+    /// <summary>What the Worker is and how it carries out a delegation.</summary>
+    public static string WorkerGuidance(WorkflowTask task, DirectTaskDefinition definition, bool maySignal)
+    {
+        var text = new StringBuilder();
+
+        text.AppendLine(WorkerRole);
+        text.AppendLine();
+        DirectPathPrompts.AppendWorkerGuidance(text, task, definition, maySignal);
+
+        return text.ToString();
+    }
+
+    /// <summary>Where a Worker delegated to before finds only what changed since its previous delegation; empty when nothing did.</summary>
+    private static string ChangedSinceDelegation(WorkflowTask task)
+    {
+        if (PreviousDelegationRevision(task) is not { } ordinal)
+            return string.Empty;
+
+        return $" Your previous delegation was made at semantic revision {ordinal}; what changed the task after it is in the task context (view \"{TaskContextPages.HistorySection}\", cursor \"history:{ordinal}\").";
+    }
+
+    /// <summary>The semantic revision of the delegation before the current one, when the task has changed since; otherwise null.</summary>
+    private static int? PreviousDelegationRevision(WorkflowTask task)
+        => task.Delegations is [.., var previous, _] && previous.SemanticRevisionId != task.CurrentSemanticRevisionId
+            ? task.SemanticRevisions.First(r => r.Id == previous.SemanticRevisionId).Ordinal
+            : null;
 
     /// <summary>
     /// What a resumed Primary is sent for pending work: the delta it would be sent anyway, attributed truthfully when it was the Worker who asked or reported, with
@@ -141,7 +129,7 @@ internal static class RolePrompts
     {
         var text = new StringBuilder();
 
-        text.AppendLine($"The Worker, executing your delegation, reported new evidence and it was recorded: the {reclassification.StageName} is invalidated.");
+        text.AppendLine($"The Worker, executing your delegation, reported new evidence and it was recorded: {ReclassificationText.Effect(task, reclassification)}.");
 
         if (recovering)
             text.AppendLine("A previous attempt to continue was interrupted by a runtime failure.");
@@ -172,73 +160,4 @@ internal static class RolePrompts
     /// <summary>True when a Worker held the work of <paramref name="revision"/> when that revision ended: its latest delegation was never handed back.</summary>
     private static bool WasWorking(WorkflowTask task, SemanticRevisionId revision)
         => task.Delegations.LastOrDefault(d => d.SemanticRevisionId == revision) is { Handback: null };
-
-    private static void AppendApprovedStages(StringBuilder text, WorkflowTask task)
-    {
-        if (task.ApprovedWhat is { } what)
-            AppendBlock(text, "Approved WHAT:", WhatText.Anchor(what, forWork: true));
-
-        if (task.ApprovedHow is { } how)
-            AppendBlock(text, "Approved HOW:", HowText.Anchor(task, how, forWork: true));
-    }
-
-    private static void AppendProofObligations(StringBuilder text, WorkflowTask task)
-    {
-        if (task.CurrentProofContract is not { } contract)
-            return;
-
-        text.AppendLine();
-        text.AppendLine("An independent prover will judge these claims of the Proof Contract; your work must make them true:");
-
-        foreach (var claim in contract.Claims)
-            text.AppendLine($"- {claim.Id}: {claim.Statement} (accepted when: {claim.AcceptanceCriterion})");
-    }
-
-    private static void AppendWorkState(StringBuilder text, WorkflowTask task, IReadOnlyList<string> changedPaths)
-    {
-        if (changedPaths.Count > 0)
-        {
-            text.AppendLine();
-            text.AppendLine("The working tree already holds changes; inspect them and preserve what is correct:");
-
-            foreach (var path in changedPaths.Take(MaxListedPaths))
-                text.AppendLine($"- {path}");
-
-            if (changedPaths.Count > MaxListedPaths)
-                text.AppendLine($"- and {changedPaths.Count - MaxListedPaths} more (see 'git status')");
-        }
-
-        if (task.IsImplementationCurrent && task.CurrentVerification is { } verification)
-        {
-            text.AppendLine();
-            text.AppendLine("The controller's latest verification of the work:");
-
-            foreach (var check in verification.Checks)
-                text.AppendLine($"- {check.CheckId}: {check.Outcome} ({check.Summary})");
-        }
-    }
-
-    private static void AppendOpenFindings(StringBuilder text, WorkflowTask task)
-    {
-        if (task.LatestReview is { Verdict: ReviewVerdict.ChangesRequired } review && review.SemanticRevisionId == task.CurrentSemanticRevisionId)
-            AppendBlock(text, "Open findings of the independent review:", ReviewPrompts.Findings(review, recovering: false));
-
-        if (task.LatestProof is { Verdict: not ProofVerdict.Pass } proof && proof.SemanticRevisionId == task.CurrentSemanticRevisionId)
-            AppendBlock(text, "Open findings of the formal proof:", ProofPrompts.Findings(proof, recovering: false));
-
-        // A redelegation of the same revision: the Worker is told why the work was returned before.
-        if (task.Delegations is [.., { Handback: { } handback } previous, _] && previous.SemanticRevisionId == task.CurrentSemanticRevisionId)
-            AppendBlock(text, "An earlier delegation of this work was handed back:", handback.Reason.Trim());
-    }
-
-    private static void AppendBlock(StringBuilder text, string heading, string body)
-    {
-        text.AppendLine();
-        text.AppendLine(heading);
-        text.AppendLine("<<<");
-        text.AppendLine(body);
-        text.AppendLine(">>>");
-    }
-
-    private const int MaxListedPaths = 40;
 }

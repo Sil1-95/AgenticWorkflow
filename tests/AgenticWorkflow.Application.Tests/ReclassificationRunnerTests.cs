@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -43,7 +44,7 @@ public sealed class ReclassificationRunnerTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -180,7 +181,7 @@ public sealed class ReclassificationRunnerTests
         Assert.Single(rig.H.Runtime.Starts);
 
         var delta = prompts[1];
-        Assert.StartsWith("Your report of new evidence was recorded: the HOW is invalidated.", delta, StringComparison.Ordinal);
+        Assert.StartsWith("Your report of new evidence was recorded: the approved HOW is invalidated.", delta, StringComparison.Ordinal);
         Assert.DoesNotContain("WHAT still stands", delta, StringComparison.Ordinal);            // there is none
         Assert.Contains("provisional work", delta, StringComparison.Ordinal);
         Assert.Contains(AgentHowSignal.ToolName, delta, StringComparison.Ordinal);
@@ -410,7 +411,7 @@ public sealed class ReclassificationRunnerTests
         Assert.Equal([what.Id, how.Id], task.Reclassifications.Single().InvalidatedGates.ToArray());
         Assert.False(task.WhatSatisfied);
         Assert.Equal(GateType.What, task.PendingGate!.Type);
-        Assert.Contains("the WHAT is invalidated", rig.PromptsOf(proposed.Session!.Value).Last(), StringComparison.Ordinal);
+        Assert.Contains("the approved WHAT is invalidated", rig.PromptsOf(proposed.Session!.Value).Last(), StringComparison.Ordinal);
 
         // once the new WHAT is approved the HOW is asked for again; nothing may be implemented in between
         await rig.Whats.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, @"C:\fixture");
@@ -500,16 +501,16 @@ public sealed class ReclassificationRunnerTests
     // ---- fresh-session fallback ---------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_fresh_session_is_told_the_deterministic_history_including_what_the_agent_reported()
+    public async Task A_fresh_session_reads_the_deterministic_history_including_what_the_agent_reported()
     {
         var (rig, _, _) = await MidTurnReclassifiedAsync();
         var v2 = (await rig.LoadAsync()).PendingGate!;
         await rig.Hows.ApproveAsync(Fixture.TaskOne, v2.Id, DirectHarness.WorkspacePath);
 
-        var entries = HumanInputHistory.Of(await rig.LoadAsync());
-        Assert.Equal([HumanInputKind.HowApproved, HumanInputKind.Reclassification, HumanInputKind.HowApproved], entries.Select(e => e.Kind).ToArray());
-        Assert.True(HumanInputHistory.TryRender(entries, out var history));
-        Assert.True(history.IndexOf("You reported new evidence that invalidated the HOW", StringComparison.Ordinal) < history.LastIndexOf("Human approved the HOW", StringComparison.Ordinal));
+        var context = TaskContextProjector.Project(await rig.LoadAsync());
+        Assert.Equal([TaskContextEntryKind.NewEvidence], context.History.Where(e => e.Source != TaskContextSource.Person).Select(e => e.Kind).ToArray());
+        var history = TaskContextText.History(context);
+        Assert.Contains("the approved HOW was invalidated", history, StringComparison.Ordinal);
         Assert.Contains(Evidence, history, StringComparison.Ordinal);
 
         rig.Store.Records.Clear();   // nothing recorded to resume
@@ -519,7 +520,8 @@ public sealed class ReclassificationRunnerTests
         Assert.Equal(new AgentContinuation(AgentContinuationKind.FreshSession, AgentContinuationReasons.NoConversationRecorded), result.Continuation);
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("Rename the public method", prompt, StringComparison.Ordinal);
-        Assert.Contains(Evidence, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(Evidence, prompt, StringComparison.Ordinal);   // read from the task context, not replayed
+        Assert.Contains(Evidence, TaskContextText.History(rig.H.TaskContext.Published[^1].Context), StringComparison.Ordinal);
         Assert.Contains(v2.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("Hard rename routed through the audit log.", prompt, StringComparison.Ordinal);
     }

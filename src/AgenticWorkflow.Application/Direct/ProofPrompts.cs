@@ -1,112 +1,54 @@
 using System.Text;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.Specifications;
-using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Proofs;
-using AgenticWorkflow.Core.Reviews;
-using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Direct;
 
 /// <summary>
 /// What the independent prover is told, what the working agent is told when a proof did not pass or no contract exists, and how the working agent is told it may write a
-/// Proof Contract. The prover's message is the whole of its context: a deterministic packet rendered from the authoritative task state alone. It never contains a
-/// transcript, the working agent's reasoning, a reviewer's conversation or an earlier prover's conversation; on a re-proof it carries the earlier proof's structured
-/// per-claim results, which are part of the task state, and nothing else of that proof.
+/// Proof Contract. The prover's message is its context packet, which is read from the authoritative task state alone, and how to prove and answer; what changed
+/// the task since it was given it reads from the durable task context. It never contains a transcript, the working agent's reasoning, a reviewer's conversation
+/// or an earlier prover's conversation; on a re-proof the packet carries the earlier proof's structured per-claim results, which are part of the task state.
 /// </summary>
 internal static class ProofPrompts
 {
-    private const int MaxChangedPathsListed = 40;
-
     private const string ProofSubmissionTool = AgentProofSubmission.ToolName;
 
     /// <summary>The first and only message of a fresh prover session.</summary>
-    public static string Prover(WorkflowTask task, DirectTaskDefinition definition, IReadOnlyList<string> changedPaths)
+    /// <param name="context">What the prover is given to take up the task (<see cref="ContextProjection.Complete"/>).</param>
+    public static string Prover(WorkflowTask task, DirectTaskDefinition definition, ContextPacket context)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(definition);
-        ArgumentNullException.ThrowIfNull(changedPaths);
+        ArgumentNullException.ThrowIfNull(context);
 
-        var contract = task.CurrentProofContract!;
-        var implementation = task.CurrentImplementationRevision!;
-        var verification = task.CurrentVerification!;
-        var round = task.Proofs.Length + 1;
         var text = new StringBuilder();
 
-        text.AppendLine($"You are the independent PROVER of a finished piece of work (proof round {round}). You did not write it and you have no memory of how it was written. Your job is to establish, claim by claim, whether the Proof Contract below actually holds for the repository as it is now.");
+        text.AppendLine(Introduction(task, "below"));
         text.AppendLine();
-        text.AppendLine("== The task ==");
-        text.AppendLine(task.Intent.Trim());
+        text.AppendLine(ContextRenderer.Render(context));
         text.AppendLine();
-        text.AppendLine($"Semantic revision {task.CurrentSemanticRevision.Ordinal} ({task.CurrentSemanticRevision.Kind}): {task.CurrentSemanticRevision.Explanation.Trim()}");
+        text.Append(Instructions(definition));
 
-        AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Anchor(what, forWork: false) : null);
-        AppendApprovedStage(text, "HOW", task.LatestHowGate, task, g => g.How is { } how ? HowText.Anchor(task, how, forWork: false) : null);
+        return text.ToString();
+    }
 
-        text.AppendLine();
-        text.AppendLine("== The implementation under proof ==");
-        text.AppendLine($"Implementation revision: {implementation.Id} (workspace fingerprint {implementation.Fingerprint}).");
-        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
-        AppendChangedPaths(text, changedPaths);
+    /// <summary>What the prover is, how it proves and how it answers, as the durable work context holds it.</summary>
+    public static string Guidance(WorkflowTask task, DirectTaskDefinition definition)
+        => $"{Introduction(task, "in this work context")}{Environment.NewLine}{Environment.NewLine}{Instructions(definition)}";
 
-        if (task.CurrentNoChange is { } noChange)
-        {
-            text.AppendLine();
-            text.AppendLine("== The working agent's conclusion: no project change is required ==");
-            text.AppendLine("Nothing was changed for the current requirement: the repository as it is, is the state under proof. The conclusion below is context and the agent's claim, not evidence; every claim of the contract still has to be established by you.");
-            text.AppendLine(NoChangeText.Render(noChange));
-        }
+    private static string Introduction(WorkflowTask task, string where)
+        => $"You are the independent PROVER of a finished piece of work (proof round {task.Proofs.Length + 1}). You did not write it and you have no memory of how it was written. Your job is to establish, claim by claim, whether the Proof Contract {where} actually holds for the repository as it is now. The task it serves is the one that now stands: as first given, with every later change recorded in the task context.";
 
-        text.AppendLine();
-        text.AppendLine($"== Verification the controller already holds for exactly this implementation (run {verification.Id}, {verification.Outcome.ToString().ToLowerInvariant()}) ==");
-        foreach (var check in verification.Checks)
-        {
-            var source = check.Source == VerificationEvidenceSource.AgentObserved ? "agent-observed, not re-executed" : "executed by the controller";
-            text.AppendLine($"- {check.CheckId}: {check.Outcome.ToString().ToLowerInvariant()} ({source}). {check.Summary.Trim()}{(string.IsNullOrWhiteSpace(check.EvidenceReason) ? string.Empty : $" [{check.EvidenceReason}]")}");
-        }
+    private static string Instructions(DirectTaskDefinition definition)
+    {
+        var text = new StringBuilder();
 
-        text.AppendLine(verification.Outcome == VerificationOutcome.Unavailable
-            ? "None: the project defines no verification check, so nothing was run and there is no `verification:<check>` to cite. Establish each claim by your own observation."
-            : "These results are current and authoritative: cite them (as `verification:<check>`) instead of reproducing them. Do NOT run the configured checks again; they already ran against exactly this state. Run a command yourself only to observe something the results above do not already show.");
-
-        if (task.IsReviewRequired && task.CurrentReview is { Verdict: ReviewVerdict.Pass } review)
-        {
-            text.AppendLine();
-            text.AppendLine($"== The independent review of exactly this implementation (review {review.Id}, PASS) ==");
-            text.AppendLine($"Summary: {review.Report.Summary.Trim()}");
-            if (!string.IsNullOrWhiteSpace(review.Report.Notes))
-                text.AppendLine($"Notes: {review.Report.Notes.Trim()}");
-
-            text.AppendLine($"A claim that requires `review:current-pass` is satisfied by citing `review:{review.Id}`. The review is judgment about the code, not proof of a claim by itself.");
-        }
-
-        text.AppendLine();
-        text.AppendLine($"== The Proof Contract (written by the working agent for semantic revision {task.CurrentSemanticRevision.Ordinal}; it is fixed and you may not change or add claims) ==");
-        text.AppendLine($"Rationale: {contract.Rationale.Trim()}");
-        foreach (var claim in contract.Claims)
-        {
-            text.AppendLine();
-            text.AppendLine($"Claim {claim.Id}: {claim.Statement.Trim()}");
-            text.AppendLine($"  Acceptance criterion: {claim.AcceptanceCriterion.Trim()}");
-            foreach (var requirement in claim.Evidence)
-                text.AppendLine($"  requires: {requirement}");
-        }
-
-        if (!task.Proofs.IsEmpty)
-        {
-            var previous = task.Proofs[^1];
-
-            text.AppendLine();
-            text.AppendLine($"== The previous proof (round {previous.Round}, {ProofReport.VerdictName(previous.Verdict).ToUpperInvariant()}) and what was done since ==");
-            text.AppendLine($"Summary: {previous.Report.Summary.Trim()}");
-            RenderClaimResults(text, previous.Report.Claims);
-            text.AppendLine("The working agent has worked on these since. Establish each claim again from what is in the repository now; do not assume the earlier verdicts still hold, and do not assume they do not.");
-        }
-
-        text.AppendLine();
         text.AppendLine("== How to prove ==");
-        text.AppendLine("For each claim decide whether its acceptance criterion is actually established by evidence you can cite. Use the controller's verification above where it covers the claim, read the code, and make a targeted observation (a narrow command) only where a claim needs one. Keep every command narrow and purposeful: you are being measured on cost, and rerunning broad test suites is waste.");
+        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
+        text.AppendLine("For each claim decide whether its acceptance criterion is actually established by evidence you can cite. Use the controller's verification where it covers the claim, read the code, and make a targeted observation (a narrow command) only where a claim needs one. Keep every command narrow and purposeful: you are being measured on cost, and rerunning broad test suites is waste.");
         text.AppendLine("- pass: the acceptance criterion is demonstrably met AND every evidence requirement of the claim is satisfied by evidence you cite.");
         text.AppendLine("- fail: you found concrete evidence that the claim does not hold.");
         text.AppendLine("- inconclusive: the claim cannot be established either way (for example a required observation is not possible, or a required review is not current). Never pass a claim you did not establish.");
@@ -116,7 +58,7 @@ internal static class ProofPrompts
         text.AppendLine("== How to answer ==");
         text.AppendLine($"When you have decided, call the `{ProofSubmissionTool}` tool exactly once. That is the only way your proof is recorded; text you write in the conversation is not read.");
         text.AppendLine($"- summary: your overall judgment in a few sentences (at most {ProofReport.MaxSummaryLength} characters).");
-        text.AppendLine($"- claims: one entry for EVERY claim above (no more, no fewer), each with claim_id, verdict (pass, fail or inconclusive), evidence (typed references: `verification:<check>`, `review:<id>` or `command:<n>`; at most {ProofClaimResult.MaxEvidenceRefs}) and a short summary (at most {ProofClaimResult.MaxSummaryLength} characters) of why.");
+        text.AppendLine($"- claims: one entry for EVERY claim of the contract (no more, no fewer), each with claim_id, verdict (pass, fail or inconclusive), evidence (typed references: `verification:<check>`, `review:<id>` or `command:<n>`; at most {ProofClaimResult.MaxEvidenceRefs}) and a short summary (at most {ProofClaimResult.MaxSummaryLength} characters) of why.");
         text.AppendLine("The overall verdict is derived from your claim verdicts; you do not submit one.");
         text.Append("Submit once. Do nothing after submitting.");
 
@@ -145,8 +87,7 @@ internal static class ProofPrompts
         }
 
         text.AppendLine($"Formal PROVE did not establish every claim of your Proof Contract ({ProofReport.VerdictName(proof.Verdict).ToUpperInvariant()}):");
-        text.AppendLine($"Summary: {proof.Report.Summary.Trim()}");
-        RenderClaimResults(text, proof.Report.Claims, onlyNotPassed: true);
+        text.AppendLine(ContextRenderer.Results(proof, onlyNotPassed: true));
         text.AppendLine();
         text.Append("Address what is not established against the current authoritative semantics and repository. The Proof Contract is fixed for this semantic revision and cannot be edited; if a claim is itself wrong because the approved WHAT/HOW is no longer valid, use the existing reclassification mechanism rather than silently changing semantics.");
         text.AppendLine();
@@ -215,42 +156,5 @@ internal static class ProofPrompts
         return brief
             ? $"Evidence can cite only: `verification:<check>` ({configured}), `observation:<short description>`; {review}."
             : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, and `observation:<short description>` (a targeted observation the prover must make itself with a narrow command). Every claim needs at least one entry.";
-    }
-
-    private static void AppendApprovedStage(StringBuilder text, string label, Gate? gate, WorkflowTask task, Func<Gate, string?> render)
-    {
-        if (gate is null || task.StatusOf(gate) != GateStatus.Approved || render(gate) is not { } body)
-            return;
-
-        text.AppendLine();
-        text.AppendLine($"== Approved {label} (what the human signed off; judge the work against it) ==");
-        text.AppendLine(body);
-    }
-
-    private static void AppendChangedPaths(StringBuilder text, IReadOnlyList<string> changedPaths)
-    {
-        if (changedPaths.Count == 0)
-        {
-            text.AppendLine("Changed files: none were detected against the state the run began with. Use `git status` and `git diff` to inspect the repository.");
-            return;
-        }
-
-        text.AppendLine($"Files changed in this run ({changedPaths.Count}; `git diff` and `git status` show the content):");
-        foreach (var path in changedPaths.Take(MaxChangedPathsListed))
-            text.AppendLine($"- {path}");
-
-        if (changedPaths.Count > MaxChangedPathsListed)
-            text.AppendLine($"- ... and {changedPaths.Count - MaxChangedPathsListed} more");
-    }
-
-    private static void RenderClaimResults(StringBuilder text, IReadOnlyList<ProofClaimResult> results, bool onlyNotPassed = false)
-    {
-        foreach (var result in results)
-        {
-            if (onlyNotPassed && result.Verdict == ProofVerdict.Pass)
-                continue;
-
-            text.AppendLine($"- Claim {result.ClaimId}: {ProofReport.VerdictName(result.Verdict).ToUpperInvariant()}. {result.Summary.Trim()}");
-        }
     }
 }

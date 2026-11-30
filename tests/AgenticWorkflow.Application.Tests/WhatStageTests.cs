@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
@@ -32,7 +33,7 @@ public sealed class WhatStageTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, H.Definition(maxTurns));
 
@@ -381,12 +382,13 @@ public sealed class WhatStageTests
 
         var prompt = Assert.Single(rig.H.Runtime.Sends, s => s.Session == result.Session!.Value).Prompt;
         Assert.StartsWith("The WHAT proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains("Approved WHAT:", prompt, StringComparison.Ordinal);
+        Assert.Contains("The approved WHAT in force:", prompt, StringComparison.Ordinal);
         Assert.Contains(gate.What!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
         Assert.Contains(WhatFixtures.Proposal, prompt, StringComparison.Ordinal);
         Assert.Contains(WhatFixtures.Delta, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("The method SHALL be GetFood().", prompt, StringComparison.Ordinal);   // the files are named, never sent
-        Assert.EndsWith("Continue from the current workspace.", prompt.TrimEnd(), StringComparison.Ordinal);
+        Assert.Contains("Continue from the current workspace.", prompt, StringComparison.Ordinal);
+        Assert.Contains("Your assignment now: implement", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", prompt, StringComparison.Ordinal);   // the task is not restated
         Assert.DoesNotContain(AgentWhatSignal.ToolName, prompt, StringComparison.Ordinal);      // nothing more to propose
     }
@@ -418,7 +420,8 @@ public sealed class WhatStageTests
         Assert.StartsWith("The human requested changes to the WHAT proposal:", prompt, StringComparison.Ordinal);
         Assert.Contains("Keep GetMeal() as an obsolete alias.", prompt, StringComparison.Ordinal);
         Assert.Contains($"Revise the WHAT files under `{WhatFixtures.Change}/`.", prompt, StringComparison.Ordinal);
-        Assert.EndsWith("Do not implement yet.", prompt.TrimEnd(), StringComparison.Ordinal);
+        Assert.Contains("Do not implement yet.", prompt, StringComparison.Ordinal);
+        Assert.Contains("implementation is locked.", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", prompt, StringComparison.Ordinal);
     }
 
@@ -527,10 +530,10 @@ public sealed class WhatStageTests
         Assert.False(after.MayImplement);   // answering a question does not satisfy a required WHAT
     }
 
-    // ---- 25, 27: the fresh fallback and its bound ----------------------------------------------------------------------------------
+    // ---- 25, 27: the fresh fallback ----------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_conversation_that_cannot_be_resumed_falls_back_explicitly_with_the_ordered_WHAT_history_and_no_summary()
+    public async Task A_conversation_that_cannot_be_resumed_falls_back_explicitly_with_a_readable_WHAT_history_and_no_summary()
     {
         var (rig, _, v1) = await ProposedAsync();
         await rig.Gates.RequestChangesAsync(Fixture.TaskOne, v1.Id, "Cap the scope to src/ only.");
@@ -539,10 +542,8 @@ public sealed class WhatStageTests
         var second = await rig.ContinueAsync();
         await rig.Whats.ApproveAsync(Fixture.TaskOne, second.Task!.Task.PendingGate!.Id, @"C:\fixture");
 
-        var entries = HumanInputHistory.Of(await rig.LoadAsync());
-        Assert.Equal([HumanInputKind.WhatChangesRequested, HumanInputKind.WhatApproved], entries.Select(e => e.Kind).ToArray());
-        Assert.True(HumanInputHistory.TryRender(entries, out var history));
-        Assert.True(history.IndexOf("Cap the scope to src/ only.", StringComparison.Ordinal) < history.IndexOf("Human approved the WHAT", StringComparison.Ordinal));
+        var context = TaskContextProjector.Project(await rig.LoadAsync());
+        Assert.Equal([TaskContextEntryKind.WhatChangesRequested, TaskContextEntryKind.WhatApproved], context.History.Select(e => e.Kind).ToArray());
 
         rig.Store.Records.Clear();   // nothing recorded to resume
         rig.Baseline = rig.Baselines.Saved.Last().Baseline;
@@ -553,38 +554,41 @@ public sealed class WhatStageTests
         Assert.Equal(new AgentContinuation(AgentContinuationKind.FreshSession, AgentContinuationReasons.NoConversationRecorded), result.Continuation);
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("Rename the public method", prompt, StringComparison.Ordinal);       // the fresh session is told the task
-        Assert.Contains("Cap the scope to src/ only.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Cap the scope to src/ only.", prompt, StringComparison.Ordinal);                             // read, not replayed
+        Assert.Contains("Cap the scope to src/ only.", TaskContextText.History(rig.H.TaskContext.Published[^1].Context), StringComparison.Ordinal);
         Assert.Contains(second.Task!.Task.PendingGate!.What!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);   // where the approved WHAT is
         Assert.Contains(WhatFixtures.Delta, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("The method SHALL be GetFood().", prompt, StringComparison.Ordinal);                          // never what it says
-        Assert.Contains("Human approved the WHAT", prompt, StringComparison.Ordinal);
+        Assert.Contains("The approved WHAT in force:", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Human approved", prompt, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task A_WHAT_history_too_large_for_a_fresh_session_is_refused_never_truncated()
+    public async Task A_long_WHAT_history_stops_nothing_and_is_read_whole()
     {
         var (rig, _, gate) = await ProposedAsync();
-        var big = new string('a', GateDecision.MaxFeedbackLength);
-        var snapshot = (await rig.H.Service.RequestChangesAsync(await rig.H.Service.LoadAsync(Fixture.TaskOne), gate.Id, big)).Snapshot;
+        var feedback = Enumerable.Range(0, 30).Select(n => $"Feedback {n}: {new string('a', 1_900)}").ToList();
+        var snapshot = (await rig.H.Service.RequestChangesAsync(await rig.H.Service.LoadAsync(Fixture.TaskOne), gate.Id, feedback[0])).Snapshot;
 
-        // more rounds of proposal and requested changes, until the ordered history no longer fits
-        for (var round = 0; round < HumanInputHistory.MaxCharacters / GateDecision.MaxFeedbackLength + 1; round++)
+        foreach (var text in feedback.Skip(1))
         {
             var id = rig.H.Service.NewGateId();
             snapshot = (await rig.H.Service.OpenWhatGateAsync(snapshot, id, gate.What! with { })).Snapshot;
-            snapshot = (await rig.H.Service.RequestChangesAsync(snapshot, id, big)).Snapshot;
+            snapshot = (await rig.H.Service.RequestChangesAsync(snapshot, id, text)).Snapshot;
         }
 
-        Assert.False(HumanInputHistory.TryRender(HumanInputHistory.Of(snapshot.Task), out _));
-
-        rig.Store.Records.Clear();   // nothing to resume: the fresh fallback would be needed
-        var sessionsBefore = rig.H.Runtime.Starts.Count;
+        rig.Store.Records.Clear();   // nothing recorded to resume
+        rig.Signals.RaiseWhat(2, What("Rename GetMeal() to GetFood() in src only."));
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
 
         var result = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Rejected, result.Status);
-        Assert.Contains("fresh_context_too_large", result.Reason, StringComparison.Ordinal);
-        Assert.Equal(sessionsBefore, rig.H.Runtime.Starts.Count);
+        Assert.True(result.Status == DirectRunStatus.AwaitingWhat, result.Reason);
+        var prompt = rig.H.Runtime.Sends[^1].Prompt;
+        Assert.Contains(feedback[^1], prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(feedback[0], prompt, StringComparison.Ordinal);
+        Assert.True(prompt.Length < 12_000, $"the prompt is {prompt.Length} characters");
+        Assert.Equal(feedback, rig.H.TaskContext.Published[^1].Context.History.Select(e => e.Text));
     }
 
     // ---- 26: recovery ---------------------------------------------------------------------------------------------------------------

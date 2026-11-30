@@ -304,7 +304,7 @@ public sealed class ConfigurationTests
         Assert.Equal(64, project.ConfigSha256.Length);
 
         var selections = RoleBindingResolver.SelectForStart(project, new Dictionary<RoleId, ProfileId>(), project.Config.ExecutionStrategy, requireReview: false, requireProve: false);
-        var definition = project.Settings.ToDefinition("do it", [.. selections.Select(s => s.Binding)]);
+        var definition = project.Settings.ToDefinition([.. selections.Select(s => s.Binding)]);
         Assert.Equal(project.Defaults.Primary.Id, definition.PrimaryProfile);
         Assert.Null(definition.WorkerProfile);
     }

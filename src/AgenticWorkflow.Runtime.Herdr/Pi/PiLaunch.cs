@@ -173,10 +173,10 @@ public sealed class PiConversationLaunch(int programLength = 1) : IAgentConversa
         => [.. argv.Take(programLength), flag, reference, .. argv.Skip(programLength)];
 }
 
-/// <summary>Which of Pi's built-in tools a session has.</summary>
+/// <summary>Which of Pi's built-in tools a session has. Whichever it is, the session also has the workflow's own tools (<see cref="PiLaunch.WorkflowTools"/>).</summary>
 public enum PiToolSet
 {
-    /// <summary>Every tool Pi itself offers.</summary>
+    /// <summary>Every tool Pi itself offers: no tool list is passed.</summary>
     All,
 
     /// <summary>Reading, searching and writing files, and no command: a Primary that must delegate, whose file writes the guard holds to what the controller permits.</summary>
@@ -197,8 +197,15 @@ public static class PiLaunch
     public static IReadOnlyList<string> FileTools { get; } = [.. ReadOnlyTools, "write", "edit"];
 
     /// <summary>
+    /// The tool list entry for every tool of the workflow's own MCP server. Pi declares an MCP tool to the model only when an entry of its allowlist names or matches
+    /// it, so a restricted session lists this beside its built-in tools; and once an entry names MCP tools, Pi keeps those of no other server.
+    /// </summary>
+    public static string WorkflowTools { get; } = ClaudeEvidenceFormat.ToolPrefix + "*";
+
+    /// <summary>
     /// A native, interactive Pi session: the program, the profile's model and reasoning as separate arguments (exactly what was asked for, or nothing), and for a restricted session the
-    /// allowlist of its tool set: read-only for a reviewer or prover, files without commands for a Primary that must delegate. Pi has no permission prompts to configure and none is bypassed; no prompt is passed (the session starts idle and every task arrives as a turn).
+    /// allowlist of its tool set: read-only for a reviewer or prover, files without commands for a Primary that must delegate, and with either the workflow's own tools. Pi has no
+    /// permission prompts to configure and none is bypassed; no prompt is passed (the session starts idle and every task arrives as a turn).
     /// </summary>
     /// <param name="program">The executable and any script it runs (<c>node</c> and Pi's <c>cli.js</c>), resolved by the caller, never a shell shim.</param>
     /// <param name="evidence">The workflow signals this session is offered; its channel is the session's extension.</param>
@@ -235,7 +242,7 @@ public static class PiLaunch
         if (tools != PiToolSet.All)
         {
             argv.Add("--tools");
-            argv.Add(string.Join(',', tools == PiToolSet.ReadOnly ? ReadOnlyTools : FileTools));
+            argv.Add(string.Join(',', (tools == PiToolSet.ReadOnly ? ReadOnlyTools : FileTools).Append(WorkflowTools)));
         }
 
         var harness = new PiChannelHarness(program.Count, model, reasoning);

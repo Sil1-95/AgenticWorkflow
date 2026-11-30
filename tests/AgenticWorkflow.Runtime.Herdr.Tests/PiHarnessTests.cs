@@ -77,7 +77,7 @@ public sealed class PiHarnessTests : IDisposable
     {
         var argv = PiProfile(tools: PiToolSet.ReadOnly).Argv;
 
-        Assert.Equal(["--tools", "read,grep,find,ls"], argv.SkipWhile(a => a != "--tools").ToArray());
+        Assert.Equal(["--tools", "read,grep,find,ls,mcp__aw__*"], argv.SkipWhile(a => a != "--tools").ToArray());
         Assert.DoesNotContain("bash", string.Join(' ', argv));
         Assert.DoesNotContain("edit", string.Join(' ', argv.SkipWhile(a => a != "--tools")));
     }
@@ -87,9 +87,27 @@ public sealed class PiHarnessTests : IDisposable
     {
         var argv = PiProfile(tools: PiToolSet.ReadAndWriteFiles).Argv;
 
-        Assert.Equal(["--tools", "read,grep,find,ls,write,edit"], argv.SkipWhile(a => a != "--tools").ToArray());
+        Assert.Equal(["--tools", "read,grep,find,ls,write,edit,mcp__aw__*"], argv.SkipWhile(a => a != "--tools").ToArray());
         Assert.DoesNotContain("bash", string.Join(' ', argv));
     }
+
+    [Theory]
+    [InlineData(PiToolSet.ReadOnly)]
+    [InlineData(PiToolSet.ReadAndWriteFiles)]
+    public void A_restricted_session_names_the_workflow_s_MCP_tools_and_those_of_no_other_server(PiToolSet tools)
+    {
+        var allowed = PiProfile(tools: tools).Argv.SkipWhile(a => a != "--tools").Skip(1).Single().Split(',');
+
+        // Pi declares an MCP tool only when an entry names it, and once one entry names MCP tools it keeps no other: so this one entry is all of them.
+        Assert.Equal(["mcp__aw__*"], allowed.Where(entry => entry.StartsWith("mcp__", StringComparison.Ordinal)));
+        Assert.DoesNotContain("*", allowed);
+        Assert.DoesNotContain(allowed, entry => entry is "bash" or "tool_search" or "codemode");
+        Assert.StartsWith(ClaudeEvidenceFormat.ToolPrefix, PiLaunch.WorkflowTools, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_session_with_every_tool_is_given_no_tool_list()
+        => Assert.DoesNotContain("--tools", PiProfile(tools: PiToolSet.All).Argv);
 
     [Theory]
     [InlineData("--no-approve")]

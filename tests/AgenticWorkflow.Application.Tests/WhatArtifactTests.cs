@@ -3,6 +3,7 @@ using System.Text;
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
@@ -44,7 +45,7 @@ public sealed class WhatArtifactTests
         public FakeBaselineSink Baselines { get; } = new();
 
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public DirectTaskDefinition Definition(int maxTurns = 5)
             => H.Definition(maxTurns) with
@@ -511,7 +512,7 @@ public sealed class WhatArtifactTests
         Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
         var prompt = rig.H.Runtime.Sends[^1].Prompt;
         AssertAnchored(prompt, (await rig.LoadAsync()).ApprovedWhat!);
-        Assert.Contains("Everywhere, please.", prompt, StringComparison.Ordinal);   // what the person said stays
+        Assert.Contains("Everywhere, please.", TaskContextText.History(rig.H.TaskContext.Published[^1].Context), StringComparison.Ordinal);   // what the person said stays
         Assert.DoesNotContain(Superseded, prompt, StringComparison.Ordinal);
     }
 

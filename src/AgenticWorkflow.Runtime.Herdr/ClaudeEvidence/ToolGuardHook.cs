@@ -28,17 +28,30 @@ public static class ToolGuardHook
     /// <summary>The harness's exit code for "do not run the tool", used when the hook itself fails and so cannot answer.</summary>
     public const int RefusalExitCode = 2;
 
-    private const string LockedRefusalStart =
+    private const string ContractRefusalStart =
         "AgenticWorkflow: changes are locked until the Proof Contract is recorded, so this tool was refused and nothing was changed. Call request_prove first. ";
 
     private const string LockedRefusalEnd =
         "Until then you can read and search, use the workflow tools, and run one plain command at a time (read-only git such as status, diff, log, show, grep and ls-files, "
         + "or a configured check exactly as written); pipes, redirections and chained commands are refused.";
 
-    private const string LockRefusal = LockedRefusalStart + LockedRefusalEnd;
-
+    /// <summary>Why a project held still refuses a call, naming what comes next: a stage that awaits approval, and otherwise the Proof Contract.</summary>
     private static string LockRefusalUnder(WriteAuthority permitted)
-        => permitted.Authoring is not null ? $"{LockedRefusalStart}Before that, {Writable(permitted)} {LockedRefusalEnd}" : LockRefusal;
+    {
+        var start = permitted.Awaited switch
+        {
+            AwaitedStage.What => StageRefusalStart("WHAT", AgentWhatSignal.ToolName),
+            AwaitedStage.How => StageRefusalStart("HOW", AgentHowSignal.ToolName),
+            _ => ContractRefusalStart,
+        };
+        var writable = permitted.Authoring is not null ? $"Before that, {Writable(permitted)} " : string.Empty;
+
+        return $"{start}{writable}{LockedRefusalEnd}";
+    }
+
+    private static string StageRefusalStart(string stage, string proposalTool)
+        => $"AgenticWorkflow: changes are locked while this task's {stage} is not approved, so this tool was refused and nothing was changed. "
+           + $"The {stage} comes first: finish it and propose it with {proposalTool}. The Proof Contract comes after the approvals. ";
 
     private static string Writable(WriteAuthority permitted)
     {
@@ -119,7 +132,7 @@ public static class ToolGuardHook
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
         {
-            refusal = ImplementationLock.IsSet(channelDirectory) ? LockRefusal : UnreadableRefusal;
+            refusal = UncheckedRefusal(channelDirectory);
         }
 
         if (refusal is not null)
@@ -137,7 +150,7 @@ public static class ToolGuardHook
     private static string? Judge(string channelDirectory, string payload, IReadOnlyList<string> alsoProhibited)
     {
         // The command rules need nothing but the call: they hold for an agent left at rest in its terminal, whose channel is gone.
-        var unreadable = ImplementationLock.IsSet(channelDirectory) ? LockRefusal : UnreadableRefusal;
+        var unreadable = UncheckedRefusal(channelDirectory);
 
         using var document = JsonDocument.Parse(payload);
 
@@ -193,6 +206,10 @@ public static class ToolGuardHook
             : LockRefusalUnder(held);
     }
 
+    /// <summary>Why a call that cannot be checked is refused: as the lock that holds the project still says, if one does.</summary>
+    private static string UncheckedRefusal(string channelDirectory)
+        => ImplementationLock.Read(channelDirectory) is { IsImplementation: false, RestrictsCommands: true } held ? LockRefusalUnder(held) : UnreadableRefusal;
+
     private static ChannelConfig? Config(string channelDirectory)
         => JsonSerializer.Deserialize<ChannelConfig>(File.ReadAllText(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)), ClaudeEvidenceFormat.Json);
 
@@ -233,7 +250,8 @@ internal static class ImplementationLock
             layout?.Root,
             layout?.ActiveChange,
             authority.ProtectedPaths,
-            authority.Approved);
+            authority.Approved,
+            authority.Awaited);
 
         File.WriteAllText(PathIn(channelDirectory), JsonSerializer.Serialize(recorded, ClaudeEvidenceFormat.Json));
     }
@@ -258,7 +276,8 @@ internal static class ImplementationLock
             if (recorded.Implementation)
                 return layout is null ? WriteAuthority.None : WriteAuthority.ImplementationKeepingSpecification(layout, approved);
 
-            var authority = layout is null ? WriteAuthority.None : WriteAuthority.SpecificationAuthoring(layout, recorded.ProtectedPaths, approved);
+            var permitted = layout is null ? WriteAuthority.None : WriteAuthority.SpecificationAuthoring(layout, recorded.ProtectedPaths, approved);
+            var authority = permitted.Awaiting(recorded.Awaited);
 
             return recorded.RestrictsCommands ? authority : authority.AllowingCommands();
         }
@@ -274,5 +293,6 @@ internal static class ImplementationLock
         string? Root,
         string? ActiveChange,
         IReadOnlyList<string> ProtectedPaths,
-        ApprovedSpecification? Approved);
+        ApprovedSpecification? Approved,
+        AwaitedStage Awaited);
 }

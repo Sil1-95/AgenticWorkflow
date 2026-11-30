@@ -714,7 +714,7 @@ internal static class RunReportRenderer
             case AgentContinuationKind.FreshSession:
                 text.AppendLine("Agent continuation: fresh session");
                 text.AppendLine($"  Reason: {DescribeFallback(continuation.Reason)}");
-                text.AppendLine("  The agent does not remember the earlier conversation; it was sent the task again with everything people added to it so far, in order.");
+                text.AppendLine("  The agent does not remember the earlier conversation; it was given the task again and reads its later changes from the task context ('aw context').");
                 break;
 
             case AgentContinuationKind.ResumeFailed:

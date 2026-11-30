@@ -106,10 +106,12 @@ export function movedBackNotices(task) {
   for (const r of task.reclassifications ?? []) {
     if (!r.isActive) continue;
     const invalidated = (r.invalidatedGateIds ?? []).length;
+    // Only a stage whose approval the evidence invalidated is approved "again"; otherwise nothing had approved it.
+    const reopens = (task.gates ?? []).some((g) => g.type === r.stage && (r.invalidatedGateIds ?? []).includes(g.id));
     notices.push({
       id: `reclassification:${r.id}`,
       title: `New evidence sent the task back to ${stageLabel(r.stage)}`,
-      text: `The agent reported: ${r.reason}${r.evidence ? `\nEvidence: ${r.evidence}` : ""}\n${invalidated ? `${invalidated} earlier approval${invalidated === 1 ? "" : "s"} no longer apply, ` : ""}${stageLabel(r.stage)} must be approved again before anything is implemented.${r.provisionalWork ? " Work already done is provisional." : ""}`,
+      text: `The agent reported: ${r.reason}${r.evidence ? `\nEvidence: ${r.evidence}` : ""}\n${invalidated ? `${invalidated} earlier approval${invalidated === 1 ? "" : "s"} no longer apply, ` : ""}${stageLabel(r.stage)} ${reopens ? "must be approved again" : "now needs your approval"} before anything is implemented.${r.provisionalWork ? " Work already done is provisional." : ""}`,
     });
   }
   const latestInvalid = {};

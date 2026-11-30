@@ -95,7 +95,8 @@ internal sealed class RunExecutor(CliServices services)
                     ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock)), new RunSpecificationSnapshotStore(execution.Store), new RunUnjudgedTurnStore(execution.Store, services.Clock))
                     : null,
                 interactions,
-                host.Guard);
+                host.Guard,
+                host.TaskContext);
 
             result = execution.Stretch switch
             {

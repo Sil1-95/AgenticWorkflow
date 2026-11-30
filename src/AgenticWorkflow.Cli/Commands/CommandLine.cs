@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Controller;
+using AgenticWorkflow.Application.ReadModel;
 
 namespace AgenticWorkflow.Cli.Commands;
 
@@ -90,6 +91,13 @@ internal sealed record ShowRequest(string? Workspace) : CliRequest;
 /// </summary>
 internal sealed record SpecShowRequest(string RunId, string? Gate, string? Artifact, bool All, bool Working) : CliRequest;
 
+/// <summary>
+/// <c>aw context</c>: the durable context of a run's task. <see cref="Section"/> is the part read (of the history, the changes after semantic revision
+/// <see cref="After"/>). <see cref="Page"/> reads one page of it, the first or the one <see cref="Cursor"/> names; <see cref="Json"/> writes structured JSON, which
+/// without a page is the whole view.
+/// </summary>
+internal sealed record ContextRequest(string RunId, string Section = TaskContextPages.CurrentSection, int After = 0, bool Json = false, bool Page = false, string? Cursor = null) : CliRequest;
+
 /// <summary>A typed project operation (<c>aw project inspect|init</c>) for an integration that must not read or write project files itself.</summary>
 internal abstract record ProjectRequest : CliRequest;
 
@@ -151,7 +159,7 @@ internal sealed record CtlRequest(
 internal sealed record RunsRequest(int Limit) : CliRequest;
 
 /// <summary>
-/// A deliberately small, strict parser for <c>run</c>, <c>status</c>, <c>show</c>, <c>ctl</c>, <c>abort</c>, <c>accept</c>, <c>request-changes</c>, <c>answer</c>, <c>continue</c>, <c>--help</c> and <c>--version</c>. Unknown options and extra
+/// A deliberately small, strict parser for <c>run</c>, <c>status</c>, <c>context</c>, <c>show</c>, <c>ctl</c>, <c>abort</c>, <c>accept</c>, <c>request-changes</c>, <c>answer</c>, <c>continue</c>, <c>--help</c> and <c>--version</c>. Unknown options and extra
 /// arguments are errors (never ignored), <c>--name value</c> and <c>--name=value</c> are equivalent, and <c>--</c> ends option parsing so a task
 /// may begin with a dash.
 /// </summary>
@@ -161,6 +169,7 @@ internal static class CommandLine
     public const string Status = "status";
     public const string Show = "show";
     public const string Spec = "spec";
+    public const string Context = "context";
     public const string Runs = "runs";
     public const string Abort = "abort";
     public const string Accept = "accept";
@@ -222,6 +231,7 @@ internal static class CommandLine
             Status => ParseStatus(rest),
             Show => ParseShow(rest),
             Spec => ParseSpec(rest),
+            Context => ParseContext(rest),
             Runs => ParseRuns(rest),
             Abort => ParseAbort(rest),
             Accept => ParseAccept(rest),
@@ -409,6 +419,42 @@ internal static class CommandLine
             throw new UsageException("--working reads file content: give it with --artifact <path> or --all.");
 
         return new SpecShowRequest(parsed.Positionals[0], parsed.Get("gate"), artifact, parsed.Has("all"), parsed.Has("working"));
+    }
+
+    private static CliRequest ParseContext(string[] args)
+    {
+        const string usage = "Usage: aw context <run-id> [--history [--after <revision>] | --work] [--page [--cursor <cursor>]] [--json]";
+        var parsed = Options.Read(args, ["history", "work", "page", "json"], "after", "cursor");
+
+        if (parsed.HelpRequested)
+            return new HelpRequest(Context);
+
+        if (parsed.Positionals.Count != 1)
+            throw new UsageException(usage);
+
+        var history = parsed.Has("history");
+
+        if (history && parsed.Has("work"))
+            throw new UsageException("--history and --work read different parts of the context: give one.");
+
+        var section = history ? TaskContextPages.HistorySection : parsed.Has("work") ? TaskContextPages.WorkSection : TaskContextPages.CurrentSection;
+        var request = new ContextRequest(parsed.Positionals[0], section, Json: parsed.Has("json"), Page: parsed.Has("page"), Cursor: parsed.Get("cursor"));
+
+        if (request.Cursor is not null && !request.Page)
+            throw new UsageException("--cursor names a page: give it with --page.");
+
+        if (request is { Json: true, Page: false } && (section != TaskContextPages.CurrentSection || parsed.Get("after") is not null))
+            throw new UsageException("--json without --page writes the whole task context: give it without --history, --work and --after.");
+
+        if (parsed.Get("after") is not { } text)
+            return request;
+
+        if (!history || request.Page)
+            throw new UsageException("--after reads the history as a whole: give it with --history and without --page.");
+
+        return int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var after)
+            ? request with { After = after }
+            : throw new UsageException($"--after must be a semantic revision number, not '{text}'.");
     }
 
     private static CliRequest ParseRuns(string[] args)

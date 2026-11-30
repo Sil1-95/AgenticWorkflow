@@ -3,6 +3,7 @@ using System.Text.Json;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Execution.Local;
+using AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 
 namespace AgenticWorkflow.DirectPath.Tests;
 
@@ -172,6 +173,29 @@ internal static class LiveFixtureSupport
         }
 
         return guard;
+    }
+
+    /// <summary>What a live session is launched with so that it can read its task context, without which nothing is sent to it.</summary>
+    public static ClaudeEvidenceOptions TaskContextEvidence() => new() { HookExecutable = HookExecutable(), OfferTaskContext = true };
+
+    public static string HookExecutable()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "AgenticWorkflow.sln")))
+            directory = directory.Parent;
+
+        var root = directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
+
+        foreach (var configuration in new[] { "Debug", "Release" })
+        {
+            var path = Path.Combine(root, "src", "AgenticWorkflow.ClaudeEvidenceHook", "bin", configuration, "net10.0", "AgenticWorkflow.ClaudeEvidenceHook.exe");
+
+            if (File.Exists(path))
+                return path;
+        }
+
+        throw new FileNotFoundException("The hook executable has not been built (build the solution first).");
     }
 
     /// <summary>The baseline must be known-good before Claude runs: its tests pass, it has the old symbol and not the new.</summary>

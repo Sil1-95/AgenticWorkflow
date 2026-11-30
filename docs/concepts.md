@@ -206,7 +206,12 @@ and each approval is bound to the revision, and to the exact content hash, it wa
   [its files](#when-an-approved-what-stops-being-current).
 * **Reclassification:** when the agent finds concrete new evidence that an approved stage is wrong, it reports it. The approval becomes *invalidated* (still visible in the history, never
   rewritten), the dependent HOW, implementation and verification become stale, the workspace is kept as provisional work, and the same conversation proposes a revised stage. A stale verification
-  can never complete a task. Reconsidering the WHAT always invalidates an approved HOW. The controller does the same when the files of an approved WHAT or HOW change.
+  can never complete a task. Reconsidering the WHAT always invalidates an approved HOW. The controller does the same when the files of an approved WHAT or HOW change. Evidence can also make a
+  stage required that nothing had approved: then no approval of it is invalidated, and the stage is proposed for the first time.
+* **Conversations are disposable.** What people decided and added is part of the task, and the state of the work is recorded with it. An agent is told what is new and reads the rest from
+  the [durable task context](architecture.md#the-durable-task-context): `current` and `history` for what the task means, `work` for its assignment, what it may change and the evidence it
+  works from. Every managed session is given that read-only reader. Nothing a conversation remembers is authority, so nothing detects compaction or tracks what was delivered. You can read
+  the same with [`aw context`](cli.md#reading-a-tasks-context) or in the cockpit, however long it has grown.
 * The task view always says why work moved backward or is blocked: a failed check, review findings that must be addressed, a proof claim that failed, or a reclassification.
 
 ## Roles, profiles and bindings
@@ -253,8 +258,10 @@ in the cockpit as **Adaptive**, **Primary only** and **Delegate execution**.
 * The controller stops the Primary's session, starts the Worker and then records the delegation: the semantic revision, the Primary's and Worker's profiles, the brief, a reason (a category and
   a sentence) and whether the Primary chose it or your strategy required it. The Worker receives its work only after that.
 * Delegating asks for no formal proof of its own. A task that requires PROVE for another reason is not delegated before its Proof Contract exists.
-* The Worker receives its own context packet: the task, what was approved (the WHAT and the HOW as the files to read), the proof obligations, the state of the workspace, the brief, the project's scope and rules, what people
-  added and any open review or proof findings. It receives no transcript of the Primary.
+* The Worker receives its own [context packet](architecture.md#what-an-agent-is-told-context-packets): the task as given and where it stands, what was approved (the WHAT and the HOW as the
+  files to read), the proof obligations, the state of the workspace, the brief and any open review or proof findings, with the project's scope and rules. It receives no transcript of the
+  Primary and no copy of the task's history, which it reads from the [task context](architecture.md#the-durable-task-context). A Worker resumed for a further delegation after the task changed
+  is also given the change recorded last, and where to read on from.
 * **One agent writes at a time.** The Worker implements and repairs its own work (a failed check, review findings, ordinary difficulty). It can ask a question, report new evidence or hand the
   work back. It cannot propose or approve stages.
 * A Worker may **recommend REVIEW**. The recommendation approves nothing: the controller records why REVIEW was added and, after verification, starts a fresh read-only reviewer.
@@ -290,8 +297,9 @@ Completion is derived from controller evidence, never from the agent's words:
 State is durable, so a task can always be inspected. A task is in one of a few states: running, awaiting a person, blocked, completed or cancelled.
 
 * **Blocked, recoverable.** The agent or its host failed before its work could finish, during the first attempt or after you had decided something. **Resume workflow** (`aw continue`) retries
-  the same work, in the same native conversation when there is one, with no new decision. The agent is told to continue from the current revision, and only its workflow signals and the
-  controller's checks move the task on: what you or the agent write in its terminal while the task is blocked records nothing.
+  the same work, in the same native conversation when there is one, with no new decision. The agent is briefed again, because what reached it before the interruption cannot be known: the task
+  as given, where it stands, what is in force and how to read every change of it. Only its workflow signals and the controller's checks move the task on: what you or the agent write in its
+  terminal while the task is blocked records nothing. How long a task's history has grown never blocks it.
 * **Blocked, not recoverable.** The verification stayed unresolved, a stage rule was violated, or nothing durable says what an interrupted agent was doing. Only **Abort** is offered; AgenticWorkflow
   never restarts an agent from a guess.
 * **Controller restarted.** The next controller reconciles interrupted work before serving anyone: it resumes what followed a decision when that is provably resumable, leaves an interrupted

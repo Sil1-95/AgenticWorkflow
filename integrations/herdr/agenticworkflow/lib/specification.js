@@ -112,7 +112,8 @@ export function specificationOf(gate) {
   return paths.length ? { gateId: gate.id, stage: gate.type, noun: STAGES[gate.type].noun, paths } : null;
 }
 
-const fenced = (text) => {
+/** `text` as written, in a fence its own backticks cannot close. */
+export const fenced = (text) => {
   let fence = "```";
   while (text.includes(fence)) fence += "`";
   return `${fence}\n${text}\n${fence}`;

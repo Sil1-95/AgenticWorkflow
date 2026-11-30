@@ -34,9 +34,10 @@ On Windows `pi.cmd` is never launched (a command shell would reinterpret argumen
 
 Any other shim, a missing script, or a `node` that is itself a `.cmd` or `.bat` is not launched, and `aw doctor` says why. `pi.ps1` is not used.
 
-A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls`. Once that task has a
-[WHAT or HOW stage](concepts.md#the-what-as-project-files), its Primary gets `--tools read,grep,find,ls,write,edit` instead, because it writes its change's files; the [tool guard](#the-tool-guard)
-refuses it every other file. The controller also compares the workspace: any observed modification that is not permitted blocks the task.
+A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls,mcp__aw__*`. Once that task has a
+[WHAT or HOW stage](concepts.md#the-what-as-project-files), its Primary gets `--tools read,grep,find,ls,write,edit,mcp__aw__*` instead, because it writes its change's files; the [tool guard](#the-tool-guard)
+refuses it every other file. `mcp__aw__*` keeps [AgenticWorkflow's own tools](#workflow-signals) available to these sessions; the tools of any other MCP server are not. The controller also compares
+the workspace: any observed modification that is not permitted blocks the task.
 
 Each task's conversation id is a UUID AgenticWorkflow generates and passes with `--session-id`. Every continuation (approve, answer, request changes, recovery) relaunches Pi with
 `--session <uuid>`, which re-enters the **same** conversation. A malformed reference is refused before anything starts, and a conversation Pi reports as missing is a recoverable failure, never a
@@ -48,6 +49,9 @@ Pi reaches the workflow's typed signals through a per-session **extension** load
 same MCP server Claude uses, records Pi's own model and thinking level at start for the controller to check, and reports each successful signal together with **Pi's own session id**
 ([attribution](architecture.md#common-signal-semantics-harness-specific-attribution)). Because Pi's own tool executions are not observed (unlike Claude's), the controller runs **every**
 configured check itself for a Pi session.
+
+The same server gives every role `read_task_context`, the read-only [task context](architecture.md#the-durable-task-context) of the session's own task: what the task means and the
+current work. Nothing is sent to a session that cannot have it.
 
 ## The tool guard
 
@@ -71,8 +75,8 @@ Pi 1.6.0 has no native tool-permission prompts, and AgenticWorkflow auto-approve
 
 * **Command refusal is best-effort.** For Pi the [tool guard](#the-tool-guard) is the only thing that refuses a command, and it is
   [not a sandbox](configuration.md#commands-no-agent-session-runs). Pi asks no permission for a command, so whatever is not refused runs, and `allowCommands` restricts nothing there.
-* A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so those roles get file tools only: reading ones, and, for
-  that Primary on a task with a WHAT or HOW stage, writing ones the guard holds to its specification files.
+* A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so besides AgenticWorkflow's own tools, those roles get file tools only:
+  reading ones, and, for that Primary on a task with a WHAT or HOW stage, writing ones the guard holds to its specification files.
 * A Pi **trust prompt has no status**; it can only be flagged after a quiet period, not identified.
 * A prompt Herdr pasted but Pi never started is detected: after 60 seconds idle with no turn the attempt is reported failed ("the prompt was not taken"), nothing is
   typed again, and the task is blocked and recoverable.

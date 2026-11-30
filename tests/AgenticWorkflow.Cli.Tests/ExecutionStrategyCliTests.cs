@@ -484,6 +484,41 @@ public sealed class ExecutionStrategyCliTests
         Assert.Null(worker.OfferDelegation);
     }
 
+    [Theory]
+    [InlineData(ExecutionStrategy.Adaptive, "primary", false, null)]
+    [InlineData(ExecutionStrategy.Adaptive, "primary", true, null)]
+    [InlineData(ExecutionStrategy.Adaptive, "worker", false, null)]
+    [InlineData(ExecutionStrategy.Adaptive, "worker", true, null)]
+    [InlineData(ExecutionStrategy.Adaptive, "reviewer", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.Adaptive, "prover", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.PrimaryOnly, "primary", false, null)]
+    [InlineData(ExecutionStrategy.PrimaryOnly, "primary", true, null)]
+    [InlineData(ExecutionStrategy.PrimaryOnly, "reviewer", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.PrimaryOnly, "prover", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.DelegateExecution, "primary", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.DelegateExecution, "primary", true, "read,grep,find,ls,write,edit,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.DelegateExecution, "worker", false, null)]
+    [InlineData(ExecutionStrategy.DelegateExecution, "worker", true, null)]
+    [InlineData(ExecutionStrategy.DelegateExecution, "reviewer", false, "read,grep,find,ls,mcp__aw__*")]
+    [InlineData(ExecutionStrategy.DelegateExecution, "prover", false, "read,grep,find,ls,mcp__aw__*")]
+    public void Every_Pi_session_offered_the_task_context_is_launched_with_the_workflow_s_tools(ExecutionStrategy strategy, string role, bool keepsSpecification, string? toolList)
+    {
+        using var harness = NewHarness();
+        var factory = new HerdrAgentRuntimeFactory(AppContext.BaseDirectory, new ExecutableLocator(_ => null), () => null, () => null, () => ["node", "cli.js"]);
+        var project = ProjectResolver.Resolve(harness.Workspace, harness.Workspace);
+        var binding = new LaunchBinding(new RoleId(role), new ProfileId("pi-small"), new ExecutionConfiguration("pi", "llama/small", "low", "fingerprint"));
+
+        var launch = factory.LaunchOf(binding, factory.SessionOf(project.Settings, binding.Role, strategy, keepsSpecification));
+
+        Assert.True(launch.Evidence!.OfferTaskContext);
+
+        // No list means every tool Pi has, the workflow's included; a list keeps only what it names.
+        if (toolList is null)
+            Assert.DoesNotContain("--tools", launch.Argv);
+        else
+            Assert.Equal(toolList, launch.Argv[launch.Argv.ToList().IndexOf("--tools") + 1]);
+    }
+
     // ---- the project's selections, as clients read and write them ------------------------------------------------------------------------
 
     [Fact]

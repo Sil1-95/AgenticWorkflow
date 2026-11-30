@@ -145,7 +145,10 @@ public sealed partial class DirectPathRunner
         var task = run.Snapshot!.Task;
         var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
         var changed = WorkspaceChanges.Between(runBaseline, before);
-        var prompt = ReviewPrompts.Reviewer(task, definition, changed);
+        RequireTaskContext(run, reviewerProfile, AgentSessionPurpose.Review);
+        var judge = JudgeFor(reviewerProfile, AgentSessionPurpose.Review, changed);
+        var context = ContextProjection.Complete(task, definition, judge, changed);
+        var prompt = ReviewPrompts.Reviewer(task, definition, context);
 
         var request = new AgentSessionRequest(reviewerProfile, definition.WorkspacePath, $"review {run.TaskId} round {task.Reviews.Length + 1}")
         {
@@ -167,7 +170,7 @@ public sealed partial class DirectPathRunner
             await BeginEvidenceWindowAsync(reviewer, run, ct).ConfigureAwait(false);
 
             var active = Stopwatch.StartNew();
-            var submission = await CollectSubmissionAsync(run, support, definition, before, reviewer, prompt, ct).ConfigureAwait(false);
+            var submission = await CollectSubmissionAsync(run, support, definition, before, judge, reviewer, prompt, ct).ConfigureAwait(false);
             if (submission.Stop is { } stopped)
                 return new ReviewStep(stopped);
 
@@ -246,6 +249,7 @@ public sealed partial class DirectPathRunner
         AgentClarificationSupport support,
         DirectTaskDefinition definition,
         ImplementationState before,
+        ContextReader judge,
         AgentSessionId reviewer,
         string firstPrompt,
         CancellationToken ct)
@@ -256,8 +260,7 @@ public sealed partial class DirectPathRunner
         {
             await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
 
-            run.Phase = Phases.Sending;
-            var turnNumber = await _runtime.SendTurnAsync(reviewer, prompt, ct).ConfigureAwait(false);
+            var turnNumber = await SendAsync(run, definition, reviewer, judge, prompt, ct).ConfigureAwait(false);
 
             run.Phase = Phases.WaitingForReviewer;
             var outcome = await _runtime.WaitForTurnAsync(reviewer, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);
@@ -291,7 +294,7 @@ public sealed partial class DirectPathRunner
             if (submissions.Count == 1)
                 return new Submission(null, submissions[0]);
 
-            prompt = ReviewPrompts.NotSubmitted();
+            prompt = FollowUp(run, definition, judge, ReviewPrompts.NotSubmitted());
         }
 
         return new Submission(

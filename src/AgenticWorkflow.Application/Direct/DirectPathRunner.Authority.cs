@@ -26,7 +26,7 @@ public sealed partial class DirectPathRunner
     private static WriteAuthority AuthorityFor(WorkflowTask task, DirectTaskDefinition definition, Actor actor)
     {
         if (!actor.IsWorker && task.IsProofContractMissing)
-            return AuthorityBeforeImplementation(task, definition, actor);
+            return AuthorityBeforeImplementation(task, definition, actor).Awaiting(AwaitedStageOf(task));
 
         if (!actor.IsWorker && (!task.MayImplement || actor.MustDelegate))
             return AuthorityBeforeImplementation(task, definition, actor).AllowingCommands();
@@ -44,6 +44,15 @@ public sealed partial class DirectPathRunner
         => definition.SpecificationFor(task) is { } layout && !actor.IsWorker && !(task.ActiveReclassification is not null && task.MayImplement)
             ? WriteAuthority.SpecificationAuthoring(layout, definition.Scope.ProtectedPaths, SpecificationLayout.ApprovedBy(task))
             : WriteAuthority.None;
+
+    /// <summary>The stage <paramref name="task"/> needs approved next, in the order its stages come, or none.</summary>
+    private static AwaitedStage AwaitedStageOf(WorkflowTask task)
+        => (task.WhatSatisfied, task.HowSatisfied) switch
+        {
+            (false, _) => AwaitedStage.What,
+            (true, false) => AwaitedStage.How,
+            (true, true) => AwaitedStage.None,
+        };
 
     /// <summary>Anything the active change's own files may hold once they are in force: what planning writes, which is never implementation.</summary>
     private static WriteAuthority Planning(WorkflowTask task, DirectTaskDefinition definition)

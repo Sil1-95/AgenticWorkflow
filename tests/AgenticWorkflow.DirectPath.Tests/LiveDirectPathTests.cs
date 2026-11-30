@@ -65,12 +65,12 @@ public sealed class LiveDirectPathTests(ITestOutputHelper output)
             await LiveFixtureSupport.AssertBaselineIsKnownGoodAsync(fixture);
 
             var service = await DirectPathSetup.OpenServiceAsync(database);
-            await DirectPathSetup.CreateTaskAsync(service, "Rename GetMeal to GetFood in the fixture repository");
+            await DirectPathSetup.CreateTaskAsync(service, DirectPathSetup.Intent);
 
             await using var runtime = new HerdrAgentRuntime(new HerdrAgentRuntimeOptions
             {
                 Session = $"agenticworkflow-m2b-{suffix}",
-                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile)],
+                Profiles = [ClaudeCodeLaunch.Profile(DirectPathSetup.ClaudeProfile, evidence: LiveFixtureSupport.TaskContextEvidence())],
                 StartupTimeout = TimeSpan.FromSeconds(120),
             });
 
@@ -79,7 +79,8 @@ public sealed class LiveDirectPathTests(ITestOutputHelper output)
                 runtime,
                 new GitImplementationStateProvider(),
                 new LocalVerificationRunner(),
-                new DirectRunOptions { TurnTimeout = TimeSpan.FromMinutes(10) });
+                new DirectRunOptions { TurnTimeout = TimeSpan.FromMinutes(10) },
+                taskContext: runtime);
 
             var result = await runner.RunAsync(
                 DirectPathSetup.TaskId,

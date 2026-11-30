@@ -175,7 +175,7 @@ internal sealed class ContinueCommand(CliServices services)
             : reviewFindings
             ? $"Continuing the repair of the independent review's findings (semantic revision {pending.Revision.Ordinal}; the report stands and is not repeated, no new revision is recorded)."
             : reclassified is not null
-            ? $"Continuing after the agent's report of new evidence invalidated the {reclassified.StageName} (semantic revision {pending.Revision.Ordinal}; the report stands and no new decision or revision is recorded)."
+            ? $"Continuing after the recorded new evidence about the {reclassified.StageName} (semantic revision {pending.Revision.Ordinal}; the report stands and no new decision or revision is recorded)."
             : clarification
             ? $"Continuing after your answer (semantic revision {pending.Revision.Ordinal}; the decision stands and no new decision or revision is recorded)."
             : approval

@@ -157,6 +157,13 @@ while it is open, and keeps a name you set.
 A task never shown, such as one started with `aw run`, runs in an isolated Herdr session of its own. Its card has **Open the agent's session** (the same as `aw attach <run-id>`), and its
 agent ends with the work.
 
+## The task context
+
+A task's **Task context** card shows, on request, the [durable task context](architecture.md#the-durable-task-context). It opens with where the task stands: the semantic revision, the approved
+WHAT and HOW in force and the task as it was given. The later changes and the current work are read when you ask. Everything comes a page at a time, in the pages the task's agents read, so
+nothing is shortened however long the history is, and the card decides nothing. If the task changes while it is open, the card says so; hide it and read it again. Work that changed while you
+read through it is read again from its start.
+
 ## Native prompts
 
 Workflow gates are decided in the cockpit. A prompt the **agent** raises (a tool permission, "trust this folder", a login) is a *native prompt*: the task card says so and shows what the agent

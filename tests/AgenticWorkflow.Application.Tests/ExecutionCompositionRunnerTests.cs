@@ -90,7 +90,7 @@ public sealed class ExecutionCompositionRunnerTests
         {
             var good = H.Definition(maxTurns);
 
-            return new DirectTaskDefinition(good.Objective, good.WorkspacePath, new ProfileId(Primary), good.Scope, good.Checks, maxTurns)
+            return new DirectTaskDefinition(good.WorkspacePath, new ProfileId(Primary), good.Scope, good.Checks, maxTurns)
             {
                 Specification = good.Specification,
                 WorkerProfile = Worker is null ? null : new ProfileId(Worker),
@@ -108,7 +108,7 @@ public sealed class ExecutionCompositionRunnerTests
                 evidence: null,
                 new AgentConversationSupport(Conversations, PrimaryStore) { WorkerStore = WorkerStore },
                 new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns),
-                guard: H.Runtime);
+                guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 3) => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns));
 
@@ -941,7 +941,7 @@ public sealed class ExecutionCompositionRunnerTests
         var resume = Assert.Single(rig.Conversations.Resumes);
         Assert.Equal(AgentSessionPurpose.Primary, resume.Request.Purpose);
         Assert.Contains("delegate_execution", rig.Prompt(3), StringComparison.Ordinal);
-        Assert.Contains("Approved WHAT:", rig.Prompt(4), StringComparison.Ordinal);
+        Assert.Contains("The approved WHAT in force:", rig.Prompt(4), StringComparison.Ordinal);
         Assert.Contains(task.Task.PendingGate!.What!.Artifacts.Identity.Value, rig.Prompt(4), StringComparison.Ordinal);
         Assert.Contains(WhatFixtures.Delta, rig.Prompt(4), StringComparison.Ordinal);
         Assert.DoesNotContain("The method SHALL be GetFood().", rig.Prompt(4), StringComparison.Ordinal);

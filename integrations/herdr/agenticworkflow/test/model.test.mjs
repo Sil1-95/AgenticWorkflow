@@ -94,6 +94,18 @@ test("a reclassification explains why the workflow moved backward, with its evid
   assert.match(n.text, /provisional/);
 });
 
+test("only a stage whose approval the evidence invalidated is said to need approval again", () => {
+  const reclassification = (invalidatedGateIds) => ({ id: "r1", stage: "how", evidence: "e", reason: "r", turn: 2, session: null, priorSemanticOrdinal: 1, semanticOrdinal: 2, provisionalWork: false, workspaceFingerprint: "f", invalidatedGateIds, isActive: true });
+
+  const [added] = movedBackNotices(task({ reclassifications: [reclassification([])] }));
+  assert.match(added.text, /HOW now needs your approval before anything is implemented\./);
+  assert.doesNotMatch(added.text, /again|no longer appl|provisional/);
+
+  const gates = [{ id: GATE, type: "how", status: "invalidated", invalidation: null }];
+  const [revised] = movedBackNotices(task({ gates, reclassifications: [reclassification([GATE])] }));
+  assert.match(revised.text, /HOW must be approved again/);
+});
+
 test("an invalidated approval is explained, once, without repeating its reclassification", () => {
   const t = task({
     gates: [{ id: GATE, type: "how", status: "invalidated", openedAt: "x", binding: { semanticRevisionId: SEM, semanticOrdinal: 1 }, isCurrent: false, staleReasons: [], invalidation: { cause: "depends_on_invalidated_what", reason: "its WHAT was invalidated", reclassificationId: null, supersededByGateId: null }, clarification: null, what: null, how: null, decision: null }],

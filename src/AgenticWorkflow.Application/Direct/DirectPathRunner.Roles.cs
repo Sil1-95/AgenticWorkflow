@@ -18,13 +18,15 @@ public sealed partial class DirectPathRunner
         /// <summary>True for a Primary whose task requires that execution is delegated: it changes nothing itself.</summary>
         public bool MustDelegate => Delegation == DelegationOrigin.UserForced;
 
-        public PromptAudience Audience => (IsWorker, Delegation) switch
-        {
-            (true, _) => PromptAudience.Worker,
-            (false, DelegationOrigin.Adaptive) => PromptAudience.AdaptivePrimary,
-            (false, DelegationOrigin.UserForced) => PromptAudience.DelegatingPrimary,
-            _ => PromptAudience.Primary,
-        };
+        public PromptAudience Audience => DirectPathPrompts.AudienceOf(Purpose, Delegation);
+    }
+
+    /// <summary>Who the work of <paramref name="task"/> is with as it stands, and what that role may change; nothing about a runtime enters it.</summary>
+    internal static ContextReader CurrentHolder(WorkflowTask task, DirectTaskDefinition definition)
+    {
+        var actor = ActorFor(task, definition);
+
+        return new ContextReader(actor.Purpose, actor.Profile, AuthorityFor(task, definition, actor), MustDelegate: actor.MustDelegate);
     }
 
     /// <summary>
@@ -76,17 +78,16 @@ public sealed partial class DirectPathRunner
 
         var task = run.Snapshot!.Task;
         var request = RequestFor(run, definition, actor);
-        var fits = TryRenderHistory(task, out _, toWorker: actor.IsWorker);
 
         // How the stretch began stays what the run reports; a failed resume is the exception, and is reported as such.
         var stretchContinuation = run.Continuation;
         (AgentSessionId Session, bool Resumed) entered;
 
         // The task's first delegation: there is no Worker conversation to return to.
-        if (actor.IsWorker && task.Delegations.IsEmpty && fits)
+        if (actor.IsWorker && task.Delegations.IsEmpty)
             entered = (await StartNewConversationAsync(run, request, actor, ct).ConfigureAwait(false), false);
         else
-            entered = await ContinueConversationAsync(run, request, actor, fits, noFreshStartMessage: null, ct).ConfigureAwait(false);
+            entered = await ContinueConversationAsync(run, request, actor, noFreshStartMessage: null, ct).ConfigureAwait(false);
 
         run.Continuation = stretchContinuation;
         run.Notes.Add(note ?? (actor.IsWorker
@@ -97,44 +98,34 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// Gives the work back to the Primary in its own conversation after the Worker's report ended its delegation. <paramref name="delta"/> is what a resumed Primary
-    /// is told; a fresh one is told the task and its history first.
+    /// Gives the work back to the Primary in its own conversation after the Worker's report ended its delegation. <paramref name="delta"/> is what is new: a
+    /// resumed Primary is sent it with what is in force, and a fresh one is briefed on the task first.
     /// </summary>
-    private async Task<(Actor Actor, AgentSessionId Session, string Prompt)> ReturnToPrimaryAsync(RunState run, DirectTaskDefinition definition, string delta, CancellationToken ct, string? note = null)
+    /// <param name="baseline">The state the current stretch of work began with.</param>
+    private async Task<(Actor Actor, AgentSessionId Session, string Prompt)> ReturnToPrimaryAsync(RunState run, DirectTaskDefinition definition, ImplementationState baseline, string delta, CancellationToken ct, string? note = null)
     {
         var actor = ActorFor(run.Snapshot!.Task, definition);
         var (session, resumed) = await HandOverAsync(run, definition, actor, ct, note).ConfigureAwait(false);
-        var task = run.Snapshot!.Task;
 
         if (resumed)
-            return (actor, session, RolePrompts.WithDirective(actor.Audience, WithAnchors(task, delta)));
+            return (actor, session, RolePrompts.WithDirective(actor.Audience, FollowUp(run, definition, actor, delta)));
 
+        var context = await ContextAsync(run, definition, actor, baseline, ct).ConfigureAwait(false);
         var maySignal = CanSignal(actor);
-        TryRenderHistory(task, out var history);
+        var briefing = DirectPathPrompts.FreshContinuation(run.Snapshot!.Task, definition, context, recovering: false, maySignal, maySignal, maySignal, actor.Audience);
 
-        var packet = history.Length == 0
-            ? DirectPathPrompts.Initial(task, definition, maySignal, maySignal, maySignal, actor.Audience)
-            : DirectPathPrompts.FreshContinuation(task, definition, history, recovering: false, maySignal, maySignal, maySignal, actor.Audience);
-
-        return (actor, session, $"{packet}{Environment.NewLine}{Environment.NewLine}{delta}");
+        return (actor, session, $"{briefing}{Environment.NewLine}{Environment.NewLine}{delta}");
     }
 
-    /// <summary>What a fresh session is told of what happened since the task began; false when it cannot be told all of it (nothing is cut, and no session is started on a partial account).</summary>
-    /// <param name="toWorker">True when the account is for a Worker, which proposes nothing.</param>
-    private static bool TryRenderHistory(WorkflowTask task, out string text, bool toWorker = false)
-    {
-        var history = HumanInputHistory.Of(task);
-
-        return HumanInputHistory.TryRender(history, out text, toProposer: !toWorker && task.Delegations.IsEmpty)
-               && (history.Count > 0 || (task.GateDecisions.IsEmpty && task.Reclassifications.IsEmpty));
-    }
-
-    /// <summary>The Worker's context packet for the active delegation, over the workspace as it is now.</summary>
+    /// <summary>
+    /// The Worker's message for the active delegation. It is the same whole briefing for a new Worker, a resumed one and one whose attempt was interrupted: the
+    /// controller does not know what a conversation still holds.
+    /// </summary>
     private async Task<string> WorkerPromptAsync(RunState run, DirectTaskDefinition definition, Actor actor, ImplementationState baseline, bool resumed, bool recovering, CancellationToken ct)
     {
-        var current = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+        var context = await ContextAsync(run, definition, actor, baseline, ct).ConfigureAwait(false);
 
-        return RolePrompts.Worker(run.Snapshot!.Task, definition, WorkspaceChanges.Between(baseline, current), resumed, recovering, CanSignal(actor));
+        return RolePrompts.Worker(run.Snapshot!.Task, definition, context, resumed, recovering, CanSignal(actor));
     }
 
     /// <summary>
@@ -257,7 +248,8 @@ public sealed partial class DirectPathRunner
     /// </summary>
     private async Task<(Actor Actor, AgentSessionId Session, bool Resumed)> DelegateAsync(RunState run, DirectTaskDefinition definition, PendingDelegation pending, CancellationToken ct)
     {
-        var worker = new Actor(AgentSessionPurpose.Worker, run.Snapshot!.Task.WorkerBinding!.Profile.Id);
+        var task = run.Snapshot!.Task;
+        var worker = new Actor(AgentSessionPurpose.Worker, task.WorkerBinding!.Profile.Id);
         (AgentSessionId Session, bool Resumed) entered;
 
         try

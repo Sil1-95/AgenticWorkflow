@@ -32,7 +32,7 @@ public sealed class RecoverableContinuationTests
         public ImplementationState Baseline { get; set; } = null!;
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync() => Runner().RunAsync(Fixture.TaskOne, H.Definition());
 
@@ -344,9 +344,9 @@ public sealed class RecoverableContinuationTests
         Assert.Contains("authoritative feedback", prompt, StringComparison.Ordinal);
         Assert.Contains("Inspect the current workspace first and preserve any correct work", prompt, StringComparison.Ordinal);
 
-        // the conversation already knows the task: it is not restated, and no transcript is replayed
-        Assert.DoesNotContain("Task:", prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("tests", prompt, StringComparison.Ordinal);
+        // whether the interrupted attempt reached the conversation cannot be known, so the task is told whole; no transcript is replayed
+        Assert.Contains($"Task: {DirectHarness.Intent}", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Done.", prompt, StringComparison.Ordinal);
     }
 
     [Fact]

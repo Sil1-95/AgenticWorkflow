@@ -327,10 +327,17 @@ internal sealed class DirectHarness
 
     public TaskSnapshot Snapshot { get; set; } = null!;
 
+    /// <summary>The task context reader the runner is given.</summary>
+    public FakeTaskContext TaskContext { get; } = new();
+
     private DirectHarness()
     {
         Verifier = new FakeVerifier(Workspace);
+        TaskContext.TurnsSent = () => Runtime.Sends.Count;
     }
+
+    /// <summary>The task every harness is created with.</summary>
+    public const string Intent = "Rename the public method GetMeal() to GetFood() and update all references.";
 
     /// <param name="acceptance">
     /// The task's acceptance requirement. Defaults to <see cref="AcceptanceRequirement.HumanRequired"/>, the semantics the M4A-era tests here were written
@@ -354,7 +361,7 @@ internal sealed class DirectHarness
         harness.Service = new WorkflowTaskService(harness.Store, new SequentialIdSource(), new SteppingClock(Fixture.T0));
 
         var created = await harness.Service.CreateAsync(
-            Fixture.TaskOne, "Rename GetMeal() to GetFood()", boundary ?? CompletionBoundary.WorkingTree, acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, proveRequired: proveRequired, strategy: strategy);
+            Fixture.TaskOne, Intent, boundary ?? CompletionBoundary.WorkingTree, acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, proveRequired: proveRequired, strategy: strategy);
         harness.Snapshot = created.Snapshot;
 
         if (bindPrimary)
@@ -386,7 +393,6 @@ internal sealed class DirectHarness
 
     public DirectTaskDefinition Definition(int maxTurns = 3, WorkspaceScope? scope = null, string profile = ProfileName)
         => new(
-            "Rename the public method GetMeal() to GetFood() and update all references.",
             WorkspacePath,
             new ProfileId(profile),
             scope ?? new WorkspaceScope(["src/", "tests/"], ["Fixture.sln"]),
@@ -400,7 +406,7 @@ internal sealed class DirectHarness
     public INativeInteractionObserver? Observer { get; set; }
 
     public DirectPathRunner Runner(DirectRunOptions? options = null)
-        => new(Service, Runtime, Workspace, Verifier, options, interactions: Observer, guard: Runtime);
+        => new(Service, Runtime, Workspace, Verifier, options, interactions: Observer, guard: Runtime, taskContext: TaskContext);
 
     public Task<DirectRunResult> RunAsync(DirectTaskDefinition? definition = null, DirectRunOptions? options = null, CancellationToken ct = default)
         => Runner(options).RunAsync(Fixture.TaskOne, definition ?? Definition(), ct);

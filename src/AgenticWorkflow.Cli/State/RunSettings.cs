@@ -44,7 +44,7 @@ internal sealed record RunSettings(
     };
 
     /// <summary>The definition of a first stretch under the bindings that were resolved for the run, which the caller is about to record.</summary>
-    public DirectTaskDefinition ToDefinition(string objective, IReadOnlyList<ResolvedRoleBinding> bindings)
+    public DirectTaskDefinition ToDefinition(IReadOnlyList<ResolvedRoleBinding> bindings)
     {
         ResolvedRoleBinding? Bound(RoleId role) => bindings.FirstOrDefault(b => b.Role.Id == role);
 
@@ -52,7 +52,7 @@ internal sealed record RunSettings(
 
         ConfiguredRole? Configured(RoleId role) => Bound(role) is { } binding ? new ConfiguredRole(binding.CoreProfile, binding.Execution) : null;
 
-        return Definition(objective, primary.Profile.Id, Bound(DirectPathRoles.WorkerRoleId)?.Profile.Id) with
+        return Definition(primary.Profile.Id, Bound(DirectPathRoles.WorkerRoleId)?.Profile.Id) with
         {
             Reviewer = Configured(DirectPathRoles.ReviewerRoleId),
             Prover = Configured(DirectPathRoles.ProverRoleId),
@@ -69,15 +69,15 @@ internal sealed record RunSettings(
 
         ConfiguredRole? Configured(RoleId role) => task.RoleBindings.TryGetValue(role, out var binding) ? new ConfiguredRole(binding.Profile, binding.Execution) : null;
 
-        return Definition(task.Intent, primary.Profile.Id, task.WorkerBinding?.Profile.Id) with
+        return Definition(primary.Profile.Id, task.WorkerBinding?.Profile.Id) with
         {
             Reviewer = Configured(DirectPathRoles.ReviewerRoleId),
             Prover = Configured(DirectPathRoles.ProverRoleId),
         };
     }
 
-    private DirectTaskDefinition Definition(string objective, ProfileId primaryProfile, ProfileId? workerProfile)
-        => new(objective, Workspace, primaryProfile, Scope, Checks, MaxTurns)
+    private DirectTaskDefinition Definition(ProfileId primaryProfile, ProfileId? workerProfile)
+        => new(Workspace, primaryProfile, Scope, Checks, MaxTurns)
         {
             OperatingNotes = OperatingNotes,
             WorkerProfile = workerProfile,

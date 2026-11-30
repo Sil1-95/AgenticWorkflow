@@ -120,8 +120,8 @@ public sealed record ScopeViolation(string Path, string Reason);
 public sealed record ConfiguredRole(Profile Profile, ExecutionConfiguration Execution);
 
 /// <summary>
-/// What a caller explicitly hands the direct path: the objective, the workspace, the profiles, the scope, the checks and the turn limit. Which stages the task
-/// requires is not part of it: that is recorded on the task.
+/// What a caller explicitly hands the direct path: the workspace, the profiles, the scope, the checks and the turn limit. What the task is and which stages it
+/// requires are not part of it: both are recorded on the task.
 /// </summary>
 public sealed record DirectTaskDefinition
 {
@@ -130,7 +130,6 @@ public sealed record DirectTaskDefinition
     private readonly SpecificationLayout? _specification;
 
     public DirectTaskDefinition(
-        string objective,
         string workspacePath,
         ProfileId primaryProfile,
         WorkspaceScope scope,
@@ -141,8 +140,6 @@ public sealed record DirectTaskDefinition
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(checks);
 
-        if (string.IsNullOrWhiteSpace(objective))
-            throw new ArgumentException("A direct task needs an objective.", nameof(objective));
 
         if (string.IsNullOrWhiteSpace(workspacePath))
             throw new ArgumentException("A direct task needs a workspace path.", nameof(workspacePath));
@@ -153,7 +150,6 @@ public sealed record DirectTaskDefinition
         if (maxAgentTurns is < 1 or > MaxAllowedTurns)
             throw new ArgumentOutOfRangeException(nameof(maxAgentTurns), maxAgentTurns, $"MaxAgentTurns must be between 1 and {MaxAllowedTurns}.");
 
-        Objective = objective;
         WorkspacePath = workspacePath;
         PrimaryProfile = primaryProfile;
         Scope = scope;
@@ -161,7 +157,6 @@ public sealed record DirectTaskDefinition
         MaxAgentTurns = maxAgentTurns;
     }
 
-    public string Objective { get; }
 
     public string WorkspacePath { get; }
 

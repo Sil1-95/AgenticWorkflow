@@ -105,7 +105,7 @@ public sealed class NativeConversationContinuityTests
         public required InMemoryConversationStore Store { get; init; }
 
         public DirectPathRunner Runner(DirectRunOptions? options = null)
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options, evidence: null, new AgentConversationSupport(Conversations, Store), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(DirectRunOptions? options = null)
             => Runner(options).RunAsync(Fixture.TaskOne, H.Definition());

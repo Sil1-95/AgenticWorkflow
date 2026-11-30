@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Cli;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Reporting;
@@ -312,6 +313,9 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
     /// <summary>Set to give the runtime the signal capability; null (the default) is a runtime the agent cannot ask a question through.</summary>
     public ScriptedSignals? Signals { get; set; }
 
+    /// <summary>The task context reader the runtime offers; null is a runtime whose agents cannot read it.</summary>
+    public ScriptedTaskContext? TaskContext { get; set; } = new();
+
     public int Created { get; private set; }
 
     public int Disposed { get; private set; }
@@ -394,7 +398,7 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
             Signals.HowAuthor = signal => ScriptedHow.Author(signal, settings.Workspace, Runtime.Prompts);
         }
 
-        return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession, Runtime);
+        return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession, Runtime, TaskContext);
     }
 
     private sealed class Owner(ScriptedRuntimeFactory factory) : IAsyncDisposable
@@ -404,6 +408,20 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
             factory.Disposed++;
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+/// <summary>Keeps what each session was last given to read of its task.</summary>
+internal sealed class ScriptedTaskContext : IAgentTaskContextAccess
+{
+    public List<(AgentSessionId Session, TaskContextView Context)> Published { get; } = [];
+
+    public bool CanReadTaskContext(ProfileId profile, AgentSessionPurpose purpose) => true;
+
+    public Task PublishTaskContextAsync(AgentSessionId session, TaskContextView context, CancellationToken cancellationToken)
+    {
+        Published.Add((session, context));
+        return Task.CompletedTask;
     }
 }
 

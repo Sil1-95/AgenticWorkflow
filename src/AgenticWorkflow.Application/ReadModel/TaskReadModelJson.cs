@@ -44,6 +44,30 @@ public static class TaskReadModelJson
         return JsonSerializer.Serialize(failure, Options) + "\n";
     }
 
+    /// <summary>A task context as one JSON document, ending in a newline.</summary>
+    public static string Serialize(TaskContextView context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        return JsonSerializer.Serialize(context, Options) + "\n";
+    }
+
+    /// <summary>One page of a task context as one JSON document, ending in a newline.</summary>
+    public static string Serialize(TaskContextPageView page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+
+        return JsonSerializer.Serialize(page, Options) + "\n";
+    }
+
+    /// <summary>Reads a task context back. Throws <see cref="JsonException"/> for text that is not one of this shape.</summary>
+    public static TaskContextView DeserializeContext(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+
+        return JsonSerializer.Deserialize<TaskContextView>(json, Options) ?? throw new JsonException("The document is empty.");
+    }
+
     /// <summary>Reads a model back (for tests and for consumers written in .NET). Throws <see cref="JsonException"/> for text that is not a model of this shape.</summary>
     public static TaskReadModel Deserialize(string json)
     {
@@ -64,6 +88,9 @@ public static class TaskReadFailureCodes
 
     /// <summary>The task exists but its durable state cannot be read or replayed. Nothing was repaired or guessed.</summary>
     public const string StateUnreadable = "state_unreadable";
+
+    /// <summary>The cursor of a task context page is not one that view gives, or the work changed since it was given: the view is read again from its start.</summary>
+    public const string InvalidCursor = "invalid_cursor";
 }
 
 /// <summary>

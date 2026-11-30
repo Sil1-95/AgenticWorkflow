@@ -1,8 +1,11 @@
 using System.Text;
+using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
+using AgenticWorkflow.Core.Roles;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Direct;
@@ -32,24 +35,18 @@ internal static class DirectPathPrompts
 {
     private const int MaxOutputCharsPerStream = 1500;
 
+    /// <summary>The first message of a task: its context, then its limits, its checks and the signals offered.</summary>
+    /// <param name="context">What the Primary is given to take up the task (<see cref="ContextProjection.Complete"/>).</param>
     /// <param name="mayAskForClarification">True when the runtime gave this session the clarification capability, so the agent is told when it may use it.</param>
     /// <param name="mayProposeWhat">True when the runtime gave this session the WHAT capability, so the agent is told when it may (or, for a task that requires it, must) use it.</param>
     /// <param name="mayProposeHow">The same for the HOW (design) capability.</param>
-    public static string Initial(WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification = false, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
-    {
-        var text = new StringBuilder();
+    public static string Initial(WorkflowTask task, DirectTaskDefinition definition, ContextPacket context, bool mayAskForClarification = false, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
+        => Briefing(task, definition, context, RoleOf(audience), notice: null, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
 
-        text.AppendLine($"Task: {definition.Objective}");
-        text.AppendLine();
-        AppendRole(text, audience);
-
-        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
-    }
-
-    /// <summary>The same first message sent again after a runtime failure interrupted the attempt: the agent may or may not have received it, so it is whole, and says so.</summary>
+    /// <summary>A briefing sent again after a runtime failure interrupted the first attempt: the agent may or may not have received it, so it is whole, and says so.</summary>
     public static string Interrupted(string initialPrompt)
         => "A previous attempt at this task was interrupted by a runtime failure and may already have changed the working tree. "
-           + "Inspect the current workspace first and preserve any correct work already completed. The task follows in full; the workflow moves only on the workflow tools and the controller's own checks."
+           + "Inspect the current workspace first and preserve any correct work already completed. The task follows; the workflow moves only on the workflow tools and the controller's own checks."
            + Environment.NewLine + Environment.NewLine + initialPrompt;
 
     /// <summary>What a Primary whose execution must be delegated is told it is.</summary>
@@ -87,13 +84,34 @@ internal static class DirectPathPrompts
            + Environment.NewLine + Environment.NewLine
            + $"If the requested outcome is already satisfied or requires no project change, report that explicitly with the `{Execution.AgentNoChangeSignal.ToolName}` workflow signal and supporting evidence. Otherwise continue the task.";
 
-    private static void AppendRole(StringBuilder text, PromptAudience audience)
-    {
-        if (audience != PromptAudience.DelegatingPrimary)
-            return;
+    private static string? RoleOf(PromptAudience audience)
+        => audience == PromptAudience.DelegatingPrimary ? DelegatingPrimaryRole : null;
 
-        text.AppendLine(DelegatingPrimaryRole);
+    /// <summary>A whole message to a conversation that is told the task: the context packet, then what holds for every turn of it.</summary>
+    private static string Briefing(
+        WorkflowTask task,
+        DirectTaskDefinition definition,
+        ContextPacket context,
+        string? introduction,
+        string? notice,
+        bool mayAskForClarification,
+        bool mayProposeWhat,
+        bool mayProposeHow,
+        PromptAudience audience)
+    {
+        var text = new StringBuilder();
+
+        text.AppendLine(ContextRenderer.Render(context, introduction));
+
+        if (notice is not null)
+        {
+            text.AppendLine();
+            text.AppendLine(notice);
+        }
+
         text.AppendLine();
+
+        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
     }
 
     /// <summary>
@@ -128,7 +146,7 @@ internal static class DirectPathPrompts
     private static string ReopenedBecause(WorkflowTask task)
         => task.Reclassifications.LastOrDefault(r => r.Stage == ReclassificationStage.What)?.Origin == ReclassificationOrigin.Controller
             ? "The files of the approved WHAT changed, so it is no longer approved."
-            : "New evidence you reported invalidated the approved WHAT.";
+            : "New evidence invalidated the approved WHAT.";
 
     /// <summary>
     /// True when the WHAT is the agent's own choice: the task has no WHAT stage. It is then offered as one line of the compact workflow-signals section instead of a
@@ -194,7 +212,7 @@ internal static class DirectPathPrompts
 
         return task.Reclassifications.First(r => r.Id == invalidation.Reclassification).Origin == ReclassificationOrigin.Controller
             ? "The files of the approved HOW changed, so it is no longer approved."
-            : "New evidence you reported invalidated the approved HOW.";
+            : "New evidence invalidated the approved HOW.";
     }
 
     /// <summary>True when the HOW is the agent's own choice (see <see cref="WhatIsAgentChoice"/>): the task has no HOW stage and no WHAT still to be approved.</summary>
@@ -252,8 +270,8 @@ internal static class DirectPathPrompts
     /// and followed by stopping. It can only ask for more consideration, never less. The tool name is part of the provider-neutral contract
     /// (<see cref="Execution.AgentReclassificationSignal.ToolName"/>). It names no particular kind of evidence and no hidden fact.
     /// </summary>
-    private static readonly string ReclassificationSignal =
-        $"{Execution.AgentReclassificationSignal.ToolName}: new evidence that an assumption your approved WHAT or HOW (or your own plan) rests on is no longer true, so that following it would be wrong or expensive to redo: report it once with the earliest stage to reconsider (\"how\" if only the design is affected, \"what\" if the intent is), then stop and wait. Not for a failure you can repair within your approach.";
+    private static string ReclassificationSignal(WorkflowTask task)
+        => $"{Execution.AgentReclassificationSignal.ToolName}: new evidence that an assumption behind {ContextRenderer.Assumptions(task.WhatApproved, task.HowApproved)} is no longer true, so that following it would be wrong or expensive to redo: report it once with the earliest stage to reconsider (\"how\" if only the design is affected, \"what\" if the intent is), then stop and wait. Not for a failure you can repair within your approach.";
 
     /// <summary>
     /// The opening of the compact workflow-signals section. The signals are optional capabilities: work that is clear and fully specified uses none and simply proceeds to
@@ -271,16 +289,17 @@ internal static class DirectPathPrompts
     private const string SignalsController = "After a signal that stops you the controller owns the wait and the resume: a person's decision reaches you only when the conversation is resumed, and nothing you write approves or answers anything.";
 
     /// <summary>
-    /// The turn sent into the SAME conversation right after the controller recorded the agent's reclassification: only the delta. It says what was invalidated, that
-    /// the workspace is preserved as provisional work and must not change, and exactly what to do next. No transcript is replayed.
+    /// What is new right after the controller recorded a reclassification: what it invalidated or made required, and exactly what to do next. Whether the
+    /// workspace holds provisional work is part of the context sent with it. No transcript is replayed.
     /// </summary>
     /// <param name="task">The task as it stands with the reclassification recorded, which decides what is proposed next.</param>
     public static string ReclassificationRecorded(Reclassification reclassification, WorkflowTask task, SpecificationLayout? layout, bool recovering = false)
     {
         var text = new StringBuilder();
+        var effect = ReclassificationText.Effect(task, reclassification);
         var recorded = reclassification.Origin == ReclassificationOrigin.Controller
-            ? $"The controller observed that the approved {reclassification.StageName} no longer matches the project files, and recorded it: the {reclassification.StageName} is invalidated."
-            : $"Your report of new evidence was recorded: the {reclassification.StageName} is invalidated.";
+            ? $"The controller observed that the approved {reclassification.StageName} no longer matches the project files, and recorded it: {effect}."
+            : $"Your report of new evidence was recorded: {effect}.";
 
         text.AppendLine(recovering ? $"{recorded} A previous attempt to continue was interrupted by a runtime failure." : recorded);
 
@@ -292,21 +311,23 @@ internal static class DirectPathPrompts
         return text.ToString();
     }
 
-    /// <summary>What a recorded reclassification invalidated, that the work done so far stays as it is, and the proposal to make next.</summary>
+    /// <summary>What a recorded reclassification leaves no longer current, and the proposal to make next.</summary>
     internal static string ReclassificationConsequences(Reclassification reclassification, WorkflowTask task, SpecificationLayout? layout)
     {
         var files = layout ?? throw new InvalidOperationException("A reclassification is only accepted where the task's specification files have a place.");
         var text = new StringBuilder();
         var what = reclassification.Stage == ReclassificationStage.What;
-        var invalidated = reclassification.InvalidatedGates.Select(id => task.Gates.First(g => g.Id == id).Type).ToList();
+        var invalidated = reclassification.InvalidatedGates.Length;
 
-        // Whether the evidence invalidated an approval of the stage it names, which is then revised rather than written for the first time.
-        var revises = invalidated.Contains(what ? GateType.What : GateType.How);
+        // A stage whose approval the evidence invalidated is revised; one nothing had approved is written for the first time.
+        var revises = task.Reopens(reclassification);
 
         text.AppendLine((what, revises) switch
         {
-            (true, true) => "The approved WHAT, and the HOW that was derived from it, are no longer current, and neither are the implementation and verification that rested on them.",
-            (true, false) => invalidated.Count == 0
+            (true, true) => invalidated > 1
+                ? "The approved WHAT, and the HOW that was derived from it, are no longer current, and neither are the implementation and verification that rested on them."
+                : "The approved WHAT is no longer current, and neither are the implementation and verification that rested on it.",
+            (true, false) => invalidated == 0
                 ? "A person must now approve a WHAT before anything is implemented."
                 : "A person must now approve a WHAT before anything is implemented. The approved HOW is no longer current, and neither are the implementation and verification that rested on it.",
             (false, false) => "A person must now approve a HOW before anything is implemented.",
@@ -315,7 +336,6 @@ internal static class DirectPathPrompts
                 : "The approved HOW is no longer current, and neither are the implementation and verification that rested on it.",
         });
 
-        text.AppendLine("Whatever you already changed in the workspace is kept as provisional work: it is not approved and it must not change now.");
         text.AppendLine();
 
         var outside = $"Change no file outside `{files.Change.Directory}/`, then stop and wait for a person to approve it";
@@ -336,72 +356,48 @@ internal static class DirectPathPrompts
         return text.ToString();
     }
 
-    /// <summary>
-    /// The paragraph appended to a resumed approval when the approved artifact replaces one that new evidence invalidated: the workspace still holds work done under the
-    /// superseded assumptions, to be adapted, not discarded and not trusted.
-    /// </summary>
-    private static string AdaptProvisionalWork => "The workspace still holds work done under the assumptions that the new evidence invalidated. Adapt it to what was just approved: keep what still fits, change what does not, and do not start over unless nothing fits.";
+    private const string UnderWay =
+        "This task is already under way. You are a new session and remember nothing of it, and nothing needs you to: what the task asks and what was decided about it are in its authoritative state, and any work already done is in the working tree. Continue from them.";
 
-    /// <summary>
-    /// The first message of a FRESH session that continues a task after human input (requested changes or an answer): the original task, the whole ordered history
-    /// of what humans have added since (<see cref="HumanInputHistory"/>, verbatim, labelled), the statement that the latest takes precedence, the same limits and
-    /// checks, and where the work stands. Nothing is summarized and no earlier transcript is replayed.
-    /// </summary>
-    public static string FreshContinuation(WorkflowTask task, DirectTaskDefinition definition, string humanInputHistory, bool recovering, bool mayAskForClarification, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
+    /// <summary>The first message of a new conversation that takes up a task already under way. No earlier transcript is replayed.</summary>
+    /// <param name="context">What the Primary is given to take up the task (<see cref="ContextProjection.Complete"/>).</param>
+    public static string FreshContinuation(WorkflowTask task, DirectTaskDefinition definition, ContextPacket context, bool recovering, bool mayAskForClarification, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
     {
-        var text = new StringBuilder();
+        var introduction = RoleOf(audience) is { } role ? $"{role}{Environment.NewLine}{Environment.NewLine}{UnderWay}" : UnderWay;
 
-        text.AppendLine($"Task: {definition.Objective}");
-        text.AppendLine();
-        AppendRole(text, audience);
-
-        text.AppendLine("This task is already under way. You are a new session and do not remember the earlier work, but the working tree holds it: continue from it.");
-        text.AppendLine("People reviewing it, or answering your questions, have added the following since it began, oldest first. Each takes precedence over anything you would otherwise assume about the task, and a later item takes precedence over an earlier one:");
-        text.AppendLine(humanInputHistory);
-
-        if (task.ApprovedWhat is { } approvedWhat)
-        {
-            text.AppendLine();
-            text.AppendLine("The approved WHAT in force:");
-            text.AppendLine(WhatText.Anchor(approvedWhat, forWork: true));
-        }
-
-        if (task.ApprovedHow is { } approvedHow)
-        {
-            text.AppendLine();
-            text.AppendLine("The approved HOW in force:");
-            text.AppendLine(HowText.Anchor(task, approvedHow, forWork: true));
-        }
-
-        if (recovering)
-        {
-            text.AppendLine();
-            text.AppendLine(InterruptedAttempt);
-        }
-
-        text.AppendLine();
-
-        return AppendTaskBody(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
+        return Briefing(task, definition, context, introduction, recovering ? InterruptedAttempt : null, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
     }
 
+    /// <summary>The change a new conversation is there to act on, in the words recorded: the task context holds it as it holds every earlier one.</summary>
+    public static string JustRecorded(TaskContextEntry entry)
+        => $"What was recorded last, and what the work now answers:{Environment.NewLine}{TaskContextText.Entry(entry)}";
+
     /// <summary>
-    /// The turn sent into the RESUMED conversation after the human approved the WHAT. The agent already knows the task and its own proposal; this carries the
-    /// new fact and the anchor of the approved files, so the approval cannot be applied to anything but what was approved.
+    /// What a resumed conversation is sent after an interrupted attempt: what is new, and then a whole briefing, because the controller cannot know that this
+    /// conversation ever received what it was sent before.
+    /// </summary>
+    public static string Recovered(string message, WorkflowTask task, DirectTaskDefinition definition, ContextPacket context, bool mayAskForClarification, bool mayProposeWhat, bool mayProposeHow, PromptAudience audience)
+        => message
+           + Environment.NewLine + Environment.NewLine
+           + "The task follows as the controller holds it now; it takes precedence over anything earlier in this conversation."
+           + Environment.NewLine + Environment.NewLine
+           + Briefing(task, definition, context, RoleOf(audience), notice: null, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
+
+    /// <summary>
+    /// What is new when the human approved the WHAT, in a conversation that knows the task and its own proposal. The anchor of the approved files is part of the
+    /// context sent with it.
     /// </summary>
     /// <param name="designUnder">
     /// Where the design is written, when the HOW stage is still unsatisfied: the agent is then told, in so many words, that the WHAT is approved but implementation
     /// is not yet permitted, so it cannot implement between the required stages. Null when no HOW is due.
     /// </param>
-    public static string ResumedWhatApproved(WhatProposal approved, bool recovering = false, SpecificationLayout? designUnder = null, bool adaptProvisionalWork = false, bool mayAskForClarification = false)
+    public static string ResumedWhatApproved(bool recovering = false, SpecificationLayout? designUnder = null, bool mayAskForClarification = false)
     {
         var text = new StringBuilder();
 
         text.AppendLine(recovering
             ? "The WHAT proposal was approved. A previous attempt to continue was interrupted by a runtime failure."
             : "The WHAT proposal was approved.");
-        text.AppendLine("Approved WHAT:");
-        text.AppendLine(WhatText.Anchor(approved, forWork: true));
-        text.AppendLine();
 
         if (designUnder is not null)
         {
@@ -414,36 +410,17 @@ internal static class DirectPathPrompts
             ? "Inspect the current workspace first and preserve any correct work already completed before the interruption. Continue from the current workspace."
             : "Continue from the current workspace.");
 
-        if (adaptProvisionalWork)
-            text.Append(' ').Append(AdaptProvisionalWork);
-
         return text.ToString();
     }
 
     /// <summary>
-    /// The turn sent into the RESUMED conversation after the human approved the HOW: the new fact and the anchor of the approved design files, so the approval
-    /// cannot be applied to anything but what was approved, and the instruction to implement it. Only the delta; the task is not sent again and no transcript is
-    /// replayed.
+    /// What is new when the human approved the HOW: the fact and the instruction to implement the design, whose anchor is part of the context sent with it.
     /// </summary>
-    public static string ResumedHowApproved(WorkflowTask task, HowProposal approved, bool recovering = false, bool adaptProvisionalWork = false)
-    {
-        var text = new StringBuilder();
-
-        text.AppendLine(recovering
-            ? "The HOW proposal was approved. A previous attempt to continue was interrupted by a runtime failure."
-            : "The HOW proposal was approved.");
-        text.AppendLine("Approved HOW:");
-        text.AppendLine(HowText.Anchor(task, approved, forWork: true));
-        text.AppendLine();
-        text.Append(recovering
-            ? "Inspect the current workspace first and preserve any correct work already completed before the interruption. Continue from the current workspace, implementing that design."
-            : "Continue from the current workspace, implementing that design.");
-
-        if (adaptProvisionalWork)
-            text.Append(' ').Append(AdaptProvisionalWork);
-
-        return text.ToString();
-    }
+    public static string ResumedHowApproved(bool recovering = false)
+        => recovering
+            ? "The HOW proposal was approved. A previous attempt to continue was interrupted by a runtime failure." + Environment.NewLine
+              + "Inspect the current workspace first and preserve any correct work already completed before the interruption. Continue from the current workspace, implementing that design."
+            : "The HOW proposal was approved." + Environment.NewLine + "Continue from the current workspace, implementing that design.";
 
     /// <summary>
     /// The turn sent into the RESUMED conversation after the human sent the HOW back: only the feedback, and the instruction to revise the design and not
@@ -550,16 +527,52 @@ internal static class DirectPathPrompts
         "A previous attempt at these changes was interrupted by a runtime failure and may already have changed the working tree. "
         + "Inspect the current workspace first and preserve any correct work already completed before the interruption.";
 
+    /// <summary>What no agent of a task may do, whatever its role.</summary>
+    internal const string Prohibitions = "Do not commit, push, create or switch branches, stash, reset, publish, release or deploy. Do not use the network.";
+
+    /// <summary>Which audience the Primary or the Worker of a task is.</summary>
+    internal static PromptAudience AudienceOf(AgentSessionPurpose role, DelegationOrigin? delegation)
+        => (role, delegation) switch
+        {
+            (AgentSessionPurpose.Worker, _) => PromptAudience.Worker,
+            (_, DelegationOrigin.Adaptive) => PromptAudience.AdaptivePrimary,
+            (_, DelegationOrigin.UserForced) => PromptAudience.DelegatingPrimary,
+            _ => PromptAudience.Primary,
+        };
+
+    /// <summary>What a Primary is and how it carries out its work, as a message that takes up the task says it.</summary>
+    internal static string PrimaryGuidance(WorkflowTask task, DirectTaskDefinition definition, bool maySignal, PromptAudience audience)
+    {
+        var text = new StringBuilder();
+
+        if (RoleOf(audience) is { } role)
+        {
+            text.AppendLine(role);
+            text.AppendLine();
+        }
+
+        AppendGuidance(text, task, definition, maySignal, maySignal, maySignal, audience);
+
+        return text.ToString();
+    }
+
+    /// <summary>How a Worker works, and the workflow signals the runtime offers it as the task stands.</summary>
+    internal static void AppendWorkerGuidance(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool maySignal)
+        => AppendGuidance(text, task, definition, maySignal, mayProposeWhat: false, mayProposeHow: false, PromptAudience.Worker);
+
     internal static string AppendTaskBody(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification, bool mayProposeWhat, bool mayProposeHow, PromptAudience audience = PromptAudience.Primary)
     {
-        var delegating = audience == PromptAudience.DelegatingPrimary;
+        AppendRules(text, task, definition, audience == PromptAudience.DelegatingPrimary);
+        AppendGuidance(text, task, definition, mayAskForClarification, mayProposeWhat, mayProposeHow, audience);
 
-        var specifies = delegating
-                        && definition.SpecificationFor(task) is not null
-                        && ((mayProposeWhat && !task.WhatApproved) || (mayProposeHow && task.HasHowStage && !task.HowApproved));
+        return text.ToString();
+    }
 
+    /// <summary>Where the work happens, what it is held to and what the controller checks.</summary>
+    private static void AppendRules(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool delegating)
+    {
         text.AppendLine(delegating
-            ? $"Workspace: {definition.WorkspacePath} (a Git repository). Read it as much as you need; you change nothing in it{(specifies ? " apart from the specification files you are asked to write" : string.Empty)}: a Worker does the work."
+            ? $"Workspace: {definition.WorkspacePath} (a Git repository). Read it as much as you need; you implement nothing in it: a Worker does the work."
             : $"Workspace: {definition.WorkspacePath} (a Git repository). Work only inside it.");
 
         if (definition.Scope.AllowedPaths.Count > 0)
@@ -568,7 +581,7 @@ internal static class DirectPathPrompts
         if (definition.Scope.ProtectedPaths.Count > 0)
             text.AppendLine($"{(delegating ? "The work must" : "You must")} not change: {string.Join(", ", definition.Scope.ProtectedPaths)}.");
 
-        text.AppendLine("Do not commit, push, create or switch branches, stash, reset, publish, release or deploy. Do not use the network.");
+        text.AppendLine(Prohibitions);
 
         if (task.Authority.ReservedForHuman.Count > 0)
             text.AppendLine($"Reserved for a human, never do these: {string.Join(", ", task.Authority.ReservedForHuman)}.");
@@ -592,6 +605,12 @@ internal static class DirectPathPrompts
             text.AppendLine(definition.OperatingNotes.Trim());
             text.AppendLine();
         }
+    }
+
+    /// <summary>How the role works, and the workflow signals the runtime offers it as the task stands.</summary>
+    private static void AppendGuidance(StringBuilder text, WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification, bool mayProposeWhat, bool mayProposeHow, PromptAudience audience)
+    {
+        var delegating = audience == PromptAudience.DelegatingPrimary;
 
         if (delegating)
         {
@@ -623,7 +642,7 @@ internal static class DirectPathPrompts
         if (mayAskForClarification)
         {
             signals.Add(ClarificationSignal);
-            signals.Add(ReclassificationSignal);
+            signals.Add(ReclassificationSignal(task));
         }
 
         if (mayAskForClarification && audience == PromptAudience.AdaptivePrimary)
@@ -674,8 +693,6 @@ internal static class DirectPathPrompts
             text.AppendLine();
             text.Append(directive);
         }
-
-        return text.ToString();
     }
 
     public static string Repair(

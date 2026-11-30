@@ -162,7 +162,7 @@ public static partial class TaskReadModelProjector
         },
     };
 
-    private static SemanticRevisionView SemanticRevision(WorkflowTask task, SemanticRevision revision) => new()
+    internal static SemanticRevisionView SemanticRevision(WorkflowTask task, SemanticRevision revision) => new()
     {
         Id = revision.Id.Value,
         Ordinal = revision.Ordinal,
@@ -180,7 +180,7 @@ public static partial class TaskReadModelProjector
         Revisions = [.. task.ImplementationRevisions.Select(r => ImplementationRevision(task, r))],
     };
 
-    private static ImplementationRevisionView ImplementationRevision(WorkflowTask task, ImplementationRevision revision) => new()
+    internal static ImplementationRevisionView ImplementationRevision(WorkflowTask task, ImplementationRevision revision) => new()
     {
         Id = revision.Id.Value,
         Fingerprint = revision.Fingerprint.Value,
@@ -215,7 +215,7 @@ public static partial class TaskReadModelProjector
         };
     }
 
-    private static VerificationRunView VerificationRun(VerificationRun run, bool isCurrent) => new()
+    internal static VerificationRunView VerificationRun(VerificationRun run, bool isCurrent) => new()
     {
         Id = run.Id.Value,
         ImplementationRevisionId = run.ImplementationRevisionId.Value,
@@ -258,7 +258,7 @@ public static partial class TaskReadModelProjector
         IsActive = task.ActiveReclassification is { } active && active.Id == reclassification.Id,
     };
 
-    private static DelegationView Delegation(WorkflowTask task, ExecutionDelegation delegation) => new()
+    internal static DelegationView Delegation(WorkflowTask task, ExecutionDelegation delegation) => new()
     {
         SemanticOrdinal = Ordinal(task, delegation.SemanticRevisionId),
         PrimaryProfile = delegation.PrimaryProfile.Value,

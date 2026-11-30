@@ -14,8 +14,9 @@ namespace AgenticWorkflow.Cli.Commands;
 /// because it is an answer to a <em>named</em> question; it is never read as an approval, and answering accepts nothing.
 /// <para>
 /// The answer is recorded with a new <c>human_clarification</c> semantic revision in one atomic append, the run returns to RUNNING, and the work continues in the
-/// agent's own native conversation when it can be resumed (sent only the question and the answer); only when it cannot (an explicit, reported fallback) does a
-/// fresh session start, which is sent the task and the ordered history of everything people added. No transcript is replayed.
+/// agent's own native conversation when it can be resumed (sent the question and the answer with where the task stands); only when it cannot (an explicit,
+/// reported fallback) does a fresh session start, which is sent the task as given and the answer. No transcript or history is replayed: earlier changes are read
+/// from the durable task context.
 /// </para>
 /// <para>
 /// Everything that can be refused is refused before the answer is recorded (the question is unknown, already answered, stale or not the open one; usage;

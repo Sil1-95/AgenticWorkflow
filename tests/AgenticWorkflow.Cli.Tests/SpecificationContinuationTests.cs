@@ -74,7 +74,7 @@ public sealed class SpecificationContinuationTests : IDisposable
     private ContinuationBaselineStore Baselines() => new(_store, _services.Clock);
 
     private static DirectTaskDefinition Definition(CliHarness harness, SpecificationLayout? layout)
-        => new("Add a login.", harness.Workspace, new ProfileId(CliHarness.DefaultProfile), new WorkspaceScope(), [], 1) { Specification = layout };
+        => new(harness.Workspace, new ProfileId(CliHarness.DefaultProfile), new WorkspaceScope(), [], 1) { Specification = layout };
 
     private DirectPathRunner Runner(WorkflowTaskService tasks)
         => new(
@@ -84,7 +84,8 @@ public sealed class SpecificationContinuationTests : IDisposable
             _services.Verifier,
             conversations: new AgentConversationSupport(new ScriptedConversations(_runtime), new RunConversationStore(_store, _services.Clock)),
             clarifications: new AgentClarificationSupport(_signals, new ContinuationBaselineSink(Baselines()), new RunSpecificationSnapshotStore(_store), new RunUnjudgedTurnStore(_store, _services.Clock)),
-            guard: _runtime);
+            guard: _runtime,
+            taskContext: new ScriptedTaskContext());
 
     /// <summary>The first stretch: the active change is authored and a WHAT proposed, then approved. Returns the gate the kept baseline belongs to.</summary>
     private async Task<GateId> WhatApprovedAsync()

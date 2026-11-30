@@ -18,7 +18,8 @@ namespace AgenticWorkflow.Cli.Commands;
 /// <para>
 /// The approval is recorded with a new <c>human_what_approval</c> semantic revision in one atomic append, the run returns to RUNNING, and the work continues in
 /// the agent's own native conversation when it can be resumed (sent the approved WHAT); only when it cannot (an explicit, reported fallback) does a fresh session
-/// start, which is sent the task and the ordered history of everything people added. Approving records no implementation, verifies nothing and completes nothing.
+/// start, which is sent the task as given and what was approved, and reads earlier changes from the durable task context. Approving records no implementation,
+/// verifies nothing and completes nothing.
 /// </para>
 /// <para>
 /// Everything that can be refused is refused before the approval is recorded (the gate is unknown, already decided, stale, not a WHAT proposal or not the open

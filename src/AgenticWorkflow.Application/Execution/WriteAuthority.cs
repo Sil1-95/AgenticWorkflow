@@ -3,6 +3,14 @@ using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Application.Execution;
 
+/// <summary>A stage whose approval a task still waits for: it comes before anything else that holds the task's project still.</summary>
+public enum AwaitedStage
+{
+    None,
+    What,
+    How,
+}
+
 /// <summary>
 /// What a managed agent may change in the workspace. The controller decides it, from the task's authoritative state and what its caller explicitly selected; a
 /// harness and the comparison made after a turn (<see cref="WorkspaceChanges"/>) only apply it. A file's name or place never grants anything by itself: it counts
@@ -12,13 +20,21 @@ public sealed class WriteAuthority
 {
     private readonly WorkspaceScope _excluded;
 
-    private WriteAuthority(bool isImplementation, SpecificationLayout? authoring, SpecificationLayout? frozen, ApprovedSpecification approved, WorkspaceScope excluded, bool restrictsCommands)
+    private WriteAuthority(
+        bool isImplementation,
+        SpecificationLayout? authoring,
+        SpecificationLayout? frozen,
+        ApprovedSpecification approved,
+        WorkspaceScope excluded,
+        bool restrictsCommands,
+        AwaitedStage awaited = AwaitedStage.None)
     {
         IsImplementation = isImplementation;
         Authoring = authoring;
         Frozen = frozen;
         Approved = approved;
         RestrictsCommands = restrictsCommands;
+        Awaited = awaited;
         _excluded = excluded;
     }
 
@@ -81,9 +97,16 @@ public sealed class WriteAuthority
     /// <summary>What stays protected under specification authoring besides everything that is no artifact of the active change.</summary>
     public IReadOnlyList<string> ProtectedPaths => _excluded.ProtectedPaths;
 
+    /// <summary>The stage that still awaits approval under this authority, so that a refusal can name what comes next. It neither permits nor refuses anything.</summary>
+    public AwaitedStage Awaited { get; }
+
     /// <summary>The same permissions over files, without narrowing the agent's commands: what a turn changed is still judged against them afterwards.</summary>
     public WriteAuthority AllowingCommands()
-        => RestrictsCommands ? new WriteAuthority(IsImplementation, Authoring, Frozen, Approved, _excluded, restrictsCommands: false) : this;
+        => RestrictsCommands ? new WriteAuthority(IsImplementation, Authoring, Frozen, Approved, _excluded, restrictsCommands: false, Awaited) : this;
+
+    /// <summary>The same permissions, for a task that still waits for <paramref name="stage"/> to be approved.</summary>
+    public WriteAuthority Awaiting(AwaitedStage stage)
+        => stage == Awaited ? this : new WriteAuthority(IsImplementation, Authoring, Frozen, Approved, _excluded, RestrictsCommands, stage);
 
     /// <summary>
     /// Whether the file at <paramref name="relativePath"/> (workspace-relative, '/'-separated) may be created, changed or deleted. It judges the name only: that the
