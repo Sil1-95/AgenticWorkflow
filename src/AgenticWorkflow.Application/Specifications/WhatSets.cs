@@ -84,7 +84,7 @@ public static class WhatSets
     private static bool IsProposed(SpecificationArtifactRole role)
         => role is SpecificationArtifactRole.ChangeProposal or SpecificationArtifactRole.ChangeWhat or SpecificationArtifactRole.ChangeMetadata;
 
-    private static bool IsBlank(SpecificationDocument document)
+    internal static bool IsBlank(SpecificationDocument document)
         => document.Bytes.Span.IndexOfAnyExcept(" \t\r\n"u8) < 0;
 
     private static WhatArtifactRole RoleOf(SpecificationArtifactRole role) => role switch

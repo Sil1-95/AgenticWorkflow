@@ -64,8 +64,8 @@ internal sealed class AnswerCommand(CliServices services)
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
-        // The answer would let the work go on under the approved WHAT, if there is one: refused before the workspace is asked anything more.
-        await clarifications.RequireStandingWhatAsync(runId, questionId, settings.Workspace, cancellationToken).ConfigureAwait(false);
+        // The answer would let the work go on under the approved WHAT and HOW, if there are any: refused before the workspace is asked anything more.
+        await clarifications.RequireStandingApprovalsAsync(runId, questionId, settings.Workspace, cancellationToken).ConfigureAwait(false);
 
         // The workspace baseline recorded when the agent asked (before the question was opened). Without it the scope of the work that follows cannot be
         // judged against the state before the agent worked, and a fresh capture would absorb whatever it had already changed.

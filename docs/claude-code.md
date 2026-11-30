@@ -47,7 +47,7 @@ the evidence host (`AgenticWorkflow.ClaudeEvidenceHook.exe`, shipped beside `aw.
 ## The tool guard
 
 Every session's settings file also installs AgenticWorkflow's `PreToolUse` hook. It runs before each shell tool (`Bash`, `PowerShell`, `Monitor`) and, for a Primary and for the Worker of a
-task with a [WHAT stage](concepts.md#the-what-as-project-files), before every tool. It only ever refuses; otherwise it says nothing and the ordinary permission rules apply. A refusal comes before any permission prompt, so approving a prompt cannot
+task with a [WHAT or HOW stage](concepts.md#the-what-as-project-files), before every tool. It only ever refuses; otherwise it says nothing and the ordinary permission rules apply. A refusal comes before any permission prompt, so approving a prompt cannot
 get past it. It refuses:
 
 * in every session, AgenticWorkflow's own command line, `aw`;
@@ -56,7 +56,7 @@ get past it. It refuses:
 * while a [required Proof Contract is missing](concepts.md#proof-contract-first), every tool except reading, searching, the workflow's own tools, recognised harmless commands and file writes the
   next rule permits;
 * a file tool writing what the turn's [write authority](architecture.md#write-authority-and-specification-artifacts) does not permit: before implementation is permitted, everything (on a
-  task with a WHAT stage, everything but its change files), and during it the [controller-owned specification files](concepts.md#who-writes-which-files).
+  task with a WHAT or HOW stage, everything but its change files), and during it the [controller-owned specification files](concepts.md#who-writes-which-files).
 
 It recognises a refused command named plainly or by a path, and handed on in the ordinary ways: `cmd /c …`, `powershell` or `pwsh -Command "…"`, `bash -c "…"`, `Start-Process`, `&`,
 `Invoke-Expression`, `dotnet aw.dll` and the like, including after `sudo`, `env`, `timeout` and similar words.
@@ -95,7 +95,7 @@ A reviewer or prover is a **fresh** Claude Code session with its own profile, la
 `NotebookEdit`) is denied, and the permission mode is `default` instead of `acceptEdits`. It keeps the read-only inspection and toolchain commands. These do not make writing impossible, so
 the controller also compares the workspace: any observed modification blocks the task.
 
-The Primary of a `delegate_execution` task runs under the same restrictions until the task has a [WHAT stage](concepts.md#the-what-as-project-files). From then on it writes the WHAT's
+The Primary of a `delegate_execution` task runs under the same restrictions until the task has a [WHAT or HOW stage](concepts.md#the-what-as-project-files). From then on it writes its change's
 files, so it has an ordinary session's permissions: the [tool guard](#the-tool-guard) refuses its file tools anything else, and the workspace comparison blocks the task if anything else
 changed, a shell command's writes included.
 

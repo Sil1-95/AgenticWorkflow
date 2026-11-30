@@ -400,16 +400,12 @@ public sealed class PiHarnessTests : IDisposable
             => throw new InvalidOperationException("a workflow signal must never capture the workspace");
     }
 
-    private static Dictionary<string, object?> How(string strategy = "Add the function in a new file.")
+    private static Dictionary<string, object?> How(string choice = "Add the function in a new file?")
         => new()
         {
-            ["strategy"] = strategy,
-            ["components"] = "One new file.",
-            ["data_and_control_flow"] = "A pure function.",
-            ["compatibility"] = "Nothing existing changes.",
-            ["risks_and_tradeoffs"] = "A static method over an instance: simpler.",
-            ["verification_approach"] = "One test.",
-            ["rationale"] = "A new public API shape is a person's call.",
+            ["base_designs"] = Array.Empty<string>(),
+            ["summary"] = "One new file with a pure function.",
+            ["decisions"] = new[] { new Dictionary<string, object?> { ["decision"] = choice, ["artifact"] = "openspec/changes/aw-0197d2e1/design.md" } },
         };
 
     /// <summary>What the extension hands the hook for one tool result: Pi's own session id for the session, the tool, its input and the call id.</summary>
@@ -445,7 +441,7 @@ public sealed class PiHarnessTests : IDisposable
 
         Assert.Contains("\"continue\":false", output);                       // the extension stops the turn on exactly this answer
         var signal = Assert.Single(await runtime.CollectHowProposalsAsync(session, turn));
-        Assert.Equal("Add the function in a new file.", signal.Strategy);
+        Assert.Equal("Add the function in a new file?", signal.Decisions[0].Decision);
     }
 
     [Fact]
@@ -493,7 +489,7 @@ public sealed class PiHarnessTests : IDisposable
         Assert.Single(await runtime.CollectHowProposalsAsync(session, turn));
 
         await RunHook(channel, ExtensionPayload(channel.SessionId, HowTool, How("Twice."), "call-2"));
-        Assert.Equal(["Once.", "Twice."], (await runtime.CollectHowProposalsAsync(session, turn)).Select(s => s.Strategy).ToArray());
+        Assert.Equal(["Once.", "Twice."], (await runtime.CollectHowProposalsAsync(session, turn)).Select(s => s.Decisions[0].Decision).ToArray());
     }
 
     [Fact]

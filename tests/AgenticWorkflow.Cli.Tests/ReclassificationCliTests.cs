@@ -16,10 +16,9 @@ public sealed class ReclassificationCliTests
 {
     private const string Evidence = "The checker rejects any write that is not routed through the audit log.";
     private const string Reason = "The approved strategy writes the file directly, which bypasses the audit log.";
-    private const string RevisedStrategy = "Write the symbol through the audit log helper; no direct write.";
+    private const string RevisedStrategy = "Write the symbol through the audit log helper, with no direct write?";
 
-    private static AgentHowSignal How(string strategy = "Write the symbol into src/Feature.txt directly.")
-        => new(strategy, "One helper owns the write.", null, null, "A direct write is the smallest change.", null, "A direct write and a helper are both plausible.");
+    private static AgentHowSignal How(string choice = "Write the symbol into src/Feature.txt directly?") => ScriptedHow.Signal(choice);
 
     private static AgentReclassificationSignal Report()
         => new(Evidence, ReclassificationStage.How, Reason);
@@ -36,12 +35,9 @@ public sealed class ReclassificationCliTests
     private static async Task<WorkflowTask> LoadAsync(CliHarness harness, TaskId runId)
         => (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task;
 
-    /// <summary>
-    /// A forced run: HOW v1 proposed (turn 1) and approved; the resumed turn 2 leaves provisional edits and reports the evidence; turn 3 proposes HOW v2. Ends at exit 22.
-    /// </summary>
-    private static async Task<(CliHarness Harness, TaskId RunId, GateId V1, GateId V2)> ReclassifiedAsync(Func<int, string, CancellationToken, Task<AgentTurnOutcome>>? turn3 = null)
+    /// <summary>A run that requires a HOW, with HOW v1 proposed in its first turn. Exit 22.</summary>
+    private static async Task<(TaskId RunId, GateId V1)> HowProposedAsync(CliHarness harness)
     {
-        var harness = NewHarness();
         harness.Factory.Signals!.HowByTurn[1] = How();
         harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
 
@@ -50,7 +46,18 @@ public sealed class ReclassificationCliTests
         var v1 = harness.PrintedWhatId();
         harness.ResetOutput();
 
-        harness.Factory.Signals.ReclassByTurn[2] = Report();
+        return (runId, v1);
+    }
+
+    /// <summary>
+    /// HOW v1 approved; the resumed turn 2 leaves provisional edits and reports the evidence; turn 3 proposes HOW v2. Ends at exit 22.
+    /// </summary>
+    private static async Task<(CliHarness Harness, TaskId RunId, GateId V1, GateId V2)> ReclassifiedAsync(Func<int, string, CancellationToken, Task<AgentTurnOutcome>>? turn3 = null)
+    {
+        var harness = NewHarness();
+        var (runId, v1) = await HowProposedAsync(harness);
+
+        harness.Factory.Signals!.ReclassByTurn[2] = Report();
         harness.Factory.Signals.HowByTurn[3] = How(RevisedStrategy);
         harness.Factory.Runtime.Turn = turn3 ?? ((n, workspace, _) =>
         {
@@ -78,7 +85,8 @@ public sealed class ReclassificationCliTests
         Assert.Contains("Reclassification (semantic revision 3, agent_reclassification, active", output);
         Assert.Contains(Evidence, output);
         Assert.Contains(Reason, output);
-        Assert.Contains("rerouted to: HOW (the WHAT remains valid)", output);
+        Assert.Contains("rerouted to: HOW", output);
+        Assert.DoesNotContain("WHAT remains valid", output);   // there is none
         Assert.Contains($"invalidated: HOW {v1}", output);
         Assert.Contains("implementation: none recorded (the workspace holds provisional edits that are not an implementation)", output);
         Assert.Contains("provisional work preserved (not reverted, not absorbed as an implementation)", output);
@@ -145,7 +153,9 @@ public sealed class ReclassificationCliTests
         Assert.Single(harness.Factory.Runtime.StartRequests);   // one native conversation throughout
         var prompt = harness.Factory.Runtime.Prompts[^1];
         Assert.StartsWith("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains(RevisedStrategy, prompt);
+        Assert.DoesNotContain("The approved WHAT in force", prompt);
+        Assert.Contains("HOW set: how-sha256:", prompt);
+        Assert.DoesNotContain("Detail only the design file states", prompt);
         Assert.Contains("Adapt it", prompt);
 
         var task = await LoadAsync(harness, runId);
@@ -171,14 +181,9 @@ public sealed class ReclassificationCliTests
     {
         var harness = NewHarness();
         using var _ = harness;
-        harness.Factory.Signals!.HowByTurn[1] = How();
-        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
-        Assert.Equal(22, await harness.RunAsync("run", "task", "--require", "how"));
-        var runId = harness.PrintedRunId();
-        var v1 = harness.PrintedWhatId();
-        harness.ResetOutput();
+        var (runId, v1) = await HowProposedAsync(harness);
 
-        harness.Factory.Signals.ReclassByTurn[2] = Report();
+        harness.Factory.Signals!.ReclassByTurn[2] = Report();
         harness.Factory.Signals.HowByTurn[3] = How(RevisedStrategy);
         harness.Factory.Runtime.Turn = (n, _, _) => n == 3
             ? Task.FromException<AgentTurnOutcome>(new AgentRuntimeException("the connection was lost"))

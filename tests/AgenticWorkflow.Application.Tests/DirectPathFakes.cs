@@ -313,13 +313,13 @@ internal sealed class DirectHarness
 
     public FakeVerifier Verifier { get; }
 
-    public FakeWhatSnapshots Snapshots { get; } = new();
+    public FakeSpecificationSnapshots Snapshots { get; } = new();
 
     public FakeUnjudgedTurns UnjudgedTurns { get; } = new();
 
     public WhatService Whats => new(Service, Workspace, Snapshots);
 
-    public HowService Hows => new(Service, Workspace);
+    public HowService Hows => new(Service, Workspace, Snapshots);
 
     public ClarificationService Questions => new(Service, Workspace);
 

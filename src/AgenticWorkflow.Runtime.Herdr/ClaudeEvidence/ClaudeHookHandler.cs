@@ -225,7 +225,7 @@ public static class ClaudeHookHandler
             {
                 BaseSpecs = signal.BaseSpecs,
                 Summary = signal.Summary,
-                Decisions = [.. signal.Decisions.Select(d => new RawWhatDecision { Decision = d.Decision, Artifact = d.Artifact, Section = d.Section })],
+                Decisions = RawDecisions(signal.Decisions),
             },
             HandlerMs = clock.ElapsedMilliseconds,
         };
@@ -256,17 +256,16 @@ public static class ClaudeHookHandler
             ToolName = ClaudeEvidenceFormat.HowToolFullName,
             How = new RawHow
             {
-                Strategy = signal.Strategy,
-                Components = signal.Components,
-                DataAndControlFlow = signal.DataAndControlFlow,
-                Compatibility = signal.Compatibility,
-                RisksAndTradeoffs = signal.RisksAndTradeoffs,
-                VerificationApproach = signal.VerificationApproach,
-                Rationale = signal.Rationale,
+                BaseDesigns = signal.BaseDesigns,
+                Summary = signal.Summary,
+                Decisions = RawDecisions(signal.Decisions),
             },
             HandlerMs = clock.ElapsedMilliseconds,
         };
     }
+
+    private static IReadOnlyList<RawSurfaceDecision> RawDecisions(IReadOnlyList<AgentSurfaceDecision> decisions)
+        => [.. decisions.Select(d => new RawSurfaceDecision { Decision = d.Decision, Artifact = d.Artifact, Section = d.Section })];
 
     /// <summary>
     /// The record of the agent's reclassification report, under the same rules as <see cref="HowRecord"/>: written only for a session that was given the tool, by the

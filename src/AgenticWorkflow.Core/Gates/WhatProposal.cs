@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using AgenticWorkflow.Core.Specifications;
 
 namespace AgenticWorkflow.Core.Gates;
@@ -14,7 +12,7 @@ namespace AgenticWorkflow.Core.Gates;
 /// </summary>
 public sealed record WhatProposal
 {
-    public WhatProposal(WhatArtifactSet artifacts, WhatDecisionSurface surface, int turn)
+    public WhatProposal(WhatArtifactSet artifacts, DecisionSurface surface, int turn)
     {
         Artifacts = Guard.NotNull(artifacts, nameof(artifacts));
         Surface = Guard.NotNull(surface, nameof(surface));
@@ -30,33 +28,11 @@ public sealed record WhatProposal
 
     public WhatArtifactSet Artifacts { get; }
 
-    public WhatDecisionSurface Surface { get; }
+    public DecisionSurface Surface { get; }
 
     /// <summary>The 1-based agent turn (within its session) that proposed it. Operational correlation; it identifies no conversation.</summary>
     public int Turn { get; }
 
-    /// <summary>
-    /// SHA-256 (lowercase hex) of the WHAT set's identity and the decision surface, each part length-prefixed in a fixed order. The turn is not part of it.
-    /// </summary>
-    public string ContentHash
-    {
-        get
-        {
-            var canonical = new StringBuilder();
-
-            void Part(string name, string? text) => canonical.Append(name).Append(':').Append(text?.Length ?? -1).Append(':').Append(text).Append('\n');
-
-            Part("set", Artifacts.Identity.Value);
-            Part("summary", Surface.Summary);
-
-            foreach (var decision in Surface.Decisions)
-            {
-                Part("decision", decision.Choice);
-                Part("artifact", SpecificationPaths.Identity(decision.Artifact));
-                Part("section", decision.Section);
-            }
-
-            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
-        }
-    }
+    /// <summary>SHA-256 (lowercase hex) of the WHAT set's identity and the decision surface. The turn is not part of it.</summary>
+    public string ContentHash => Surface.BindingHash(Artifacts.Identity.Value);
 }

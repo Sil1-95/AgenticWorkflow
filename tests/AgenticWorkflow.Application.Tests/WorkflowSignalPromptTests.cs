@@ -12,7 +12,7 @@ public sealed class WorkflowSignalPromptTests
 {
     private const string Clarify = AgentClarificationSignal.ToolName;
     private const string What = Reclassify + " with stage \"what\""; // a WHAT nobody asked for is opened by reporting it
-    private const string How = AgentHowSignal.ToolName;
+    private const string How = Reclassify + " with stage \"how\"";   // as for the WHAT
     private const string Reclassify = AgentReclassificationSignal.ToolName;
     private const string Review = AgentReviewRequestSignal.ToolName;
     private const string Prove = AgentProveRequestSignal.ToolName;

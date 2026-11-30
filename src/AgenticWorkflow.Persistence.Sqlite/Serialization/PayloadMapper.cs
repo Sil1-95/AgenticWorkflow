@@ -374,38 +374,43 @@ internal static class PayloadMapper
             ? new ClarificationDto { Question = clarification.Question, Reason = clarification.Reason, Turn = clarification.Turn }
             : null,
         What = gate.What is { } what ? ToDto(what) : null,
-        How = gate.How is { } how
-            ? new HowDto
-            {
-                Strategy = how.Strategy,
-                Components = how.Components,
-                DataAndControlFlow = how.DataAndControlFlow,
-                Compatibility = how.Compatibility,
-                RisksAndTradeoffs = how.RisksAndTradeoffs,
-                VerificationApproach = how.VerificationApproach,
-                Rationale = how.Rationale,
-                Turn = how.Turn,
-            }
-            : null,
+        How = gate.How is { } how ? ToDto(how) : null,
     };
+
+    private static HowDto ToDto(HowProposal how) => new()
+    {
+        Root = how.Artifacts.Change.Root,
+        Change = how.Artifacts.Change.Change,
+        Identity = how.Artifacts.Identity.Value,
+        IntentRevisionId = Text(how.Artifacts.Basis.Intent.Value),
+        WhatBasis = how.Artifacts.Basis.What is { } what ? ToDto(what) : null,
+        Artifacts = [.. how.Artifacts.Artifacts.Select(a => ToDto(a.Path, HowRoleName(a.Role), a.BytesDigest, a.TextDigest))],
+        Summary = how.Surface.Summary,
+        Decisions = ToDto(how.Surface),
+        Turn = how.Turn,
+    };
+
+    private static WhatBasisDto ToDto(WhatBasis basis) => new()
+    {
+        GateId = Text(basis.Gate.Value),
+        SemanticRevisionId = Text(basis.Revision.Value),
+        SetIdentity = basis.Set.Value,
+    };
+
+    private static ArtifactDto ToDto(string path, string role, string bytesDigest, string textDigest)
+        => new() { Path = path, Role = role, BytesDigest = bytesDigest, TextDigest = textDigest };
+
+    private static List<SurfaceDecisionDto> ToDto(DecisionSurface surface)
+        => [.. surface.Decisions.Select(d => new SurfaceDecisionDto { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })];
 
     private static WhatDto ToDto(WhatProposal what) => new()
     {
         Root = what.Artifacts.Change.Root,
         Change = what.Artifacts.Change.Change,
         Identity = what.Artifacts.Identity.Value,
-        Artifacts =
-        [
-            .. what.Artifacts.Artifacts.Select(a => new WhatArtifactDto
-            {
-                Path = a.Path,
-                Role = WhatRoleName(a.Role),
-                BytesDigest = a.BytesDigest,
-                TextDigest = a.TextDigest,
-            }),
-        ],
+        Artifacts = [.. what.Artifacts.Artifacts.Select(a => ToDto(a.Path, WhatRoleName(a.Role), a.BytesDigest, a.TextDigest))],
         Summary = what.Surface.Summary,
-        Decisions = [.. what.Surface.Decisions.Select(d => new WhatDecisionDto { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })],
+        Decisions = ToDto(what.Surface),
         Turn = what.Turn,
     };
 
@@ -438,12 +443,54 @@ internal static class PayloadMapper
         if (artifacts.Identity.Value != dto.Identity)
             throw new FormatException($"The recorded WHAT identity '{dto.Identity}' is not the identity of the recorded files.");
 
-        var decisions = dto.Decisions.Select(d => d is null
-            ? throw new FormatException("A WHAT decision is the JSON literal null.")
-            : new WhatDecision(d.Choice, d.Artifact, d.Section));
-
-        return new WhatProposal(artifacts, new WhatDecisionSurface(dto.Summary, decisions.ToList()), dto.Turn);
+        return new WhatProposal(artifacts, ToDomain("WHAT", dto.Summary, dto.Decisions), dto.Turn);
     }
+
+    private static string HowRoleName(HowArtifactRole role) => role switch
+    {
+        HowArtifactRole.CurrentHow => "current_how",
+        HowArtifactRole.ChangeHow => "change_how",
+        _ => throw new NotSupportedException($"The persistence codec has no name for HOW artifact role {role}."),
+    };
+
+    private static HowArtifactRole ParseHowRole(string name) => name switch
+    {
+        "current_how" => HowArtifactRole.CurrentHow,
+        "change_how" => HowArtifactRole.ChangeHow,
+        _ => throw new FormatException($"Unknown HOW artifact role '{name}'."),
+    };
+
+    private static HowProposal ToDomain(HowDto dto)
+    {
+        var basis = new HowBasis(
+            new SemanticRevisionId(ParseGuid(dto.IntentRevisionId)),
+            dto.WhatBasis is { } what ? ToDomain(what) : null);
+
+        var artifacts = new HowArtifactSet(
+            new SpecificationChange(dto.Root, dto.Change),
+            basis,
+            dto.Artifacts.Select(a => a is null
+                ? throw new FormatException("A HOW artifact is the JSON literal null.")
+                : new HowArtifact(a.Path, ParseHowRole(a.Role), a.BytesDigest, a.TextDigest)));
+
+        if (artifacts.Identity.Value != dto.Identity)
+            throw new FormatException($"The recorded HOW identity '{dto.Identity}' is not the identity of the recorded basis and files.");
+
+        return new HowProposal(artifacts, ToDomain("HOW", dto.Summary, dto.Decisions), dto.Turn);
+    }
+
+    private static WhatBasis ToDomain(WhatBasisDto dto)
+        => new(
+            new GateId(ParseGuid(dto.GateId)),
+            new SemanticRevisionId(ParseGuid(dto.SemanticRevisionId)),
+            new WhatSetFingerprint(dto.SetIdentity));
+
+    private static DecisionSurface ToDomain(string stage, string? summary, IEnumerable<SurfaceDecisionDto> decisions)
+        => new(
+            summary,
+            decisions.Select(d => d is null
+                ? throw new FormatException($"A {stage} decision is the JSON literal null.")
+                : new SurfaceDecision(d.Choice, d.Artifact, d.Section)).ToList());
 
     public static GateDecisionDto ToDto(GateDecision decision) => new()
     {
@@ -734,17 +781,7 @@ internal static class PayloadMapper
         ParseInstant(dto.OpenedAt),
         dto.Clarification is null ? null : new ClarificationRequest(dto.Clarification.Question, dto.Clarification.Reason, dto.Clarification.Turn),
         dto.What is null ? null : ToDomain(dto.What),
-        dto.How is null
-            ? null
-            : new HowProposal(
-                dto.How.Strategy,
-                dto.How.Components,
-                dto.How.DataAndControlFlow,
-                dto.How.Compatibility,
-                dto.How.RisksAndTradeoffs,
-                dto.How.VerificationApproach,
-                dto.How.Rationale,
-                dto.How.Turn));
+        dto.How is null ? null : ToDomain(dto.How));
 
     public static GateDecision ToDomain(GateDecisionDto dto) => new(
         new GateId(ParseGuid(dto.GateId)),

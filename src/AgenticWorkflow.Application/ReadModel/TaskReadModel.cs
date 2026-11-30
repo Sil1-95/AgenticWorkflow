@@ -25,7 +25,7 @@ namespace AgenticWorkflow.Application.ReadModel;
 public sealed record TaskReadModel
 {
     /// <summary>The schema this build produces. See the compatibility rule on <see cref="TaskReadModel"/>.</summary>
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     public required int SchemaVersion { get; init; }
 

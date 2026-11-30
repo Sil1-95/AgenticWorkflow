@@ -145,7 +145,7 @@ public sealed class SpecificationSafetyCliTests
     {
         var run = await ProposedAsync("what,how");
         var what = run.Harness.PrintedWhatId();
-        run.Harness.Factory.Signals!.HowByTurn[2] = new AgentHowSignal("Add it.", "Feature.", "Unchanged.", "None.", "None.", "The check.", "Smallest change.");
+        run.Harness.Factory.Signals!.HowByTurn[2] = ScriptedHow.Signal("Add it in one place?");
 
         var (exit, output) = await CommandAsync(run.Harness, "approve", run.Id.ToString(), "--gate", what.ToString());
 
@@ -300,7 +300,7 @@ public sealed class SpecificationSafetyCliTests
         using var _ = run;
         var store = new RunUnjudgedTurnStore(new RunStore(run.Harness.Home), run.Harness.Services().Clock);
         var kept = (await store.FindAsync(run.Id))!;
-        await store.SaveAsync(run.Id, says == "no approved WHAT" ? new UnjudgedTurn(kept.Before, false) : new UnjudgedTurn(elsewhere!, true));
+        await store.SaveAsync(run.Id, says == "no approved WHAT" ? new UnjudgedTurn(kept.Before, ApprovedSpecification.Nothing) : new UnjudgedTurn(elsewhere!, ApprovedSpecification.What));
         var file = File.ReadAllBytes(store.PathOf(run.Id));
         var prompts = run.Harness.Factory.Runtime.Prompts.Count;
         var before = await run.LoadAsync();

@@ -336,8 +336,8 @@ Everything AgenticWorkflow records is on your computer, under the state root: `%
 | `metadata.json` | The workspace and configuration paths, the creation time and digests. |
 | `execution-settings.json` | The immutable snapshot of the effective [execution settings](#defaults-and-started-tasks) the task works from, including check commands and operating notes. |
 | `outcome.json` | How the latest stretch of work ended and why. |
-| `approved-artifacts\` | An exact copy of every [specification file](concepts.md#the-what-as-project-files) a WHAT proposal of the task offered. Absent for a task that proposed none. |
-| `unjudged-turn.json` | On a task with a [WHAT stage](concepts.md#the-what-as-project-files), while a turn has not been judged: the paths and digests it started from, no file content. |
+| `approved-artifacts\` | An exact copy of every [specification file](concepts.md#the-what-as-project-files) a WHAT or HOW proposal of the task offered. Absent for a task that proposed none. |
+| `unjudged-turn.json` | On a task with a [WHAT or HOW stage](concepts.md#the-what-as-project-files), while a turn has not been judged: the paths and digests it started from, no file content. |
 | other files | The agents' native conversation references and operational records (what is working on the task, where it is shown, a pending native prompt, continuation notes) and lock files. |
 
 Beside `runs`, `controller\controller.log` holds the controller's one-line events, and `projects\` records the configuration changes the product saved and the

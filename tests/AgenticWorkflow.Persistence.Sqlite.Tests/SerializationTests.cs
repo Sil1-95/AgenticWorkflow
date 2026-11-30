@@ -216,7 +216,7 @@ public sealed class SerializationTests : IDisposable
             Column<string>("event_kind"));
 
         Assert.Equal(
-            stream.Events.Select(e => e.Kind switch { "verification_recorded" => 3, "task_created" => 8, "implementation_revision_recorded" or "no_change_reported" or "gate_opened" or "reclassification_recorded" => 2, _ => 1 }).Select(v => (long)v),
+            stream.Events.Select(e => e.Payload is GateOpened { Gate.Type: GateType.How } ? 3 : e.Kind switch { "verification_recorded" => 3, "task_created" => 8, "gate_opened" or "implementation_revision_recorded" or "no_change_reported" or "reclassification_recorded" => 2, _ => 1 }).Select(v => (long)v),
             Column<long>("payload_schema_version"));
     }
 

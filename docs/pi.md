@@ -35,7 +35,7 @@ On Windows `pi.cmd` is never launched (a command shell would reinterpret argumen
 Any other shim, a missing script, or a `node` that is itself a `.cmd` or `.bat` is not launched, and `aw doctor` says why. `pi.ps1` is not used.
 
 A reviewer, a prover and the Primary of a `delegate_execution` task are launched read-only, with `--tools read,grep,find,ls`. Once that task has a
-[WHAT stage](concepts.md#the-what-as-project-files), its Primary gets `--tools read,grep,find,ls,write,edit` instead, because it writes the WHAT's files; the [tool guard](#the-tool-guard)
+[WHAT or HOW stage](concepts.md#the-what-as-project-files), its Primary gets `--tools read,grep,find,ls,write,edit` instead, because it writes its change's files; the [tool guard](#the-tool-guard)
 refuses it every other file. The controller also compares the workspace: any observed modification that is not permitted blocks the task.
 
 Each task's conversation id is a UUID AgenticWorkflow generates and passes with `--session-id`. Every continuation (approve, answer, request changes, recovery) relaunches Pi with
@@ -72,7 +72,7 @@ Pi 1.6.0 has no native tool-permission prompts, and AgenticWorkflow auto-approve
 * **Command refusal is best-effort.** For Pi the [tool guard](#the-tool-guard) is the only thing that refuses a command, and it is
   [not a sandbox](configuration.md#commands-no-agent-session-runs). Pi asks no permission for a command, so whatever is not refused runs, and `allowCommands` restricts nothing there.
 * A **Pi reviewer, prover, or Primary of a `delegate_execution` task cannot run commands.** Pi has no per-command read-only shell, so those roles get file tools only: reading ones, and, for
-  that Primary on a task with a WHAT stage, writing ones the guard holds to its specification files.
+  that Primary on a task with a WHAT or HOW stage, writing ones the guard holds to its specification files.
 * A Pi **trust prompt has no status**; it can only be flagged after a quiet period, not identified.
 * A prompt Herdr pasted but Pi never started is detected: after 60 seconds idle with no turn the attempt is reported failed ("the prompt was not taken"), nothing is
   typed again, and the task is blocked and recoverable.

@@ -23,7 +23,7 @@ internal enum RunOutcome
     /// <summary>The WHAT stage was broken (the agent changed the workspace before approval, or never proposed a required WHAT). The workflow is BLOCKED; nothing was recorded as implemented.</summary>
     WhatStageViolation,
 
-    /// <summary>An agent changed current specifications or the files of an approved WHAT. The workflow is BLOCKED; nothing was recorded as implemented for that turn.</summary>
+    /// <summary>An agent changed current specifications or the files of an approved WHAT or HOW. The workflow is BLOCKED; nothing was recorded as implemented for that turn.</summary>
     SpecificationViolation,
 
     /// <summary>The agent proposed the HOW and the controller opened the workflow-owned HOW gate: AWAITING_HUMAN, durably, until the person decides with <c>aw approve</c> or <c>aw request-changes</c>. Nothing was implemented or verified.</summary>
@@ -144,7 +144,7 @@ internal static class ExitCodes
     public const int WhatStageViolation = 21;
 
     /// <summary>
-    /// The agent proposed the HOW (implementation strategy) and the workflow-owned HOW gate is open: nothing is implemented, verified or complete until the person
+    /// The agent proposed the HOW (design) and the workflow-owned HOW gate is open: nothing is implemented, verified or complete until the person
     /// decides with <c>aw approve</c> or <c>aw request-changes</c>. Its own code: not 20 (that is a WHAT, the requirements), not 17 (there is no verified result).
     /// </summary>
     public const int AwaitingHow = 22;
@@ -194,7 +194,7 @@ internal static class ExitCodes
     /// <summary>The agent left the project unchanged without concluding that no change is required: the run is BLOCKED and nothing was verified or completed.</summary>
     public const int NoProjectChangeObserved = 37;
 
-    /// <summary>An agent changed current specifications or the files of an approved WHAT: the run is BLOCKED and nothing was recorded as implemented for that turn.</summary>
+    /// <summary>An agent changed current specifications or the files of an approved WHAT or HOW: the run is BLOCKED and nothing was recorded as implemented for that turn.</summary>
     public const int SpecificationViolation = 38;
 
     /// <summary>The conventional "terminated by Ctrl+C" code.</summary>

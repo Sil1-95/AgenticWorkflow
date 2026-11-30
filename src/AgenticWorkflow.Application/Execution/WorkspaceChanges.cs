@@ -85,7 +85,7 @@ public static class WorkspaceChanges
     }
 
     /// <summary>
-    /// Whether the workspace is exactly the one <paramref name="recorded"/> records. A revision recorded before the task had a WHAT stage lists no specification
+    /// Whether the workspace is exactly the one <paramref name="recorded"/> records. A revision recorded before the task had a specification stage lists no specification
     /// files, so it is the implementation alone that says.
     /// </summary>
     public static bool IsAt(ImplementationState state, ImplementationRevision recorded)

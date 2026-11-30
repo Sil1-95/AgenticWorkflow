@@ -92,7 +92,7 @@ internal sealed class RunExecutor(CliServices services)
                     }
                     : null,
                 host.Signals is { } signals
-                    ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock)), new RunWhatSnapshotStore(execution.Store), new RunUnjudgedTurnStore(execution.Store, services.Clock))
+                    ? new AgentClarificationSupport(signals, new ContinuationBaselineSink(new ContinuationBaselineStore(execution.Store, services.Clock)), new RunSpecificationSnapshotStore(execution.Store), new RunUnjudgedTurnStore(execution.Store, services.Clock))
                     : null,
                 interactions,
                 host.Guard);

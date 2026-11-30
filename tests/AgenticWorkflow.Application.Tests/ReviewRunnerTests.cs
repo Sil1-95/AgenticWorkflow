@@ -623,7 +623,8 @@ public sealed class ReviewRunnerTests
         var rig = await NewRigAsync(howRequired: true);
 
         // HOW v1 proposed and approved, then the work is verified and reviewed: CHANGES_REQUIRED.
-        rig.Signals.RaiseHow(1, new AgentHowSignal("Rename in place.", "Greeting owns it.", "Callers use GetFood().", null, "Simplest.", "Existing tests.", "A forwarding alias is also plausible."));
+        HowFixtures.Write(rig.H.Workspace);
+        rig.Signals.RaiseHow(1, HowFixtures.Signal());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var proposed = await rig.RunAsync();
         Assert.Equal(DirectRunStatus.AwaitingHow, proposed.Status);
@@ -632,9 +633,9 @@ public sealed class ReviewRunnerTests
         rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
         rig.Signals.RaiseReview(1, Changes("The approved strategy cannot keep old callers working"));
         // the repair turn reports that the approved HOW does not hold, then proposes HOW v2 in the next turn
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), new TurnScript(() => HowFixtures.Write(rig.H.Workspace, "Rename and keep a forwarding alias.")));
         rig.Signals.RaiseReclassification(3, new AgentReclassificationSignal("Old callers need a forwarding alias; renaming in place breaks them.", ReclassificationStage.How, "The approved strategy has no alias."));
-        rig.Signals.RaiseHow(4, new AgentHowSignal("Rename and keep a forwarding alias.", "Greeting owns it.", "GetMeal() forwards to GetFood().", null, "Old callers keep working.", "Existing tests plus one for the alias.", "Reviewed evidence changed the trade-off."));
+        rig.Signals.RaiseHow(4, HowFixtures.Signal("Keep a forwarding alias for old callers?"));
         var baseline = rig.Baselines.Saved.Last().Baseline;
 
         var rerouted = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), baseline);

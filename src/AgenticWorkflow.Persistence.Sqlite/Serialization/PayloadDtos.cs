@@ -375,7 +375,7 @@ internal sealed class VerificationRecordedV3
     public required VerificationRunV3Dto Run { get; init; }
 }
 
-// ---- gate_opened, payload version 2 / gate_decided, payload version 1 ---------------------------------------------
+// ---- gate_opened, payload version 2, or 3 for a HOW gate / gate_decided, payload version 1 ---------------------------------------------
 
 internal sealed class GateDto
 {
@@ -416,31 +416,54 @@ internal sealed class GateDto
     public HowDto? How { get; init; }
 }
 
+/// <summary>
+/// The subject of a <c>how</c> gate: which design files were offered, by identity, the intent they were designed against and the decision surface. Never their
+/// text.
+/// </summary>
 internal sealed class HowDto
 {
-    [JsonPropertyName("strategy")]
-    public required string Strategy { get; init; }
+    [JsonPropertyName("root")]
+    public required string Root { get; init; }
 
-    [JsonPropertyName("components")]
-    public required string Components { get; init; }
+    [JsonPropertyName("change")]
+    public required string Change { get; init; }
 
-    [JsonPropertyName("data_and_control_flow")]
-    public string? DataAndControlFlow { get; init; }
+    /// <summary>The set's identity as it was recorded; it must be the one the recorded basis and files compute to.</summary>
+    [JsonPropertyName("identity")]
+    public required string Identity { get; init; }
 
-    [JsonPropertyName("compatibility")]
-    public string? Compatibility { get; init; }
+    /// <summary>The semantic revision whose intent the design answers.</summary>
+    [JsonPropertyName("intent_revision_id")]
+    public required string IntentRevisionId { get; init; }
 
-    [JsonPropertyName("risks_and_tradeoffs")]
-    public required string RisksAndTradeoffs { get; init; }
+    /// <summary>The approved WHAT the design was made against; written as null when no WHAT was in force.</summary>
+    [JsonPropertyName("what_basis")]
+    public required WhatBasisDto? WhatBasis { get; init; }
 
-    [JsonPropertyName("verification_approach")]
-    public string? VerificationApproach { get; init; }
+    /// <summary>Each with role <c>current_how</c> or <c>change_how</c>.</summary>
+    [JsonPropertyName("artifacts")]
+    public required List<ArtifactDto> Artifacts { get; init; }
 
-    [JsonPropertyName("rationale")]
-    public required string Rationale { get; init; }
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("decisions")]
+    public required List<SurfaceDecisionDto> Decisions { get; init; }
 
     [JsonPropertyName("turn")]
     public required int Turn { get; init; }
+}
+
+internal sealed class WhatBasisDto
+{
+    [JsonPropertyName("gate_id")]
+    public required string GateId { get; init; }
+
+    [JsonPropertyName("semantic_revision_id")]
+    public required string SemanticRevisionId { get; init; }
+
+    [JsonPropertyName("set_identity")]
+    public required string SetIdentity { get; init; }
 }
 
 /// <summary>The subject of a <c>what</c> gate: which specification files were offered, by identity, and the decision surface. Never their text.</summary>
@@ -456,25 +479,26 @@ internal sealed class WhatDto
     [JsonPropertyName("identity")]
     public required string Identity { get; init; }
 
+    /// <summary>Each with role <c>current_what</c>, <c>change_proposal</c>, <c>change_what</c> or <c>change_metadata</c>.</summary>
     [JsonPropertyName("artifacts")]
-    public required List<WhatArtifactDto> Artifacts { get; init; }
+    public required List<ArtifactDto> Artifacts { get; init; }
 
     [JsonPropertyName("summary")]
     public string? Summary { get; init; }
 
     [JsonPropertyName("decisions")]
-    public required List<WhatDecisionDto> Decisions { get; init; }
+    public required List<SurfaceDecisionDto> Decisions { get; init; }
 
     [JsonPropertyName("turn")]
     public required int Turn { get; init; }
 }
 
-internal sealed class WhatArtifactDto
+/// <summary>One file of a WHAT or HOW set by identity.</summary>
+internal sealed class ArtifactDto
 {
     [JsonPropertyName("path")]
     public required string Path { get; init; }
 
-    /// <summary><c>current_what</c>, <c>change_proposal</c>, <c>change_what</c> or <c>change_metadata</c>.</summary>
     [JsonPropertyName("role")]
     public required string Role { get; init; }
 
@@ -485,7 +509,7 @@ internal sealed class WhatArtifactDto
     public required string TextDigest { get; init; }
 }
 
-internal sealed class WhatDecisionDto
+internal sealed class SurfaceDecisionDto
 {
     [JsonPropertyName("choice")]
     public required string Choice { get; init; }
@@ -509,7 +533,8 @@ internal sealed class ClarificationDto
     public required int Turn { get; init; }
 }
 
-internal sealed class GateOpenedV2
+/// <summary>The <c>gate_opened</c> payload of both its versions: only a HOW gate carries <c>how</c>, and only version 3 holds one.</summary>
+internal sealed class GateOpenedPayload
 {
     [JsonPropertyName("gate")]
     public required GateDto Gate { get; init; }

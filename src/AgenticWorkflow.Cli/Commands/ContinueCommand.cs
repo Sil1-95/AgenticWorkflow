@@ -197,7 +197,7 @@ internal sealed class ContinueCommand(CliServices services)
         else if (approval)
             banner.WriteLine($"Approved WHAT: {RunReportRenderer.WhatLine(pending.What!)}");
         else if (howApproval)
-            banner.WriteLine($"Approved HOW strategy: {Format.Bounded(pending.How?.Strategy, 200)}");
+            banner.WriteLine($"Approved HOW: {RunReportRenderer.HowLine(pending.How!)}");
         else if (proofFindings && pending.Proof is { } proven)
             banner.WriteLine($"Proof result: {ProofReport.VerdictName(proven.Verdict).ToUpperInvariant()} (round {proven.Round}): {Format.Bounded(proven.Report.Summary, 300)}");
         else if (reviewFindings && pending.Review is { } reviewed)

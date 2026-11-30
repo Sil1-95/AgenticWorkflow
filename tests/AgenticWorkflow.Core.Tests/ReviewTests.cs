@@ -368,7 +368,7 @@ public sealed class ReviewTests
         var stream = NewStream(review: true, how: true);
         BindWorkingAgent(stream);
         BindReviewer(stream);
-        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), new HowProposal("Introduce a retry policy object.", "RetryPolicy decides.", null, null, "One more class.", null, "Two shapes are plausible.", 1), At(1));
+        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), HowTestData.OfferOn(stream), At(1));
         stream.ApproveHow(how.Id, At(2));
         Implement(stream, 3);
         var review = Record(stream, 5, Pass());

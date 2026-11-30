@@ -343,7 +343,7 @@ public sealed partial class DirectPathRunner
 
         var layout = definition.SpecificationFor(snapshot.Task);
 
-        // Writes to specification artifacts that cannot be listed could not be judged, and a WHAT that cannot be read could not be offered, so such a task is not started.
+        // Writes to specification artifacts that cannot be listed could not be judged, and files that cannot be read could not be offered, so such a task is not started.
         if (layout is not null && !CanSpecify)
         {
             return Build(
@@ -353,9 +353,9 @@ public sealed partial class DirectPathRunner
                 snapshot);
         }
 
-        // What a turn may not change is kept with what else is kept for the agent's signals: without them an interrupted turn could not be judged later. A WHAT that
-        // is still to be approved is refused below, for the want of the same signals.
-        if (layout is not null && _clarifications is null && snapshot.Task.WhatSatisfied)
+        // What a turn may not change is kept with what else is kept for the agent's signals: without them an interrupted turn could not be judged later. A stage that
+        // is still to be approved is refused below, by its name, for the want of the same signals.
+        if (layout is not null && _clarifications is null && snapshot.Task.MayImplement)
         {
             return Build(
                 run,
@@ -390,16 +390,16 @@ public sealed partial class DirectPathRunner
         // ---- 2. baseline of the workspace, then one conversation at a time ------------------------------------
         var baseline = stretchBaseline ?? await ObserveAsync(run, definition, ct).ConfigureAwait(false);
 
-        // Nobody is started on an approved WHAT the files no longer say. It is reopened first, and what a person said meanwhile is still passed on.
+        // Nobody is started on an approved WHAT or HOW the files no longer say. It is reopened first, and what a person said meanwhile is still passed on.
         string? alsoSaid = null;
 
-        if (stretch != Stretch.Initial && await TryReopenDriftedWhatAsync(run, definition, baseline, turn: 1, ct).ConfigureAwait(false) is { } reopened)
+        if (stretch != Stretch.Initial && await TryReopenDriftedAsync(run, definition, baseline, turn: 1, ct).ConfigureAwait(false) is { } reopened)
         {
             if (reopened.Stop is { } reopenStop)
                 return reopenStop;
 
             if (humanInput!.Kind is HumanInputKind.RequestedChanges or HumanInputKind.Clarification or HumanInputKind.HowChangesRequested)
-                alsoSaid = DirectPathPrompts.AlsoSaid(humanInput.Text);
+                alsoSaid = DirectPathPrompts.AlsoSaid(humanInput.Text, run.Snapshot!.Task.Reclassifications[^1].StageName);
 
             snapshot = run.Snapshot!;
             humanInput = PendingHumanInput.Find(snapshot.Task);
@@ -429,12 +429,13 @@ public sealed partial class DirectPathRunner
                 snapshot);
         }
 
-        if (!snapshot.Task.HowSatisfied && !CanSignal(actor))
+        if (!snapshot.Task.HowSatisfied && (!CanSignal(actor) || definition.Specification is null))
         {
             return Build(
                 run,
                 DirectRunStatus.Rejected,
-                "how_unavailable: the task needs a human-approved HOW before implementation, but this runtime cannot receive the agent's HOW proposal",
+                "how_unavailable: the task needs a human-approved HOW before implementation, but "
+                + (CanSignal(actor) ? "this run names no place in the project for its files" : "this runtime cannot receive the agent's HOW proposal"),
                 snapshot);
         }
 
@@ -521,13 +522,13 @@ public sealed partial class DirectPathRunner
         // ---- 3. the loop ----------------------------------------------------------------------------------------
         for (var turn = 1; turn <= limit; turn++)
         {
-            // Files may have changed between turns: nothing further is asked of anyone on an approved WHAT they no longer say.
-            if (turn > 1 && await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } drifted)
+            // Files may have changed between turns: nothing further is asked of anyone on an approved WHAT or HOW they no longer say.
+            if (turn > 1 && await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } drifted)
             {
                 if (drifted.Stop is { } driftStop)
                     return driftStop;
 
-                (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, drifted, ct).ConfigureAwait(false);
+                (actor, session, prompt) = await HandReopenedToPrimaryAsync(run, definition, actor, session, drifted, ct).ConfigureAwait(false);
                 untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
             }
 
@@ -611,8 +612,8 @@ public sealed partial class DirectPathRunner
                     else if (turn == limit)
                         return Build(run, DirectRunStatus.ExecutionFailure, $"delegation_unresolved: the Primary delegated again but no turn is left for the Worker in {limit} turn(s), so none was started", snapshot);
 
-                    // No Worker is started on an approved WHAT the files no longer say.
-                    if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeWorker)
+                    // No Worker is started on an approved WHAT or HOW the files no longer say.
+                    if (await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeWorker)
                     {
                         if (beforeWorker.Stop is { } beforeWorkerStop)
                             return beforeWorkerStop;
@@ -620,7 +621,7 @@ public sealed partial class DirectPathRunner
                         if (turn == limit)
                             return UnresolvedDrift(run, limit);
 
-                        (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, beforeWorker, ct).ConfigureAwait(false);
+                        (actor, session, prompt) = await HandReopenedToPrimaryAsync(run, definition, actor, session, beforeWorker, ct).ConfigureAwait(false);
                         untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                         snapshot = run.Snapshot!;
                         continue;
@@ -677,15 +678,15 @@ public sealed partial class DirectPathRunner
                 // New evidence from a Worker is the Primary's to act on: its delegation ended with the semantic revision it was made for.
                 if (actor.IsWorker)
                 {
-                    (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1], definition.Specification), ct).ConfigureAwait(false);
+                    (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, RolePrompts.WorkerReclassified(snapshot.Task.Reclassifications[^1], snapshot.Task, definition.Specification), ct).ConfigureAwait(false);
                     untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
                 }
                 else if (reclassified.Materialized)
                 {
-                    // A Primary that must delegate was launched unable to write anything; with a WHAT to write, it is resumed in a session that can.
+                    // A Primary that must delegate was launched unable to write anything; with specification files to write, it is resumed in a session that can.
                     if (actor.MustDelegate)
-                        (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, prompt, ct, "the Primary's session was restarted so that it can write the files of the WHAT").ConfigureAwait(false);
+                        (actor, session, prompt) = await ReturnToPrimaryAsync(run, definition, prompt, ct, "the Primary's session was restarted so that it can write the specification files").ConfigureAwait(false);
 
                     untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
@@ -744,7 +745,7 @@ public sealed partial class DirectPathRunner
                 if (turn == limit)
                     return Build(run, stage.Violation, $"{stage.Name}_not_proposed: the task needs a human-approved {stage.Label} and the agent did not propose one in {limit} turn(s)", snapshot);
 
-                prompt = stage.IsHow ? DirectPathPrompts.HowReminder() : DirectPathPrompts.WhatReminder(definition.Specification!);
+                prompt = stage.IsHow ? DirectPathPrompts.HowReminder(snapshot.Task, definition.Specification!) : DirectPathPrompts.WhatReminder(definition.Specification!);
                 continue;
             }
 
@@ -891,12 +892,12 @@ public sealed partial class DirectPathRunner
 
                 snapshot = run.Snapshot!;
 
-                if (stages.Reopened is { } reopenedWhat)
+                if (stages.Reopened is { } reopenedStage)
                 {
                     if (turn == limit)
                         return UnresolvedDrift(run, limit);
 
-                    (actor, session, prompt) = await HandReopenedWhatToPrimaryAsync(run, definition, actor, session, reopenedWhat, ct).ConfigureAwait(false);
+                    (actor, session, prompt) = await HandReopenedToPrimaryAsync(run, definition, actor, session, reopenedStage, ct).ConfigureAwait(false);
                     untouched = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
                     snapshot = run.Snapshot!;
                     continue;
@@ -1348,9 +1349,12 @@ public sealed partial class DirectPathRunner
         if (definition.WorkerProfile is { } worker && BindingProblem(task, DirectPathRoles.WorkerRoleId, worker) is { } workerProblem)
             return workerProblem;
 
-        // A WHAT is held to the very files it was offered from.
+        // A WHAT or HOW is held to the very files it was offered from.
         if (task.LatestWhatGate?.What is { } what && definition.Specification?.Is(what.Artifacts.Change) != true)
             return $"specification_layout_mismatch: the task's WHAT is in '{what.Artifacts.Change}', which is not the specification layout of this run";
+
+        if (task.LatestHowGate?.How is { } how && definition.Specification?.Is(how.Artifacts.Change) != true)
+            return $"specification_layout_mismatch: the task's HOW is in '{how.Artifacts.Change}', which is not the specification layout of this run";
 
         // With nothing to run the controller can never decide that the work is complete, so such a task is only started where a person decides.
         if (definition.Checks.Count == 0 && task.Acceptance != AcceptanceRequirement.HumanRequired)
@@ -1412,23 +1416,22 @@ public sealed partial class DirectPathRunner
         if (!resumed)
             return DirectPathPrompts.FreshContinuation(task, definition, historyText, recovering, maySignal, maySignal, maySignal, actor.Audience) + RolePrompts.HandbackNote(task) + notDelegated;
 
-        var delta = ResumedPrompt(task, definition, input, recovering);
+        var delta = ResumedPrompt(task, definition, input, recovering, maySignal);
 
         var prompt = actor.IsWorker ? delta : RolePrompts.ForPrimary(task, input, delta, definition.Specification, recovering, actor.Audience) + notDelegated;
 
-        // The prompt of the approval itself already carries the anchor.
-        return input.Kind == HumanInputKind.WhatApproved ? prompt : WithWhatAnchor(task, prompt);
+        return WithAnchors(task, prompt, carried: input.Kind);
     }
 
-    private static string ResumedPrompt(WorkflowTask task, DirectTaskDefinition definition, PendingHumanInput input, bool recovering)
+    private static string ResumedPrompt(WorkflowTask task, DirectTaskDefinition definition, PendingHumanInput input, bool recovering, bool maySignal)
         => input.Kind switch
         {
             HumanInputKind.Clarification => DirectPathPrompts.ResumedClarification(input.Question!, input.Text, recovering),
-            HumanInputKind.Reclassification => DirectPathPrompts.ReclassificationRecorded(input.Reclassification!, definition.Specification, recovering),
-            HumanInputKind.WhatApproved => DirectPathPrompts.ResumedWhatApproved(input.What!, recovering, howStillRequired: !task.HowSatisfied, adaptProvisionalWork: task.ActiveReclassification is not null),
+            HumanInputKind.Reclassification => DirectPathPrompts.ReclassificationRecorded(input.Reclassification!, task, definition.Specification, recovering),
+            HumanInputKind.WhatApproved => DirectPathPrompts.ResumedWhatApproved(input.What!, recovering, designUnder: task.HowSatisfied ? null : definition.Specification, adaptProvisionalWork: task.ActiveReclassification is not null, mayAskForClarification: maySignal),
             HumanInputKind.WhatChangesRequested => DirectPathPrompts.ResumedWhatChanges(input.Text, definition.Specification!, recovering),
-            HumanInputKind.HowApproved => DirectPathPrompts.ResumedHowApproved(input.How!, recovering, adaptProvisionalWork: task.ActiveReclassification is not null),
-            HumanInputKind.HowChangesRequested => DirectPathPrompts.ResumedHowChanges(input.Text, recovering),
+            HumanInputKind.HowApproved => DirectPathPrompts.ResumedHowApproved(task, input.How!, recovering, adaptProvisionalWork: task.ActiveReclassification is not null),
+            HumanInputKind.HowChangesRequested => DirectPathPrompts.ResumedHowChanges(task, input.Text, definition.Specification!, recovering),
             HumanInputKind.ReviewFindings => ReviewPrompts.Findings(input.Review!, recovering),
             HumanInputKind.ProofFindings => ProofPrompts.Findings(input.Proof!, recovering),
             _ => DirectPathPrompts.ResumedRequestedChanges(input.Text, recovering),
@@ -1485,20 +1488,15 @@ public sealed partial class DirectPathRunner
         if (whats.Count > 0)
             return await OpenWhatAsync(run, support, session, turnNumber, turn, turnsLeft, baseline, untouched, turnStart, definition, actor, whats, ct).ConfigureAwait(false);
 
-        // A HOW is proposed over an intent that is settled. One raised while the WHAT is still to be approved is not recorded (Core would refuse the gate): the
-        // turn counts as one without a proposal, so the workspace is checked and the agent is reminded of the stage that is actually due.
+        // A HOW is designed against an intent that is settled. One raised while the WHAT is still to be approved is not recorded (Core would refuse the gate):
+        // the turn counts as one without a proposal, so the workspace is checked and the agent is reminded of the stage that is actually due.
         if (!run.Snapshot!.Task.WhatSatisfied)
         {
             run.Notes.Add("the agent proposed the HOW before the WHAT was approved; the proposal was not recorded");
             return null;
         }
 
-        // A proposal describes work not yet done, whether or not implementation was permitted when the turn began.
-        return new SignalStep(await OpenProposalAsync(
-            run, support, session, turnNumber, turn, baseline, untouched, turnStart, definition, AuthorityBeforeImplementation(run.Snapshot!.Task, definition, actor), ProposalStage.How, hows.Count,
-            () => Task.FromResult(new HowProposal(hows[0].Strategy, hows[0].Components, hows[0].DataAndControlFlow, hows[0].Compatibility, hows[0].RisksAndTradeoffs, hows[0].VerificationApproach, hows[0].Rationale, turnNumber.Value)),
-            (basis, gateId, proposal) => _tasks.OpenHowGateAsync(basis, gateId, proposal, ct),
-            ct).ConfigureAwait(false));
+        return await OpenHowAsync(run, support, session, turnNumber, turn, turnsLeft, baseline, untouched, turnStart, definition, actor, hows, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1549,13 +1547,10 @@ public sealed partial class DirectPathRunner
         if (task.ReclassificationRefusal(report.Stage) is { } refusal)
             return Stopped(run, $"reclassification_refused: {refusal}; nothing was recorded");
 
-        var what = report.Stage == ReclassificationStage.What;
+        if (definition.Specification is not { } layout || !CanSpecify)
+            return Stopped(run, "reclassification_refused: a WHAT and a HOW are kept in project files and this run names no place for them that it can observe; nothing was recorded");
 
-        if (what && (definition.Specification is null || !CanSpecify))
-            return Stopped(run, "reclassification_refused: a WHAT is kept in project files and this run names no place for them that it can observe; nothing was recorded");
-
-        // A report that opens the WHAT stage puts the task's specification files in force: the workspace is observed with them from here on.
-        var layout = what ? definition.Specification : definition.SpecificationFor(task);
+        // A report that opens a stage puts the task's specification files in force: the workspace is observed with them from here on.
         ImplementationState current;
 
         try
@@ -1653,7 +1648,9 @@ public sealed partial class DirectPathRunner
             return Stopped(run, $"reclassification_invalid: {stop.Message} Nothing was recorded.");
         }
 
-        return new ReclassificationStep(null, DirectPathPrompts.ReclassificationRecorded(run.Snapshot.Task.Reclassifications[^1], definition.Specification), baseline);
+        var recordedTask = run.Snapshot.Task;
+
+        return new ReclassificationStep(null, DirectPathPrompts.ReclassificationRecorded(recordedTask.Reclassifications[^1], recordedTask, definition.Specification), baseline);
     }
 
     private static ReclassificationStep Stopped(RunState run, string message)

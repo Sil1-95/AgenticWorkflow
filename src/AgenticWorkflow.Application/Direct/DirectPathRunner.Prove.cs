@@ -26,10 +26,10 @@ public sealed partial class DirectPathRunner
     {
         public static StageResult Passed { get; } = new(null, null, DirectRunStatus.Completed, string.Empty);
 
-        /// <summary>Set when the approved WHAT stopped matching the project files: nothing further was judged and its new proposal is asked for.</summary>
+        /// <summary>Set when an approved WHAT or HOW stopped matching the project files: nothing further was judged and its new proposal is asked for.</summary>
         public ReclassificationStep? Reopened { get; init; }
 
-        public static StageResult ReopenedWhat(ReclassificationStep step) => step.Stop is { } stop ? Stopped(stop) : Passed with { Reopened = step };
+        public static StageResult ReopenedStage(ReclassificationStep step) => step.Stop is { } stop ? Stopped(stop) : Passed with { Reopened = step };
 
         public static StageResult Stopped(DirectRunResult stop) => new(stop, null, DirectRunStatus.Completed, string.Empty);
 
@@ -49,9 +49,9 @@ public sealed partial class DirectPathRunner
         if (task.IsProofContractMissing)
             return StageResult.Stopped(Build(run, DirectRunStatus.ProofContractMissing, ContractMissingReason(run), run.Snapshot));
 
-        // No judge is started on, and nothing is completed on, an approved WHAT the files no longer say.
-        if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeStages)
-            return StageResult.ReopenedWhat(beforeStages);
+        // No judge is started on, and nothing is completed on, an approved WHAT or HOW the files no longer say.
+        if (await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeStages)
+            return StageResult.ReopenedStage(beforeStages);
 
         if (task.IsReviewDue)
         {
@@ -67,8 +67,8 @@ public sealed partial class DirectPathRunner
 
         if (run.Snapshot!.Task.IsProveDue)
         {
-            if (await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeProof)
-                return StageResult.ReopenedWhat(beforeProof);
+            if (await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeProof)
+                return StageResult.ReopenedStage(beforeProof);
 
             var workingAgentIdentity = await WorkingAgentIdentityAsync(run, session, ct).ConfigureAwait(false);
             var proved = await RunIndependentProofAsync(run, definition, workingAgentIdentity, baseline, ct).ConfigureAwait(false);
@@ -80,8 +80,8 @@ public sealed partial class DirectPathRunner
                 return StageResult.Repair(ProofPrompts.Findings(run.Snapshot.Task.CurrentProof!), DirectRunStatus.ProofUnresolved, "the formal proof did not pass");
         }
 
-        return await TryReopenDriftedWhatAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeCompletion
-            ? StageResult.ReopenedWhat(beforeCompletion)
+        return await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeCompletion
+            ? StageResult.ReopenedStage(beforeCompletion)
             : StageResult.Passed;
     }
 

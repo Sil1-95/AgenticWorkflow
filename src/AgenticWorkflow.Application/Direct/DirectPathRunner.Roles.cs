@@ -107,7 +107,7 @@ public sealed partial class DirectPathRunner
         var task = run.Snapshot!.Task;
 
         if (resumed)
-            return (actor, session, RolePrompts.WithDirective(actor.Audience, WithWhatAnchor(task, delta)));
+            return (actor, session, RolePrompts.WithDirective(actor.Audience, WithAnchors(task, delta)));
 
         var maySignal = CanSignal(actor);
         TryRenderHistory(task, out var history);

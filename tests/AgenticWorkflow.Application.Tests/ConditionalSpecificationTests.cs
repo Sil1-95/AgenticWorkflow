@@ -76,17 +76,17 @@ public sealed class ConditionalSpecificationTests
     [Theory]
     [InlineData(ExecutionStrategy.Adaptive)]
     [InlineData(ExecutionStrategy.DelegateExecution)]
-    public async Task A_task_without_a_WHAT_stage_may_not_use_its_reserved_change_as_a_place_to_plan(ExecutionStrategy strategy)
+    public async Task A_task_that_requires_a_HOW_alone_may_write_its_design_in_the_first_turn(ExecutionStrategy strategy)
     {
         var rig = await NewRigAsync(how: true, strategy: strategy);
-        rig.H.Runtime.Enqueue(rig.Writes(WhatFixtures.Proposal));
+        rig.Signals.RaiseHow(1, HowFixtures.Signal());
+        rig.H.Runtime.Enqueue(new TurnScript(() => HowFixtures.Write(rig.H.Workspace)));
 
         var result = await rig.RunAsync();
 
-        Assert.Equal(DirectRunStatus.HowStageViolation, result.Status);
-        Assert.Contains(WhatFixtures.Proposal, result.Reason, StringComparison.Ordinal);
-        Assert.Null(Assert.Single(rig.H.Runtime.SendAuthorities).Authoring);
-        Assert.Equal(0, rig.H.Workspace.SpecificationCaptures);
+        Assert.True(result.Status == DirectRunStatus.AwaitingHow, result.Reason);
+        Assert.Equal(WhatFixtures.Layout.ActiveChange, Assert.Single(rig.H.Runtime.SendAuthorities).Authoring!.ActiveChange);
+        Assert.Contains(HowFixtures.Design, rig.Prompt(1), StringComparison.Ordinal);
     }
 
     [Fact]

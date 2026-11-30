@@ -127,10 +127,10 @@ public sealed class GatePersistenceTests : IDisposable
     public async Task A_gate_row_with_an_unsupported_payload_version_is_refused()
     {
         var store = await SeedAsync(VerifiedWithOpenGate());
-        Damage("UPDATE task_events SET payload_schema_version = 3 WHERE sequence = 4");
+        Damage("UPDATE task_events SET payload_schema_version = 4 WHERE sequence = 4");
 
         var error = await Assert.ThrowsAsync<EventStoreCorruptionException>(() => store.LoadAsync(TaskOne));
-        Assert.Contains("version 3", error.Message);
+        Assert.Contains("version 4", error.Message);
     }
 
     [Fact]

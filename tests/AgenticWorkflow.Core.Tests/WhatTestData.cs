@@ -30,5 +30,5 @@ internal static class WhatTestData
         => new(Change, [Artifact(ProposalPath, WhatArtifactRole.ChangeProposal), Artifact(DeltaPath, WhatArtifactRole.ChangeWhat, content)]);
 
     public static WhatProposal Offer(string choice = DefaultChoice, int turn = 1, string content = "content")
-        => new(Set(content), new WhatDecisionSurface("The importer retries.", [new WhatDecision(choice, ProposalPath)]), turn);
+        => new(Set(content), new DecisionSurface("The importer retries.", [new SurfaceDecision(choice, ProposalPath)]), turn);
 }

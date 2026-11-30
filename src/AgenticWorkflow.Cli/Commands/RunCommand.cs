@@ -76,11 +76,11 @@ internal sealed class RunCommand(CliServices services)
         if (unmet.Count > 0)
             throw new ConfigurationException([.. unmet.Select(p => $"{p.Name}: {p.Problem}")]);
 
-        // The task's identity reserves its own specification change from the start; nothing is created or looked at for it unless the task has a WHAT stage, which
-        // from the start only a required one gives it.
+        // The task's identity reserves its own specification change from the start; nothing is created or looked at for it unless the task has a WHAT or a HOW stage,
+        // which from the start only a requirement gives it.
         var runId = new TaskId(services.Ids.Next());
         var executionSettings = project.Settings with { Specification = SpecificationLayout.ForTask(runId) };
-        var inForce = request.RequireWhat ? executionSettings.Specification : null;
+        var inForce = request.RequireWhat || request.RequireHow ? executionSettings.Specification : null;
         var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, executionSettings.Workspace, inForce, cancellationToken).ConfigureAwait(false);
 
         // Checked now, before any state exists or any agent starts.
@@ -132,9 +132,7 @@ internal sealed class RunCommand(CliServices services)
                 banner.WriteLine("Required: WHAT approval (--require what): the agent must propose the WHAT and you must approve it before anything is implemented");
 
             if (request.RequireHow)
-                banner.WriteLine(request.RequireWhat
-                    ? "Required: HOW approval (--require how): after the WHAT is approved, the agent must propose its implementation strategy and you must approve it before anything is implemented"
-                    : "Required: HOW approval (--require how): the agent must propose its implementation strategy and you must approve it before anything is implemented");
+                banner.WriteLine($"Required: HOW approval (--require how): {(request.RequireWhat ? "after the WHAT is approved, " : string.Empty)}the agent must write its design and you must approve it before anything is implemented");
 
             if (request.RequireReview)
                 banner.WriteLine($"Required: independent REVIEW (--require review): after verification passes, a fresh reviewer session ({resolved.First(b => b.Role.Id == DirectPathRoles.ReviewerRoleId).Profile.Id}) judges the implementation before the run completes");

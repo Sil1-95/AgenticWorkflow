@@ -250,11 +250,11 @@ internal sealed class RawWhat
     public string? Summary { get; init; }
 
     [JsonPropertyName("decisions")]
-    public required IReadOnlyList<RawWhatDecision> Decisions { get; init; }
+    public required IReadOnlyList<RawSurfaceDecision> Decisions { get; init; }
 }
 
-/// <summary>One decision of a WHAT proposal as the hook recorded it.</summary>
-internal sealed class RawWhatDecision
+/// <summary>One decision of a WHAT or HOW proposal as the hook recorded it.</summary>
+internal sealed class RawSurfaceDecision
 {
     [JsonPropertyName("decision")]
     public required string Decision { get; init; }
@@ -393,29 +393,17 @@ internal sealed class RawReview
     public string? Notes { get; init; }
 }
 
-/// <summary>The sections of a HOW proposal as the hook recorded them.</summary>
+/// <summary>A HOW proposal as the hook recorded it (already validated against Core's bounds): paths and the decision surface, no design text.</summary>
 internal sealed class RawHow
 {
-    [JsonPropertyName("strategy")]
-    public required string Strategy { get; init; }
+    [JsonPropertyName("base_designs")]
+    public required IReadOnlyList<string> BaseDesigns { get; init; }
 
-    [JsonPropertyName("components")]
-    public required string Components { get; init; }
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
 
-    [JsonPropertyName("data_and_control_flow")]
-    public string? DataAndControlFlow { get; init; }
-
-    [JsonPropertyName("compatibility")]
-    public string? Compatibility { get; init; }
-
-    [JsonPropertyName("risks_and_tradeoffs")]
-    public required string RisksAndTradeoffs { get; init; }
-
-    [JsonPropertyName("verification_approach")]
-    public string? VerificationApproach { get; init; }
-
-    [JsonPropertyName("rationale")]
-    public required string Rationale { get; init; }
+    [JsonPropertyName("decisions")]
+    public required IReadOnlyList<RawSurfaceDecision> Decisions { get; init; }
 }
 
 /// <summary>One record written by the hook process. Contains no command output.</summary>

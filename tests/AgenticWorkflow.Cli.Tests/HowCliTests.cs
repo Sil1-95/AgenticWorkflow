@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -8,17 +9,16 @@ using AgenticWorkflow.Core.Revisions;
 namespace AgenticWorkflow.Cli.Tests;
 
 /// <summary>
-/// M5C through the real CLI composition: <c>aw run --require how</c> ends at a durable HOW gate (exit 22) before anything is implemented; a later, fresh
-/// <c>aw</c> process shows the proposal and <c>aw approve</c> / <c>aw request-changes</c> decide it once, resume the same native conversation and, only after
-/// approval, let the work proceed. With both stages required the WHAT comes first. Only the agent runtime is scripted.
+/// The HOW through the real CLI composition: <c>aw run --require how</c> ends at a durable HOW gate over the design file (exit 22) before anything is
+/// implemented, with no WHAT; a later, fresh <c>aw</c> process shows the proposal and <c>aw approve</c> / <c>aw request-changes</c> decide it once, resume the
+/// same native conversation and, only after approval, let the work proceed. With both stages required the WHAT comes first. Only the agent runtime is scripted.
 /// </summary>
 public sealed class HowCliTests
 {
-    private const string Strategy = "Write the symbol into src/Feature.txt through a single helper and keep the file format unchanged.";
-    private const string Revised = "Write the symbol into src/Feature.txt directly; no helper.";
+    private const string Choice = "Write the symbol through a single helper and keep the file format unchanged?";
+    private const string Revised = "Write the symbol into src/Feature.txt directly, with no helper?";
 
-    private static AgentHowSignal How(string strategy = Strategy)
-        => new(strategy, "One helper owns the write.", "The caller invokes the helper once.", "The file format does not change.", "A helper is one more indirection for a one-line write.", "The symbol is present afterwards.", "A helper and an inline write are both plausible.");
+    private static AgentHowSignal How(string choice = Choice) => ScriptedHow.Signal(choice);
 
     private static AgentWhatSignal What() => ScriptedWhat.Signal();
 
@@ -38,7 +38,7 @@ public sealed class HowCliTests
         return harness;
     }
 
-    /// <summary>A forced run whose first turn proposed the HOW without touching the workspace. Exit 22.</summary>
+    /// <summary>A run that requires a HOW whose first turn proposed it without touching the implementation. Exit 22.</summary>
     private static async Task<(CliHarness Harness, TaskId RunId, GateId HowId)> ProposedAsync(string? acceptance = "none")
     {
         var harness = NewHarness(acceptance);
@@ -53,17 +53,75 @@ public sealed class HowCliTests
         return result;
     }
 
+    /// <summary>A run that requires both stages: the WHAT proposed in its first turn, not touching the implementation. Exit 20.</summary>
+    private static async Task<(TaskId RunId, GateId WhatId)> WhatProposedAsync(CliHarness harness)
+    {
+        harness.Factory.Signals!.WhatByTurn[1] = What();
+        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
+
+        Assert.Equal(20, await harness.RunAsync("run", "task", "--require", "what,how"));
+
+        var result = (harness.PrintedRunId(), harness.PrintedWhatId());
+        harness.ResetOutput();
+
+        return result;
+    }
+
+    private static string DesignOf(TaskId runId) => $"openspec/changes/aw-{runId.Value:N}/design.md";
+
     private static async Task<WorkflowTask> LoadAsync(CliHarness harness, TaskId runId)
         => (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task;
 
     // ---- the proposal ---------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_forced_run_ends_at_the_HOW_gate_with_the_sections_the_rationale_the_binding_and_the_three_actions_and_no_attach_hint()
+    public async Task The_HOW_gate_shows_the_decisions_the_design_files_the_approved_WHAT_and_the_three_actions_and_no_design_text()
+    {
+        var harness = NewHarness();
+        using var _ = harness;
+        var (runId, what) = await WhatProposedAsync(harness);
+        harness.Factory.Signals!.HowByTurn[2] = How();
+
+        var exit = await harness.RunAsync("approve", runId.ToString(), "--gate", what.ToString());
+
+        var output = harness.Out.ToString();
+        Assert.Equal(22, exit);
+        Assert.Contains("HOW PROPOSED - AWAITING YOUR APPROVAL", output);
+        Assert.Contains($"Designed against the approved WHAT: gate {what}", output);
+        Assert.Contains("Decisions for you:", output);
+        Assert.Contains(Choice, output);
+        Assert.Contains($"{DesignOf(runId)} (change design)", output);
+        Assert.Contains("semantic revision 2", output);
+        Assert.Contains($"aw spec show {runId}", output);
+        Assert.Contains("aw approve", output);
+        Assert.Contains("aw request-changes", output);
+        Assert.Contains("aw abort", output);
+        Assert.DoesNotContain("Detail only the design file states", output);
+        Assert.DoesNotContain("hc attach", output);
+        Assert.DoesNotContain("aw answer", output);
+        Assert.DoesNotContain("aw accept", output);
+        Assert.DoesNotContain("COMPLETED", output);
+
+        var task = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
+        Assert.True(task.HowRequired);
+        Assert.True(task.WhatRequired);
+        Assert.Equal(GateType.How, task.PendingGate!.Type);
+        Assert.Empty(task.ImplementationRevisions);
+
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString()));
+        Assert.Contains($"Designed against the approved WHAT: gate {what}", harness.Out.ToString());
+        Assert.Contains("Files of its WHAT: match this WHAT", harness.Out.ToString());
+    }
+
+    [Fact]
+    public async Task A_run_that_requires_a_HOW_alone_ends_at_the_HOW_gate_without_any_WHAT()
     {
         var harness = NewHarness();
         using var _ = harness;
         harness.Factory.Signals!.HowByTurn[1] = How();
+        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
 
         var exit = await harness.RunAsync("run", "task", "--require", "how");
 
@@ -72,25 +130,28 @@ public sealed class HowCliTests
         Assert.Contains("Required: HOW approval", output);
         Assert.DoesNotContain("Required: WHAT", output);
         Assert.Contains("HOW PROPOSED - AWAITING YOUR APPROVAL", output);
-        foreach (var section in new[] { "Strategy", "Components and responsibilities", "Data and control flow", "Compatibility and migration", "Risks and tradeoffs", "Verification approach" })
-            Assert.Contains(section, output);
-        Assert.Contains(Strategy, output);
-        Assert.Contains("A helper and an inline write are both plausible.", output);
-        Assert.Contains("semantic revision 1", output);
-        Assert.Contains("aw approve", output);
-        Assert.Contains("aw request-changes", output);
-        Assert.Contains("aw abort", output);
-        Assert.DoesNotContain("hc attach", output);
-        Assert.DoesNotContain("aw answer", output);
-        Assert.DoesNotContain("aw accept", output);
-        Assert.DoesNotContain("COMPLETED", output);
+        Assert.Contains("Designed against semantic intent revision 1", output);
+        Assert.Contains("without a WHAT specification", output);
+        Assert.DoesNotContain("approved WHAT", output);
+        Assert.Contains(Choice, output);
 
-        var task = await LoadAsync(harness, harness.PrintedRunId());
-        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
-        Assert.True(task.HowRequired);
+        var runId = harness.PrintedRunId();
+        var task = await LoadAsync(harness, runId);
         Assert.False(task.WhatRequired);
-        Assert.Equal(GateType.How, task.PendingGate!.Type);
-        Assert.Empty(task.ImplementationRevisions);
+        Assert.False(task.HasWhatStage);
+        Assert.Equal(GateType.How, Assert.Single(task.Gates).Type);
+        Assert.Null(task.PendingGate!.How!.Artifacts.Basis.What);
+        Assert.Equal(task.CurrentSemanticRevisionId, task.PendingGate.How.Artifacts.Basis.Intent);
+        Assert.Equal(
+            ["design.md"],
+            Directory.EnumerateFiles(Path.Combine(harness.Workspace, "openspec", "changes", $"aw-{runId.Value:N}"), "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString()));
+        var shown = harness.Out.ToString();
+        Assert.Contains("Designed against semantic intent revision 1", shown);
+        Assert.DoesNotContain("approved WHAT", shown);
+        Assert.DoesNotContain("Files of its WHAT", shown);
     }
 
     [Fact]
@@ -126,7 +187,7 @@ public sealed class HowCliTests
     }
 
     [Fact]
-    public async Task Work_done_before_a_proposal_blocks_the_run_with_exit_23_and_is_never_verified_or_completed()
+    public async Task Work_done_before_a_design_is_proposed_blocks_the_run_with_exit_23_and_is_never_verified_or_completed()
     {
         var harness = NewHarness();
         using var _ = harness;
@@ -135,26 +196,27 @@ public sealed class HowCliTests
         var exit = await harness.RunAsync("run", "task", "--require", "how");
 
         var output = harness.Out.ToString();
+        var runId = harness.PrintedRunId();
         Assert.Equal(23, exit);
         Assert.Contains("BLOCKED - HOW STAGE VIOLATED", output);
         Assert.Contains("aw abort", output);
         Assert.DoesNotContain("aw continue", output);
 
-        var task = await LoadAsync(harness, harness.PrintedRunId());
+        var task = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
         Assert.Empty(task.ImplementationRevisions);
         Assert.Null(task.CurrentVerification);
 
         harness.ResetOutput();
-        Assert.Equal(0, await harness.RunAsync("status", task.Id.ToString()));
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
         Assert.Contains("HOW stage", harness.Out.ToString());
-        Assert.NotEqual(0, await harness.RunAsync("continue", task.Id.ToString()));
+        Assert.NotEqual(0, await harness.RunAsync("continue", runId.ToString()));
     }
 
     // ---- status and runs, from a fresh process --------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Status_shows_the_pending_HOW_its_sections_why_the_binding_fingerprint_and_exactly_the_three_actions()
+    public async Task Status_shows_the_pending_HOW_its_decisions_and_files_the_binding_and_exactly_the_three_actions()
     {
         var (harness, runId, howId) = await ProposedAsync();
         using var _ = harness;
@@ -165,16 +227,72 @@ public sealed class HowCliTests
         Assert.Contains("AWAITING_HUMAN", status);
         Assert.Contains("Required: HOW approval", status);
         Assert.Contains("Pending gate: HOW", status);
-        Assert.Contains(Strategy, status);
-        Assert.Contains("A helper and an inline write are both plausible.", status);
+        Assert.Contains(Choice, status);
+        Assert.Contains(DesignOf(runId), status);
+        Assert.Contains("HOW files: as offered", status);
+        Assert.Contains("without a WHAT specification", status);
+        Assert.DoesNotContain("Required: WHAT", status);
+        Assert.DoesNotContain("approved WHAT", status);
         Assert.Contains("binding: current", status);
         Assert.Contains("content ", status);
         Assert.Contains($"aw approve {runId} --gate {howId}", status);
         Assert.Contains($"aw request-changes {runId} --gate {howId}", status);
         Assert.Contains($"aw abort {runId}", status);
+        Assert.DoesNotContain("Detail only the design file states", status);
         Assert.DoesNotContain("hc attach", status);
         Assert.DoesNotContain("aw answer", status);
         Assert.DoesNotContain("aw accept", status);
+    }
+
+    [Fact]
+    public async Task A_design_edited_after_the_gate_opened_is_reported_and_cannot_be_approved()
+    {
+        var (harness, runId, howId) = await ProposedAsync();
+        using var _ = harness;
+        File.AppendAllText(Path.Combine(harness.Workspace, DesignOf(runId)), "A second thought.\n");
+        var before = (await LoadAsync(harness, runId)).LastSequence;
+
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
+        Assert.Contains("HOW files: CHANGED since they were offered", harness.Out.ToString());
+        harness.ResetOutput();
+
+        Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
+
+        Assert.Contains("Nothing was recorded", harness.Out + harness.Error.ToString());
+        var task = await LoadAsync(harness, runId);
+        Assert.Equal(before, task.LastSequence);
+        Assert.Equal(howId, task.PendingGate!.Id);
+    }
+
+    [Fact]
+    public async Task Spec_show_shows_the_offered_design_in_full_and_keeps_showing_it_after_the_file_changed()
+    {
+        var (harness, runId, howId) = await ProposedAsync();
+        using var _ = harness;
+        var offered = ScriptedHow.Body(How());
+        var line = offered.Split('\n', StringSplitOptions.RemoveEmptyEntries)[^1];
+
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString()));
+        Assert.Contains("Project files: match this HOW", harness.Out.ToString());
+        Assert.DoesNotContain("Files of its WHAT", harness.Out.ToString());
+        Assert.DoesNotContain(line, harness.Out.ToString());   // the description, not the design
+        harness.ResetOutput();
+
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString(), "--all"));
+        Assert.Contains(line, harness.Out.ToString());
+        harness.ResetOutput();
+
+        File.WriteAllText(Path.Combine(harness.Workspace, DesignOf(runId)), "Something else entirely.\n");
+
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString(), "--gate", howId.ToString(), "--all"));
+
+        var shown = harness.Out.ToString();
+        Assert.Contains(line, shown);                                    // what was offered, byte for byte
+        Assert.DoesNotContain("Something else entirely.", shown);
+        harness.ResetOutput();
+
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString()));
+        Assert.Contains("Project files: DIFFER from this HOW", harness.Out.ToString());
     }
 
     [Fact]
@@ -189,10 +307,48 @@ public sealed class HowCliTests
         Assert.Contains("AWAITING_HUMAN (HOW)", line);
     }
 
+    [Fact]
+    public async Task A_design_far_larger_than_a_message_adds_neither_its_text_nor_its_size_to_the_history_the_prompts_or_the_report()
+    {
+        const string Current = "openspec/specs/feature/design.md";
+        var harness = NewHarness();
+        using var _ = harness;
+        var large = string.Concat(Enumerable.Range(0, 30_000).Select(n => $"### Component {n}\n\nComponent {n} answers case {n} on its own.\n\n"));
+        Assert.True(large.Length > 2_000_000);
+        var path = Path.Combine(harness.Workspace, Current.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, large);
+        harness.Factory.Signals!.HowByTurn[1] = How() with { BaseDesigns = [Current] };
+        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
+
+        Assert.Equal(22, await harness.RunAsync("run", "task", "--require", "how"));
+        var runId = harness.PrintedRunId();
+        var how = harness.PrintedWhatId();
+        harness.Factory.Runtime.Turn = Writes();
+        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", how.ToString()));
+
+        var task = await LoadAsync(harness, runId);
+        Assert.Contains(task.ApprovedHow!.Artifacts.Artifacts, a => a.Path == Current);
+        Assert.DoesNotContain("answers case", harness.Out.ToString());
+        Assert.All(harness.Factory.Runtime.Prompts, prompt =>
+        {
+            Assert.DoesNotContain("answers case", prompt);
+            Assert.True(prompt.Length < 20_000, $"A prompt of {prompt.Length} characters.");
+        });
+
+        // The run keeps the exact bytes beside its history, never in it.
+        var history = Directory.EnumerateFiles(harness.Home, "*.db*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length);
+        Assert.InRange(history, 1, large.Length / 2);
+
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("spec", "show", runId.ToString(), "--gate", how.ToString(), "--artifact", Current));
+        Assert.Equal(large, harness.Out.ToString());
+    }
+
     // ---- aw approve ----------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Approving_resumes_the_same_conversation_with_the_approved_HOW_and_then_the_work_completes()
+    public async Task Approving_resumes_the_same_conversation_pointed_at_the_approved_design_and_then_the_work_completes()
     {
         var (harness, runId, howId) = await ProposedAsync();
         using var _ = harness;
@@ -208,16 +364,20 @@ public sealed class HowCliTests
         Assert.Contains("COMPLETED", output);
         Assert.Contains("Agent continuation: resumed native conversation", output);
 
-        var resume = Assert.Single(harness.Factory.Conversations!.Resumes);
-        Assert.Equal(ScriptedConversations.FirstReference, resume.Conversation.Reference);
+        Assert.All(harness.Factory.Conversations!.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
         Assert.Single(harness.Factory.Runtime.StartRequests);
 
+        var task = await LoadAsync(harness, runId);
         var prompt = harness.Factory.Runtime.Prompts[^1];
         Assert.StartsWith("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains(Strategy, prompt);
-        Assert.EndsWith("Continue from the current workspace using this implementation strategy.", prompt.TrimEnd(), StringComparison.Ordinal);
+        Assert.Contains(task.ApprovedHow!.Artifacts.Identity.Value, prompt);
+        Assert.Contains(DesignOf(runId), prompt);
+        Assert.Contains("Continue from the current workspace, implementing that design.", prompt);
+        Assert.Contains($"Designed against semantic intent revision {task.ApprovedHow.Artifacts.Basis.Intent}", prompt);
+        Assert.DoesNotContain("WHAT set:", prompt);
+        Assert.DoesNotContain("The approved WHAT in force", prompt);
+        Assert.DoesNotContain("Detail only the design file states", prompt);
 
-        var task = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
         Assert.Single(task.GateDecisions);
         Assert.Equal(
@@ -253,6 +413,7 @@ public sealed class HowCliTests
         Assert.Empty((await LoadAsync(harness, runId)).GateDecisions);
         Assert.Empty(harness.Factory.Conversations!.Resumes);
 
+        harness.Factory.Runtime.Turn = Writes();
         Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
         harness.ResetOutput();
 
@@ -282,7 +443,7 @@ public sealed class HowCliTests
         var (harness, runId, v1) = await ProposedAsync();
         using var _ = harness;
         harness.Factory.Signals!.HowByTurn[2] = How(Revised);
-        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);   // revising changes nothing
+        harness.Factory.Runtime.Turn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);   // revising changes nothing but the design
 
         var changes = await harness.RunAsync("request-changes", runId.ToString(), "--gate", v1.ToString(), "--feedback", "No helper; write it inline.");
 
@@ -298,8 +459,9 @@ public sealed class HowCliTests
         Assert.NotEqual(v1, v2);
         var mid = await LoadAsync(harness, runId);
         Assert.Equal(GateStatus.ChangesRequested, mid.StatusOf(mid.Gates[0]));
-        Assert.Equal(Strategy, mid.Gates[0].How!.Strategy);
-        Assert.Equal(Revised, mid.PendingGate!.How!.Strategy);
+        Assert.Equal(Choice, mid.Gates[0].How!.Surface.Decisions[0].Choice);
+        Assert.Equal(Revised, mid.PendingGate!.How!.Surface.Decisions[0].Choice);
+        Assert.NotEqual(mid.Gates[0].How!.Artifacts.Identity, mid.PendingGate.How.Artifacts.Identity);
         Assert.Empty(mid.ImplementationRevisions);
 
         harness.ResetOutput();
@@ -320,7 +482,7 @@ public sealed class HowCliTests
         Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
         var status = harness.Out.ToString();
         Assert.Contains("No helper; write it inline.", status);   // the feedback history is shown, in order
-        Assert.True(status.IndexOf(Strategy, StringComparison.Ordinal) < status.IndexOf(Revised, StringComparison.Ordinal));
+        Assert.True(status.IndexOf(Choice, StringComparison.Ordinal) < status.IndexOf(Revised, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -353,7 +515,7 @@ public sealed class HowCliTests
         Assert.Contains("HOW", harness.Out.ToString());
         var task = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Cancelled, task.WorkflowState);
-        Assert.Equal(GateStatus.Cancelled, task.StatusOf(task.Gates[0]));
+        Assert.Equal(GateStatus.Cancelled, task.StatusOf(task.Gates[^1]));
         Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
     }
 
@@ -391,6 +553,46 @@ public sealed class HowCliTests
         Assert.Contains("The HOW proposal was approved.", harness.Factory.Runtime.Prompts[^1]);
     }
 
+    [Fact]
+    public async Task A_design_changed_by_a_turn_that_never_ended_blocks_the_continuation_and_the_kept_turn_says_what_was_approved()
+    {
+        var (harness, runId, howId) = await ProposedAsync();
+        using var _ = harness;
+        harness.Factory.Runtime.Turn = (_, workspace, _) =>
+        {
+            File.AppendAllText(Path.Combine(workspace, DesignOf(runId)), "The agent's own thought.\n");
+
+            throw new AgentRuntimeException("the agent process disappeared");
+        };
+
+        await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString());
+
+        var store = new RunUnjudgedTurnStore(new RunStore(harness.Home), harness.Services().Clock);
+        var kept = (await store.FindAsync(runId))!;
+        Assert.Equal(ApprovedSpecification.How, kept.Approved);
+
+        var prompts = harness.Factory.Runtime.Prompts.Count;
+        harness.Factory.Runtime.Turn = Writes();
+        harness.ResetOutput();
+
+        Assert.Equal(38, await harness.RunAsync("continue", runId.ToString()));
+        Assert.Contains(DesignOf(runId), harness.Out.ToString());
+        Assert.Equal(prompts, harness.Factory.Runtime.Prompts.Count);
+        Assert.Empty((await LoadAsync(harness, runId)).ImplementationRevisions);
+
+        foreach (var approved in new[] { ApprovedSpecification.Nothing, ApprovedSpecification.What, ApprovedSpecification.How, ApprovedSpecification.What | ApprovedSpecification.How })
+        {
+            await store.SaveAsync(runId, new UnjudgedTurn(kept.Before, approved));
+
+            Assert.Equal(approved, (await store.FindAsync(runId))!.Approved);
+        }
+
+        var path = store.PathOf(runId);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"What, How\"", "7", StringComparison.Ordinal));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.FindAsync(runId));
+    }
+
     // ---- WHAT then HOW ---------------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -415,7 +617,7 @@ public sealed class HowCliTests
         Assert.True(afterWhat.WhatApproved);
         Assert.False(afterWhat.MayImplement);
         Assert.Equal(GateType.How, afterWhat.PendingGate!.Type);
-        Assert.Contains("The WHAT is approved. HOW approval is still required.", harness.Factory.Runtime.Prompts[^1]);
+        Assert.Contains("The WHAT is approved. HOW approval is still required: do not implement yet.", harness.Factory.Runtime.Prompts[^1]);
         Assert.Empty(afterWhat.ImplementationRevisions);
         var howId = harness.PrintedWhatId();
         harness.ResetOutput();
@@ -455,18 +657,19 @@ public sealed class HowCliTests
     }
 
     [Fact]
-    public async Task The_agent_may_choose_the_stage_on_its_own_and_the_run_then_waits_for_the_human_without_being_forced()
+    public async Task A_design_proposed_for_a_task_without_the_stage_opens_no_gate()
     {
         var harness = NewHarness();
         using var _ = harness;
         harness.Factory.Signals!.HowByTurn[1] = How();
+        harness.Factory.Runtime.Turn = (n, workspace, token) => n == 2 ? Writes()(n, workspace, token) : Task.FromResult(AgentTurnOutcome.Done);
 
-        Assert.Equal(22, await harness.RunAsync("run", "task"));
+        Assert.Equal(0, await harness.RunAsync("run", "task"));
 
         var task = await LoadAsync(harness, harness.PrintedRunId());
-        Assert.False(task.HowRequired);
-        Assert.Equal(GateType.How, task.PendingGate!.Type);
-        Assert.Empty(task.ImplementationRevisions);
+        Assert.False(task.HasHowStage);
+        Assert.Empty(task.Gates);
+        Assert.Contains("this task has no HOW stage", harness.Factory.Runtime.Prompts[1]);
     }
 
     [Fact]

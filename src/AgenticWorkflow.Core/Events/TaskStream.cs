@@ -51,7 +51,7 @@ public sealed class TaskStream
     /// Creates a task in RUNNING with its initial semantic revision (ordinal 1). The initial authority envelope
     /// is empty and no roles are bound. <paramref name="acceptance"/> is recorded in the first event and fixes how the task can complete:
     /// controller-derived completion, or only through the human's ACCEPT gate. <paramref name="whatRequired"/> is recorded there too: the task then
-    /// produces no implementation until a WHAT proposal is approved. <paramref name="howRequired"/> is the same for the implementation strategy, independently. <paramref name="reviewRequired"/> is the same for an independent REVIEW of the verified implementation before the task completes, independently of both. <paramref name="proveRequired"/> is the same for formal PROVE (a Proof Contract judged by an independent prover), independently of all three. <paramref name="strategy"/> fixes how
+    /// produces no implementation until a WHAT proposal is approved. <paramref name="howRequired"/> is the same for the design, independently: it gives the task no WHAT stage. <paramref name="reviewRequired"/> is the same for an independent REVIEW of the verified implementation before the task completes, independently of both. <paramref name="proveRequired"/> is the same for formal PROVE (a Proof Contract judged by an independent prover), independently of all three. <paramref name="strategy"/> fixes how
     /// execution may be composed.
     /// </summary>
     public static TaskStream Create(
@@ -384,8 +384,9 @@ public sealed class TaskStream
 
     /// <summary>
     /// Opens a HOW gate under the current semantic revision carrying <paramref name="proposal"/>, and moves the task to AWAITING_HUMAN. As for WHAT, the gate
-    /// id is supplied by the caller so the pre-proposal workspace baseline can be keyed by it. Replay refuses it while the WHAT stage is unsatisfied: a strategy
-    /// is never proposed on top of an intent that is still to be approved. It records no implementation and no verification.
+    /// id is supplied by the caller so the pre-proposal workspace baseline can be keyed by it. Replay refuses it unless the task has a HOW stage and the proposal was
+    /// designed against the intent that stands now (the current semantic revision and, where the task has a WHAT stage, the approved WHAT). It records no
+    /// implementation and no verification.
     /// </summary>
     public Gate OpenHowGate(GateId gateId, HowProposal proposal, DateTimeOffset at)
     {
@@ -397,13 +398,13 @@ public sealed class TaskStream
 
     /// <summary>
     /// Approves the HOW gate and returns the task to RUNNING under a new semantic revision (<see cref="SemanticChangeKind.HumanHowApproval"/>) that records the
-    /// approved strategy, in one atomic step. It records no implementation, verifies nothing and completes nothing.
+    /// approved design set, in one atomic step. It records no implementation, verifies nothing and completes nothing.
     /// </summary>
     public GateDecision ApproveHow(GateId gateId, DateTimeOffset at)
     {
         var gate = RequireStage(gateId, GateType.How);
         var decision = Decide(new GateDecision(gateId, GateAction.Approve, null, at), at);
-        CreateSemanticRevision(SemanticChangeKind.HumanHowApproval, $"The human approved the HOW at gate {gateId} (content {gate?.How?.ContentHash}).", at);
+        CreateSemanticRevision(SemanticChangeKind.HumanHowApproval, $"The human approved the HOW at gate {gateId} (content {gate?.How?.ContentHash}, HOW set {gate?.How?.Artifacts.Identity}).", at);
 
         return decision;
     }
@@ -411,7 +412,7 @@ public sealed class TaskStream
     /// <summary>
     /// Records that new evidence invalidated the assumptions of <paramref name="stage"/> and reroutes the task to it, in one atomic event that also creates the
     /// one semantic revision (<see cref="SemanticChangeKind.AgentReclassification"/>). The approved gates the evidence invalidates are computed here, never supplied:
-    /// the approved stage itself and, for the WHAT, the approved HOW derived from it. A stage that was never required is added instead (an additive escalation), and
+    /// the approved stage itself and, for the WHAT, the approved HOW derived from it. A stage that was never required is added instead (an additive escalation of that stage alone), and
     /// either way the stage is unsatisfied afterwards, so nothing may be implemented until it is approved again. The task stays RUNNING. There is no counterpart that
     /// removes a requirement. <paramref name="id"/> is supplied by the caller so state recorded before the event (the workspace baseline) can be keyed by it.
     /// Fails with <see cref="InvalidReclassificationException"/> when there is nothing to reconsider (see <see cref="WorkflowTask.ReclassificationRefusal"/>).

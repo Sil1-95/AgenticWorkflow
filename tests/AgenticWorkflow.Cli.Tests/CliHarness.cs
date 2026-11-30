@@ -219,8 +219,11 @@ internal sealed class ScriptedSignals : IAgentSignalSource
 
     private int _howCollected;
 
+    /// <summary>Writes the design a scripted proposal is about before it is reported, as <see cref="Author"/> does for a WHAT.</summary>
+    public Func<AgentHowSignal, AgentHowSignal> HowAuthor { get; set; } = signal => signal;
+
     public Task<IReadOnlyList<AgentHowSignal>> CollectHowProposalsAsync(AgentSessionId session, AgentTurnNumber turn, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<AgentHowSignal>>(HowByTurn.TryGetValue(++_howCollected, out var signal) ? [signal] : []);
+        => Task.FromResult<IReadOnlyList<AgentHowSignal>>(HowByTurn.TryGetValue(++_howCollected, out var signal) ? [HowAuthor(signal)] : []);
 
     /// <summary>The reclassification reported for the n-th reclassification collection (1-based across the run's processes), if any.</summary>
     public Dictionary<int, AgentReclassificationSignal> ReclassByTurn { get; } = [];
@@ -386,7 +389,10 @@ internal sealed class ScriptedRuntimeFactory : IAgentRuntimeFactory
         Runtime.LaunchProblem = request => UnlaunchableProfiles.GetValueOrDefault(request.Profile.Value);
 
         if (Signals is not null)
+        {
             Signals.Author = signal => ScriptedWhat.Author(signal, settings.Workspace, Runtime.Prompts);
+            Signals.HowAuthor = signal => ScriptedHow.Author(signal, settings.Workspace, Runtime.Prompts);
+        }
 
         return new AgentRuntimeHost(Runtime, null, new Owner(this), Conversations, Signals, OwnedSession, Runtime);
     }

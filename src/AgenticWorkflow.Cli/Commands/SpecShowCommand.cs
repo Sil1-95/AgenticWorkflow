@@ -10,7 +10,7 @@ using AgenticWorkflow.Core.Specifications;
 namespace AgenticWorkflow.Cli.Commands;
 
 /// <summary>
-/// <c>aw spec show</c>: reads the WHAT a run offered for approval. What a gate is about is shown from the run's preserved copies, byte for byte what was offered and
+/// <c>aw spec show</c>: reads the WHAT or HOW a run offered for approval. What a gate is about is shown from the run's preserved copies, byte for byte what was offered and
 /// so what a decision on it was about; <c>--working</c> shows what the project files hold now instead. Either way it says whether the two still agree. Read-only:
 /// it records nothing, decides nothing and writes nothing.
 /// </summary>
@@ -26,20 +26,19 @@ internal sealed class SpecShowCommand(CliServices services)
         {
             var task = await store.ReplayAsync(runId, cancellationToken).ConfigureAwait(false);
             var gate = Select(task, gateId);
-            var recorded = gate.What!.Artifacts;
             var workspace = Workspace(store, runId);
-            var selected = Selected(recorded, request);
+            var selected = Selected(gate, request);
 
             if (selected is null)
                 await WriteSummaryAsync(task, gate, workspace, cancellationToken).ConfigureAwait(false);
             else if (request.Working)
-                await WriteWorkingAsync(recorded, selected, workspace, request.All, cancellationToken).ConfigureAwait(false);
+                await WriteWorkingAsync(ChangeOf(gate), selected, workspace, request.All, cancellationToken).ConfigureAwait(false);
             else
-                await WriteOfferedAsync(new RunWhatSnapshotStore(store), runId, selected, request.All, cancellationToken).ConfigureAwait(false);
+                await WriteOfferedAsync(new RunSpecificationSnapshotStore(store), runId, selected, request.All, cancellationToken).ConfigureAwait(false);
 
             return ExitCodes.Success;
         }
-        catch (WhatSnapshotUnavailableException e)
+        catch (SpecificationSnapshotUnavailableException e)
         {
             services.Error.WriteLine($"PRESERVED COPY UNAVAILABLE: {e.Message}.");
             services.Error.WriteLine("Nothing is shown in its place; 'aw spec show <run-id> --all --working' reads what the project holds now, which may differ from what was offered.");
@@ -52,34 +51,49 @@ internal sealed class SpecShowCommand(CliServices services)
         }
     }
 
-    /// <summary>The named WHAT gate; else the one awaiting a decision, else the approved one, else the latest.</summary>
+    /// <summary>The named WHAT or HOW gate; else the one awaiting a decision, else the latest.</summary>
     private static Gate Select(WorkflowTask task, GateId? gateId)
     {
         if (gateId is { } named)
         {
-            return task.Gates.FirstOrDefault(g => g.Id == named && g.What is not null)
-                   ?? throw new UsageException($"The run has no WHAT gate {named}; 'aw status {task.Id}' lists its gates.");
+            return task.Gates.FirstOrDefault(g => g.Id == named && NamesFiles(g))
+                   ?? throw new UsageException($"The run has no WHAT or HOW gate {named}; 'aw status {task.Id}' lists its gates.");
         }
 
-        return task.PendingGate is { Type: GateType.What } pending
+        return task.PendingGate is { } pending && NamesFiles(pending)
             ? pending
-            : task.LatestWhatGate ?? throw new UsageException($"The run has proposed no WHAT, so it has no specification to show; 'aw status {task.Id}' shows where it stands.");
+            : task.Gates.LastOrDefault(NamesFiles)
+              ?? throw new UsageException($"The run has proposed no WHAT or HOW, so it has no specification to show; 'aw status {task.Id}' shows where it stands.");
     }
 
+    private static bool NamesFiles(Gate gate) => gate.What is not null || gate.How is not null;
+
+    /// <summary>The files a WHAT or HOW gate names, each with the digest of the bytes that were preserved.</summary>
+    private static IReadOnlyList<OfferedFile> FilesOf(Gate gate)
+        => gate.What is { } what
+            ? [.. what.Artifacts.Artifacts.Select(a => new OfferedFile(a.Path, a.BytesDigest))]
+            : [.. gate.How!.Artifacts.Artifacts.Select(a => new OfferedFile(a.Path, a.BytesDigest))];
+
+    private static SpecificationChange ChangeOf(Gate gate) => gate.What?.Artifacts.Change ?? gate.How!.Artifacts.Change;
+
+    private static string StageOf(Gate gate) => gate.What is null ? "HOW" : "WHAT";
+
     /// <summary>The files whose content was asked for, or null when only the description was.</summary>
-    private static IReadOnlyList<WhatArtifact>? Selected(WhatArtifactSet recorded, SpecShowRequest request)
+    private static IReadOnlyList<OfferedFile>? Selected(Gate gate, SpecShowRequest request)
     {
+        var offered = FilesOf(gate);
+
         if (request.All)
-            return recorded.Artifacts;
+            return offered;
 
         if (request.Artifact is not { } path)
             return null;
 
         var normalized = path.Replace('\\', '/');
 
-        return recorded.Find(normalized) is { } artifact
-            ? [artifact]
-            : throw new UsageException($"'{path}' is not a file of that WHAT; it holds: {string.Join(", ", recorded.Artifacts.Select(a => a.Path))}.");
+        return offered.FirstOrDefault(f => SpecificationLayout.PathComparer.Equals(f.Path, normalized)) is { } file
+            ? [file]
+            : throw new UsageException($"'{path}' is not a file of that {StageOf(gate)}; it holds: {string.Join(", ", offered.Select(f => f.Path))}.");
     }
 
     private static string Workspace(RunStore store, TaskId runId)
@@ -91,29 +105,48 @@ internal sealed class SpecShowCommand(CliServices services)
 
     private async Task WriteSummaryAsync(WorkflowTask task, Gate gate, string workspace, CancellationToken cancellationToken)
     {
-        var recorded = gate.What!.Artifacts;
-        var currency = await WhatCurrency.ObserveAsync(services.SpecificationDocuments, workspace, recorded, cancellationToken).ConfigureAwait(false);
+        var stage = StageOf(gate);
         var text = new StringBuilder();
 
         text.AppendLine($"Run: {task.Id}");
         text.AppendLine($"Gate: {gate.Id}: {Describe(task, gate)}");
-        text.AppendLine($"Identity: {recorded.Identity}");
-        text.AppendLine(currency.Status switch
+        text.AppendLine($"Identity: {gate.What?.Artifacts.Identity.Value ?? gate.How!.Artifacts.Identity.Value}");
+        await AppendCurrencyAsync(text, "Project files", stage, task, gate, workspace, cancellationToken).ConfigureAwait(false);
+
+        // A design made against a WHAT also stands or falls with that WHAT's files.
+        if (gate.How?.Artifacts.Basis.What is { } basis)
         {
-            WhatCurrencyStatus.Current => "Project files: match this WHAT",
-            WhatCurrencyStatus.Drifted => $"Project files: DIFFER from this WHAT: {Format.Bounded(currency.Describe(), 400)}",
-            _ => $"Project files: not checked ({Format.Bounded(currency.Describe(), 400)})",
-        });
+            var against = task.Gates.First(g => g.Id == basis.Gate);
+
+            await AppendCurrencyAsync(text, "Files of its WHAT", "WHAT", task, against, workspace, cancellationToken).ConfigureAwait(false);
+        }
+
         text.AppendLine();
-        RunReportRenderer.AppendWhat(text, task, gate, indent: string.Empty);
+
+        if (gate.What is not null)
+            RunReportRenderer.AppendWhat(text, task, gate, indent: string.Empty);
+        else
+            RunReportRenderer.AppendHow(text, task, gate, indent: string.Empty);
 
         services.Out.Write(text.ToString());
+    }
+
+    private async Task AppendCurrencyAsync(StringBuilder text, string label, string stage, WorkflowTask task, Gate gate, string workspace, CancellationToken cancellationToken)
+    {
+        var currency = await SpecificationCurrency.ObserveAsync(services.SpecificationDocuments, workspace, task, gate, cancellationToken).ConfigureAwait(false);
+
+        text.AppendLine(currency.Status switch
+        {
+            SpecificationCurrencyStatus.Current => $"{label}: match this {stage}",
+            SpecificationCurrencyStatus.Drifted => $"{label}: DIFFER from this {stage}: {Format.Bounded(currency.Describe(), 400)}",
+            _ => $"{label}: not checked ({Format.Bounded(currency.Describe(), 400)})",
+        });
     }
 
     /// <summary>
     /// The preserved copies. Every one asked for is read, and checked against its digest, before anything is written, so a damaged copy never leaves half an answer.
     /// </summary>
-    private async Task WriteOfferedAsync(IWhatSnapshotStore snapshots, TaskId runId, IReadOnlyList<WhatArtifact> selected, bool headed, CancellationToken cancellationToken)
+    private async Task WriteOfferedAsync(ISpecificationSnapshotStore snapshots, TaskId runId, IReadOnlyList<OfferedFile> selected, bool headed, CancellationToken cancellationToken)
     {
         var contents = new List<(string Path, string Text)>();
 
@@ -123,13 +156,13 @@ internal sealed class SpecShowCommand(CliServices services)
         Write(contents, headed);
     }
 
-    private async Task WriteWorkingAsync(WhatArtifactSet recorded, IReadOnlyList<WhatArtifact> selected, string workspace, bool headed, CancellationToken cancellationToken)
+    private async Task WriteWorkingAsync(SpecificationChange change, IReadOnlyList<OfferedFile> selected, string workspace, bool headed, CancellationToken cancellationToken)
     {
         IReadOnlyList<SpecificationDocument> documents;
 
         try
         {
-            documents = await services.SpecificationDocuments.ReadDocumentsAsync(workspace, SpecificationLayout.For(recorded.Change), cancellationToken).ConfigureAwait(false);
+            documents = await services.SpecificationDocuments.ReadDocumentsAsync(workspace, SpecificationLayout.For(change), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -182,7 +215,7 @@ internal sealed class SpecShowCommand(CliServices services)
     private static string Describe(WorkflowTask task, Gate gate)
     {
         if (task.PendingGate?.Id == gate.Id)
-            return task.IsCurrent(gate) ? "awaiting your decision" : "STALE; it was proposed under an earlier semantic revision and cannot be approved";
+            return task.IsCurrent(gate) ? "awaiting your decision" : "STALE; it no longer describes the run and cannot be approved";
 
         return task.StatusOf(gate) switch
         {
@@ -192,4 +225,6 @@ internal sealed class SpecShowCommand(CliServices services)
             var other => $"{other.ToString().ToLowerInvariant()}; not approved",
         };
     }
+
+    private sealed record OfferedFile(string Path, string BytesDigest);
 }

@@ -31,7 +31,7 @@ public sealed class WhatArtifactCliTests
 
         public RunStore Store => new(Harness.Home);
 
-        public string Snapshots => Path.Combine(Store.RunDirectory(RunId), RunWhatSnapshotStore.DirectoryName);
+        public string Snapshots => Path.Combine(Store.RunDirectory(RunId), RunSpecificationSnapshotStore.DirectoryName);
 
         public string SnapshotOf(byte[] content) => Path.Combine(Snapshots, Convert.ToHexStringLower(SHA256.HashData(content)));
 
@@ -238,7 +238,7 @@ public sealed class WhatArtifactCliTests
         var runId = harness.PrintedRunId();
         var store = new RunStore(harness.Home);
         Assert.False(Directory.Exists(Path.Combine(harness.Workspace, "openspec")));
-        Assert.False(Directory.Exists(Path.Combine(store.RunDirectory(runId), RunWhatSnapshotStore.DirectoryName)));
+        Assert.False(Directory.Exists(Path.Combine(store.RunDirectory(runId), RunSpecificationSnapshotStore.DirectoryName)));
         Assert.Single(harness.Factory.Runtime.Prompts);
         Assert.Empty((await (await store.OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task.Gates);
 

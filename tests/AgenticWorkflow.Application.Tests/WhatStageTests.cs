@@ -125,10 +125,10 @@ public sealed class WhatStageTests
         foreach (var invalid in new[]
                  {
                      What(" "),
-                     What(new string('x', WhatDecisionSurface.MaxChoiceLength + 1)),
-                     What() with { Summary = new string('s', WhatDecisionSurface.MaxSummaryLength + 1) },
+                     What(new string('x', DecisionSurface.MaxChoiceLength + 1)),
+                     What() with { Summary = new string('s', DecisionSurface.MaxSummaryLength + 1) },
                      What() with { Decisions = [] },
-                     What() with { Decisions = [new AgentWhatDecision("Is this it?", "src/Greeting.cs")] },
+                     What() with { Decisions = [new AgentSurfaceDecision("Is this it?", "src/Greeting.cs")] },
                      What() with { BaseSpecs = ["openspec/specs/unknown/spec.md"] },
                  })
         {

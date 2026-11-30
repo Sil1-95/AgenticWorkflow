@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 
 namespace AgenticWorkflow.Application.Direct;
 
@@ -17,7 +18,7 @@ public sealed partial class DirectPathRunner
 
         try
         {
-            await support.UnjudgedTurns.SaveAsync(run.TaskId, new UnjudgedTurn(before, run.Snapshot!.Task.WhatApproved), ct).ConfigureAwait(false);
+            await support.UnjudgedTurns.SaveAsync(run.TaskId, new UnjudgedTurn(before, SpecificationLayout.ApprovedBy(run.Snapshot!.Task)), ct).ConfigureAwait(false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -58,7 +59,7 @@ public sealed partial class DirectPathRunner
 
         var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
 
-        if (new UnjudgedTurn(before, run.Snapshot!.Task.WhatApproved).ControllerOwnedChanges(after).Count == 0)
+        if (new UnjudgedTurn(before, SpecificationLayout.ApprovedBy(run.Snapshot!.Task)).ControllerOwnedChanges(after).Count == 0)
             await SettleTurnAsync(run, before, ct).ConfigureAwait(false);
     }
 
@@ -91,7 +92,7 @@ public sealed partial class DirectPathRunner
             return null;
 
         // Checked before the record is relied on for anything: it never chooses which files are looked at, and never narrows what was the controller's.
-        if (interrupted.DisagreementWith(layout, run.Snapshot.Task.WhatApproved) is { } disagreement)
+        if (interrupted.DisagreementWith(layout, SpecificationLayout.ApprovedBy(run.Snapshot.Task)) is { } disagreement)
         {
             return Build(
                 run,
@@ -108,7 +109,7 @@ public sealed partial class DirectPathRunner
             return Build(
                 run,
                 DirectRunStatus.SpecificationViolation,
-                $"specification_violation: current specifications and the approved WHAT are controller-owned, and they changed during a turn that was interrupted before it could be judged ({ListPaths(changed)}). Nothing was recorded as implemented and nothing was reverted",
+                $"specification_violation: {interrupted.Approved.ControllerOwnedFiles()} are controller-owned, and they changed during a turn that was interrupted before it could be judged ({ListPaths(changed)}). Nothing was recorded as implemented and nothing was reverted",
                 run.Snapshot);
         }
 

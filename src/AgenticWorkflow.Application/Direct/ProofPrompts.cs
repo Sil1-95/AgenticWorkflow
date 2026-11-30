@@ -1,5 +1,6 @@
 using System.Text;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Proofs;
@@ -41,7 +42,7 @@ internal static class ProofPrompts
         text.AppendLine($"Semantic revision {task.CurrentSemanticRevision.Ordinal} ({task.CurrentSemanticRevision.Kind}): {task.CurrentSemanticRevision.Explanation.Trim()}");
 
         AppendApprovedStage(text, "WHAT", task.LatestWhatGate, task, g => g.What is { } what ? WhatText.Anchor(what, forWork: false) : null);
-        AppendApprovedStage(text, "HOW", task.LatestHowGate, task, g => g.How is { } how ? HowText.Render(how) : null);
+        AppendApprovedStage(text, "HOW", task.LatestHowGate, task, g => g.How is { } how ? HowText.Anchor(task, how, forWork: false) : null);
 
         text.AppendLine();
         text.AppendLine("== The implementation under proof ==");
@@ -173,9 +174,13 @@ internal static class ProofPrompts
         if (!task.MayImplement)
             return prompt;
 
-        var writable = authority.Frozen is null
-            ? "proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md"
-            : "design.md and tasks.md (its WHAT is approved)";
+        var settled = authority.Approved switch
+        {
+            ApprovedSpecification.Nothing => string.Empty,
+            ApprovedSpecification.What | ApprovedSpecification.How => " (its WHAT and HOW are approved)",
+            _ => $" (its {authority.Approved.StageNames()} is approved)",
+        };
+        var writable = $"{authority.Approved.WritableChangeFiles()}{settled}";
 
         var locked = authority.Authoring is { } layout
             ? $"Changes are locked until `{AgentProveRequestSignal.ToolName}` has recorded the Proof Contract for the current semantics. The one exception: your file tools may create or edit the specification artifacts of the change `{layout.ActiveChange}` ({writable} under {layout.Root}/changes/{layout.ActiveChange}/)."

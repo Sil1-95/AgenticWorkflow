@@ -966,18 +966,19 @@ public sealed class ProofRunnerTests
     {
         var rig = await NewRigAsync(howRequired: true);
 
-        rig.Signals.RaiseHow(1, new AgentHowSignal("Rename in place.", "Greeting owns it.", "Callers use GetFood().", null, "Simplest.", "Existing tests.", "A forwarding alias is also plausible."));
+        HowFixtures.Write(rig.H.Workspace);
+        rig.Signals.RaiseHow(1, HowFixtures.Signal());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var proposed = await rig.RunAsync();
         Assert.Equal(DirectRunStatus.AwaitingHow, proposed.Status);
         await rig.H.Hows.ApproveAsync(Fixture.TaskOne, proposed.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath);
 
         // implemented and verified under HOW v1; the contract is written; the proof FAILS; the repair reports the approved HOW does not hold
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), new TurnScript(() => HowFixtures.Write(rig.H.Workspace, "Rename and keep a forwarding alias.")));
         rig.Signals.RaiseProveRequest(2, Contract());   // call 1 was the HOW proposal turn
         rig.Signals.RaiseProof(1, Fail("The approved strategy cannot keep old callers working."));
         rig.Signals.RaiseReclassification(4, new AgentReclassificationSignal("Old callers need a forwarding alias; renaming in place breaks them.", ReclassificationStage.How, "The approved strategy has no alias."));
-        rig.Signals.RaiseHow(5, new AgentHowSignal("Rename and keep a forwarding alias.", "Greeting owns it.", "GetMeal() forwards to GetFood().", null, "Old callers keep working.", "Existing tests plus one for the alias.", "The proof showed the trade-off changed."));
+        rig.Signals.RaiseHow(5, HowFixtures.Signal("Keep a forwarding alias for old callers?"));
         var baseline = rig.Baselines.Saved.Last().Baseline;
 
         var rerouted = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), baseline);
@@ -1005,6 +1006,7 @@ public sealed class ProofRunnerTests
         Assert.Equal(DirectRunStatus.ProofContractMissing, resumed.Status);
         Assert.All(rig.H.Runtime.LockedSends.Skip(sent), Assert.True);
         Assert.Equal(preserved, (await rig.LoadAsync()).ImplementationRevisions.Length);
-        Assert.Contains("forwarding", rig.H.Runtime.Sends[sent].Prompt, StringComparison.OrdinalIgnoreCase);
+        var approvedHow = (await rig.LoadAsync()).ApprovedHow!;
+        Assert.Contains(approvedHow.Artifacts.Identity.Value, rig.H.Runtime.Sends[sent].Prompt, StringComparison.Ordinal);
     }
 }

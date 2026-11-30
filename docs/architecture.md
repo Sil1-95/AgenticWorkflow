@@ -48,9 +48,10 @@ A task's execution strategy and each delegation and handback are events like any
 its kind and format version; a task with an event that cannot be read exactly, one written by a newer version included, is reported as unreadable, never partly recovered or completed with
 defaults.
 
-Each kind of content has one authority. **Project files** hold the content of a [WHAT](concepts.md#the-what-as-project-files). **The event stream** holds the workflow's authority over it: which
-files a gate offered (paths, roles, digests and the identity of the set), the decision surface, the decision, its semantic revision and whether it still stands. It never holds the files'
-text. **`approved-artifacts\`** in the task's folder holds an exact, content-addressed copy of every file a WHAT gate offered, named by the digest of its bytes. A copy answers "what exactly
+Each kind of content has one authority. **Project files** hold the content of a [WHAT](concepts.md#the-what-as-project-files) and of a [HOW](concepts.md#the-how-as-project-files). **The event
+stream** holds the workflow's authority over them: which files a gate offered (paths, roles, digests and the identity of the set), for a HOW what it was designed against (a semantic revision and, where there is one, the approved WHAT), the decision
+surface, the decision, its semantic revision and whether it still stands. It never holds the files' text. **`approved-artifacts\`** in the task's folder holds an exact, content-addressed
+copy of every file a WHAT or HOW gate offered, named by the digest of its bytes. A copy answers "what exactly
 did this decision apply to"; it is never edited, never given to an agent, and one that is missing or no longer matches its name is reported, never replaced by the project file.
 
 ## The `TaskReadModel`
@@ -61,8 +62,8 @@ values written as `null`, a monotonic `streamVersion` (what clients poll), and a
 unknown properties).
 
 Main parts: `state`, `stage` and `stageReason` (where the task stands and why), `requirements`, `semanticRevision(s)`, `implementation`, `verification`, `gates[]` (each with its binding, content
-hash, `isCurrent` and `staleReasons`; a WHAT gate carries its decision surface and the files it binds, never their text), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
-`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, and `whatFiles`, whether the files of the waiting or approved WHAT still say what they did: facts about the run that are not workflow state). Free text in it is data, never an
+hash, `isCurrent` and `staleReasons`; a WHAT or HOW gate carries its decision surface and the files it binds, never their text, and a HOW gate what it was designed against), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
+`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, and `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did: facts about the run that are not workflow state). Free text in it is data, never an
 instruction or an approval. It carries the opaque native session identifiers of the sessions that took part (each role's, a reviewer's, a prover's and the working agent's), which a client may
 use to attribute work to a session and to find it; they are local identifiers, not credentials. No model transcript is copied into it.
 
@@ -132,8 +133,8 @@ records it with the task's execution settings; it is never derived from conversa
 truth**; `changes/<active change>/` holds `proposal.md`, `design.md`, `tasks.md`, `.openspec.yaml` and `specs/<capability>/spec.md`. Nothing else is a specification artifact. When these
 files exist and who may write them, in terms of the workflow: [the WHAT as project files](concepts.md#the-what-as-project-files).
 
-**The layout is in force only for a task with a WHAT stage**, which the controller reads from the task's history: a WHAT is required, was asked for by reclassification, or was proposed.
-Until then nothing under the root is listed, read, permitted or recorded for it, and the task is observed, authorized and fingerprinted like one without a layout. The stage is never
+**The layout is in force only for a task with a WHAT or a HOW stage**, which the controller reads from the task's history: that stage is required, was asked for by reclassification, or
+was proposed. Until then nothing under the root is listed, read, permitted or recorded for it, and the task is observed, authorized and fingerprinted like one without a layout. The stage is never
 withdrawn, so a layout in force stays in force. A reclassification that adds it is recorded with the specification identity found then, and the next turn of the Primary gets the change's
 directory and the authority to write it; a delegating Primary is relaunched for that, because its read-only launch cannot write.
 
@@ -141,12 +142,12 @@ directory and the authority to write it; a delegating Primary is relaunched for 
 
 | Write authority | When | May write |
 |---|---|---|
-| none | A reviewer or prover; and a held-back Worker or Primary while new evidence that left the WHAT standing waits for an approval | nothing |
-| specification authoring | A Primary of a task with a WHAT stage while a required WHAT, HOW or Proof Contract is missing, or while it must delegate | the active change's artifacts, less the task's protected paths; once the WHAT is approved, only `design.md` and `tasks.md` |
-| implementation, keeping the specification | Implementation on a task with a WHAT stage | the session's ordinary permissions, except current truth and the change's proposal, specifications and metadata |
+| none | A reviewer or prover; a held-back Worker; and a Primary held after new evidence that left no stage to be written | nothing |
+| specification authoring | A Primary of a task with a WHAT or HOW stage while a required WHAT, HOW or Proof Contract is missing, or while it must delegate | the active change's artifacts, less the task's protected paths; once the WHAT is approved, only `design.md` and `tasks.md`; once the HOW is approved, only `tasks.md` |
+| implementation, keeping the specification | Implementation on a task with a WHAT or HOW stage | the session's ordinary permissions, except current truth, the change's proposal, specifications and metadata once a WHAT is approved, and its design once a HOW is approved |
 | implementation | Implementation on any other task | the session's ordinary permissions, with [scope](concepts.md#verification-and-evidence) judged by verification |
 
-On a task without a WHAT stage, a Primary that is held before implementation has the authority **none**.
+On a task with neither stage, a Primary that is held before implementation has the authority **none**.
 
 Two things enforce the authority, the same way for both harnesses:
 
@@ -161,10 +162,10 @@ Two things enforce the authority, the same way for both harnesses:
   detected after the turn.
 
 **A turn that is never judged.** With a layout in force, before a turn of any role is sent the controller writes what it starts from to `unjudged-turn.json` in the task's folder: the
-workspace comparison state, the artifacts' paths and digests, and whether an approved WHAT was controller-owned. It is removed once the ended turn has been judged. If the runtime fails,
-the process dies or the turn does not end, it remains, and the next stretch compares current truth and, where it applied, the approved WHAT with it before anything is taken as a baseline,
+workspace comparison state, the artifacts' paths and digests, and what was controller-owned (nothing of the change, the approved WHAT, the approved design, or both). It is removed once the ended turn has been judged. If the runtime fails,
+the process dies or the turn does not end, it remains, and the next stretch compares current truth and, where they applied, the approved files with it before anything is taken as a baseline,
 any agent is asked to work or any gate opens. A difference ends the task as a specification violation. A record is used only if it agrees with the task: it must list the task's own
-specification root and change, and say the approved WHAT was controller-owned exactly when the task has one approved. A record that cannot be read or does not agree stops the stretch and
+specification root and change, and say exactly what the task has approved was controller-owned. A record that cannot be read or does not agree stops the stretch and
 is kept; one that cannot be written keeps the turn from being sent. Nothing is reverted, and the comparison cannot tell an agent's late write from an edit a person made meanwhile.
 
 ### Offering and approving a WHAT
@@ -176,32 +177,48 @@ is kept; one that cannot be written keeps the turn from being sent. Nothing is r
 4. An approval, from any process, requires that the files still compose to the recorded identity and that every copy can be read back and matches its digest, and only then records the
    decision. A continuation first checks that its baseline and layout are usable, so a decision is never recorded for work that could not start.
 
-A decision that depends on an approved WHAT (approving a HOW, answering a question, accepting a result) composes the files again before recording anything, and is refused, with the history
-unchanged, if they differ or cannot be read. Requesting changes and aborting grant nothing and stay available where the gate allows them.
+### Offering and approving a HOW
+
+The same steps, for a design made against the intent that stands:
+
+1. `propose_how` carries further current design paths, a summary and decisions: no design text. It counts only on a task with a HOW stage and, where the task also has a WHAT stage, an approved
+   WHAT.
+2. The controller first compares the files of an approved WHAT, where there is one, then composes the set: the change's `design.md`, the `design.md` beside each current specification such a WHAT
+   declared, and the declared current designs. The set names its **basis**: the semantic revision whose intent the design answers and, where there is a WHAT, that approval's gate, semantic
+   revision and identity. The WHAT's own files are not listed again.
+3. It preserves the bytes, reads the files (and the WHAT's) again, and opens the gate over exactly that set against the stream version it started from. The domain refuses, on replay too, a basis
+   that is not the one in force: another semantic revision, a missing WHAT, or a WHAT the task does not have.
+4. An approval requires that the basis still stands (an approved WHAT's files compose to its identity), that the design files compose to the gate's, and that every copy can be read back.
+
+The **HOW identity** covers the layout, the whole basis and each design file's path, role and text digest, so the same files proposed under another intent are another design. It is a type of its
+own: neither a WHAT identity nor an implementation fingerprint can stand for it. A HOW gate stops standing as soon as a newer WHAT gate is opened after it, and an approved one when the WHAT is
+reclassified.
+
+A decision that depends on an approved WHAT or HOW (approving a HOW, answering a question, accepting a result) composes the files again before recording anything, and is refused, with the
+history unchanged, if they differ or cannot be read. Requesting changes and aborting grant nothing and stay available where the gate allows them.
 
 One specification file read into memory may hold at most 4 MiB, and the files of one observation at most 32 MiB together. A file over either limit is refused by path before it is read
 whole. Files under the root that are not artifacts are not read.
 
 Three identities are kept apart. A file's **raw** digest covers its exact bytes and names its copy. Its **text** digest reads every `CRLF` and lone `CR` as `LF`; a byte order mark and any
 other difference change it. The **WHAT identity** is taken over the layout and each file's path, role and text digest, and is what an approval is about: before anything relies on the
-approval the controller composes the files again and compares. A difference is recorded as a reclassification of the WHAT that the controller itself found.
+approval the controller composes the files again and compares. A difference is recorded as a reclassification, of the WHAT or of the HOW, that the controller itself found.
 
 **The implementation fingerprint says which implementation it is, not that nothing moved.** Each recorded implementation, no-change conclusion and reclassification also keeps the artifacts'
 exact (workspace) identity, and a question about the exact state (is anything unchanged, did the checks, a review or a proof see this state, has the frozen workspace moved) is asked of both.
 An artifact the project ignores therefore counts like one Git reports. Evidence from an agent's own run of a check is only ever reused within the turn that produced it, and a verification
-belongs to one semantic revision, so nothing judged under an earlier WHAT stands for the work under a new one.
+belongs to one semantic revision, so nothing judged under an earlier WHAT or HOW stands for the work under a new one.
 
 A run that waits for a person keeps its comparison baseline in `continuation.json`, including each artifact's path and content digests, never its text. A continuation that is judged against it does not
 start when it is missing, damaged, of another version, or does not list the artifacts of the task's layout.
 
 Limits:
 
-* Only the WHAT is bound to files. The HOW is proposed through its signal and kept in the stream.
 * Nothing merges a change into current truth or archives it, and concurrent changes are not reconciled.
-* ACCEPT and the working-tree status compare the implementation fingerprint and the approved WHAT's files. A later change to an ignored artifact outside that set (`design.md`, `tasks.md`,
-  other current specifications) is not noticed by them.
+* ACCEPT and the working-tree status compare the implementation fingerprint and the files of the approved WHAT and HOW. A later change to an ignored artifact outside those sets (`tasks.md`,
+  other current specifications and designs, and `design.md` on a task without a HOW stage) is not noticed by them.
 * The comparison sees what Git reports, the artifacts and, on Windows, tracked paths renamed by case alone. Other ignored files are not seen.
-* For a task with a WHAT stage, the specification areas must be ordinary files and directories holding UTF-8 text within the size limits above: a link in them, or a file that is not, stops
+* For a task with a WHAT or HOW stage, the specification areas must be ordinary files and directories holding UTF-8 text within the size limits above: a link in them, or a file that is not, stops
   that task from observing the project. Other tasks are unaffected.
 
 ## Native session ownership

@@ -54,19 +54,24 @@ public sealed record OperationalView
     /// Whether the project files still say what the pending WHAT gate offers, or else what was approved. Null when there is neither, when the task is over, or when
     /// the workspace is unknown.
     /// </summary>
-    public required WhatFilesView? WhatFiles { get; init; }
+    public required SpecificationFilesView? WhatFiles { get; init; }
+
+    /// <summary>
+    /// The same for the design files of the pending or approved HOW. A HOW also rests on the files of its WHAT, which <see cref="WhatFiles"/> answers for.
+    /// </summary>
+    public required SpecificationFilesView? HowFiles { get; init; }
 
     /// <summary>What the host could not read, one short line each (a missing metadata file, an unreadable record). Nothing was repaired or guessed.</summary>
     public required IReadOnlyList<string> Unavailable { get; init; }
 }
 
-/// <summary>The specification files of one WHAT gate as the workspace holds them now.</summary>
-public sealed record WhatFilesView
+/// <summary>The files of one WHAT or HOW gate as the workspace holds them now.</summary>
+public sealed record SpecificationFilesView
 {
     /// <summary>The gate whose file set was compared.</summary>
     public required Guid GateId { get; init; }
 
-    public required WhatCurrencyStatus Status { get; init; }
+    public required SpecificationCurrencyStatus Status { get; init; }
 
     /// <summary>The files that differ (path and how), or why they could not be read. Empty while they are current.</summary>
     public required IReadOnlyList<string> Differences { get; init; }

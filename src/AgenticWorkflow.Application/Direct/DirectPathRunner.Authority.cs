@@ -6,8 +6,8 @@ using AgenticWorkflow.Core.Lifecycle;
 namespace AgenticWorkflow.Application.Direct;
 
 // What an agent may write, and how the workspace is observed to judge it. Until implementation is permitted nothing is changed, except that the Primary of a task
-// with a specification layout writes the files of its active change. Once the WHAT is approved those files that state it, and current truth, are the controller's.
-// Everything else follows the ordinary rules of execution. A harness refuses what it can while a turn runs; what the turn changed is judged again afterwards.
+// with a specification layout writes the files of its active change. Once the WHAT is approved those files that state it, and current truth, are the controller's,
+// and once the HOW is approved so is the change's design. Everything else follows the ordinary rules of execution. A harness refuses what it can while a turn runs; what the turn changed is judged again afterwards.
 public sealed partial class DirectPathRunner
 {
     /// <summary>The workspace as it is now, with the specification artifacts listed beside it when the task has a layout in force.</summary>
@@ -32,17 +32,17 @@ public sealed partial class DirectPathRunner
             return AuthorityBeforeImplementation(task, definition, actor).AllowingCommands();
 
         return definition.SpecificationFor(task) is { } layout
-            ? WriteAuthority.ImplementationKeepingSpecification(layout)
+            ? WriteAuthority.ImplementationKeepingSpecification(layout, SpecificationLayout.ApprovedBy(task))
             : WriteAuthority.Implementation;
     }
 
     /// <summary>
     /// What <paramref name="actor"/> may write while implementation is not permitted to it. It is nothing unless the task has a specification layout in force and
-    /// the actor is a Primary, and nothing while new evidence that left the WHAT standing holds the workspace as it was reported.
+    /// the actor is a Primary, and nothing while new evidence holds the workspace as it was reported and no stage is left to be written.
     /// </summary>
     private static WriteAuthority AuthorityBeforeImplementation(WorkflowTask task, DirectTaskDefinition definition, Actor actor)
-        => definition.SpecificationFor(task) is { } layout && !actor.IsWorker && !(task.ActiveReclassification is not null && task.WhatSatisfied)
-            ? WriteAuthority.SpecificationAuthoring(layout, definition.Scope.ProtectedPaths, keepApprovedWhat: task.WhatApproved)
+        => definition.SpecificationFor(task) is { } layout && !actor.IsWorker && !(task.ActiveReclassification is not null && task.MayImplement)
+            ? WriteAuthority.SpecificationAuthoring(layout, definition.Scope.ProtectedPaths, SpecificationLayout.ApprovedBy(task))
             : WriteAuthority.None;
 
     /// <summary>Anything the active change's own files may hold once they are in force: what planning writes, which is never implementation.</summary>
@@ -105,7 +105,7 @@ public sealed partial class DirectPathRunner
                 return null;
 
             status = DirectRunStatus.SpecificationViolation;
-            reason = $"specification_violation: current specifications and the approved WHAT are controller-owned, and the agent changed them ({ListPaths(changed)}). Nothing was recorded as implemented and nothing was reverted";
+            reason = $"specification_violation: {authority.Approved.ControllerOwnedFiles()} are controller-owned, and the agent changed them ({ListPaths(changed)}). Nothing was recorded as implemented and nothing was reverted";
         }
         else if (!task.MayImplement)
         {

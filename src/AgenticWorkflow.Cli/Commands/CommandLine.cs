@@ -32,7 +32,7 @@ internal enum HumanPresence
 
 /// <param name="Acceptance">The per-run <c>--acceptance</c> choice; null means "use the project's default".</param>
 /// <param name="RequireWhat">The per-run <c>--require what</c> choice: the human's requirement that a WHAT be approved before anything is implemented.</param>
-/// <param name="RequireHow">The per-run <c>--require how</c> choice: the human's requirement that a HOW (implementation strategy) be approved before anything is implemented.</param>
+/// <param name="RequireHow">The per-run <c>--require how</c> choice: the human's requirement that a HOW (design) be approved before anything is implemented.</param>
 /// <param name="RequireReview">The per-run <c>--require review</c> choice: the human's requirement that a fresh, independent reviewer judge the verified implementation before the task completes or asks for ACCEPT.</param>
 /// <param name="RequireProve">The per-run <c>--require prove</c> choice: the human's requirement that a Proof Contract be proven by a fresh, independent prover before the task completes or asks for ACCEPT.</param>
 /// <param name="Bindings">The per-run <c>--primary-profile</c>, <c>--worker-profile</c>, <c>--reviewer-profile</c> and <c>--prover-profile</c> choices: the profile a role runs under instead of the project's default. A role not named here uses the project's default, if it has one.</param>

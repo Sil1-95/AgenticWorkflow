@@ -216,6 +216,23 @@ public sealed class ToolGuardAuthoringTests : IDisposable
     }
 
     [Theory]
+    [InlineData(ApprovedSpecification.Nothing)]
+    [InlineData(ApprovedSpecification.What)]
+    [InlineData(ApprovedSpecification.How)]
+    [InlineData(ApprovedSpecification.What | ApprovedSpecification.How)]
+    public void The_lock_keeps_exactly_what_each_approval_makes_the_controllers(ApprovedSpecification approved)
+    {
+        _channel.SetWriteAuthority(WriteAuthority.ImplementationKeepingSpecification(Authoring.Authoring!, approved));
+
+        Assert.Equal(approved.HasFlag(ApprovedSpecification.What), Write(Proposal).Length > 0);
+        Assert.Equal(approved.HasFlag(ApprovedSpecification.What), Write("openspec/changes/add-login/specs/auth/spec.md").Length > 0);
+        Assert.Equal(approved.HasFlag(ApprovedSpecification.How), Write("openspec/changes/add-login/design.md").Length > 0);
+        Assert.Empty(Write("openspec/changes/add-login/tasks.md"));
+        Assert.Empty(Write("src/Greeting.cs"));
+        Assert.NotEmpty(Write("openspec/specs/auth/spec.md"));
+    }
+
+    [Theory]
     [InlineData("not json")]
     [InlineData("{}")]
     [InlineData("{\"root\":\"..\",\"activeChange\":\"add-login\",\"protectedPaths\":[]}")]

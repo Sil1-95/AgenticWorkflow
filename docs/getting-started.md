@@ -144,7 +144,10 @@ An approval applies to exactly what you were shown; if the proposal changed mean
 
 A **WHAT** is written as [files in your project](concepts.md#the-what-as-project-files), under `openspec/`. The card shows the decisions you are asked to take and the files your approval
 binds: read them (in your editor, with **Read the specification files**, or with `aw spec show <run-id> --all`) before approving. If they change afterwards, the approval no longer holds and
-you are asked again, and nothing that rests on it can be approved or accepted meanwhile. A task without a WHAT stage creates no such files and observes nothing under `openspec/`.
+you are asked again, and nothing that rests on it can be approved or accepted meanwhile. A task with neither a WHAT nor a HOW stage creates no such files and observes nothing under `openspec/`.
+
+A **HOW** is the [technical design](concepts.md#the-how-as-project-files), written to the change's `design.md`. It needs no WHAT; where the task has both, you decide the WHAT first. Its
+card works the same way: read the decisions, the files (**Read the design files**) and then approve or send it back.
 
 ## 8. Answer the agent's own prompts
 

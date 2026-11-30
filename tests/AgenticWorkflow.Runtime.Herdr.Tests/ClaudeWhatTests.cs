@@ -104,12 +104,12 @@ public sealed class ClaudeWhatTests : IDisposable
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
         Assert.Equal(["base_specs", "decisions"], schema.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).ToArray());
         Assert.Equal(["base_specs", "summary", "decisions"], schema.GetProperty("properties").EnumerateObject().Select(f => f.Name).ToArray());   // no field carries the specification
-        Assert.Equal(WhatDecisionSurface.MaxSummaryLength, schema.GetProperty("properties").GetProperty("summary").GetProperty("maxLength").GetInt32());
+        Assert.Equal(DecisionSurface.MaxSummaryLength, schema.GetProperty("properties").GetProperty("summary").GetProperty("maxLength").GetInt32());
 
         var decisions = schema.GetProperty("properties").GetProperty("decisions");
-        Assert.Equal(WhatDecisionSurface.MaxDecisions, decisions.GetProperty("maxItems").GetInt32());
+        Assert.Equal(DecisionSurface.MaxDecisions, decisions.GetProperty("maxItems").GetInt32());
         Assert.False(decisions.GetProperty("items").GetProperty("additionalProperties").GetBoolean());
-        Assert.Equal(WhatDecisionSurface.MaxChoiceLength, decisions.GetProperty("items").GetProperty("properties").GetProperty("decision").GetProperty("maxLength").GetInt32());
+        Assert.Equal(DecisionSurface.MaxChoiceLength, decisions.GetProperty("items").GetProperty("properties").GetProperty("decision").GetProperty("maxLength").GetInt32());
 
         using var both = Reply(list, ClaudeClarificationServer.Tools.Clarification | ClaudeClarificationServer.Tools.What, ref raised, ref proposed);
         Assert.Equal(
@@ -181,9 +181,9 @@ public sealed class ClaudeWhatTests : IDisposable
         """{"base_specs":[],"decisions":[{"decision":"d?"}]}""",
         """{"base_specs":[],"decisions":[{"decision":"d?","artifact":"../outside.md"}]}""",
         """{"base_specs":[],"decisions":[{"decision":"d?","artifact":"openspec/changes/c/proposal.md","text":"x"}]}""",
-        "{\"base_specs\":[],\"decisions\":[{\"decision\":\"" + new string('x', WhatDecisionSurface.MaxChoiceLength + 1) + "\",\"artifact\":\"openspec/changes/c/proposal.md\"}]}",
-        "{\"base_specs\":[],\"summary\":\"" + new string('s', WhatDecisionSurface.MaxSummaryLength + 1) + "\",\"decisions\":[" + Decision + "]}",
-        "{\"base_specs\":[],\"decisions\":[" + string.Join(",", Enumerable.Repeat(Decision, WhatDecisionSurface.MaxDecisions + 1)) + "]}",
+        "{\"base_specs\":[],\"decisions\":[{\"decision\":\"" + new string('x', DecisionSurface.MaxChoiceLength + 1) + "\",\"artifact\":\"openspec/changes/c/proposal.md\"}]}",
+        "{\"base_specs\":[],\"summary\":\"" + new string('s', DecisionSurface.MaxSummaryLength + 1) + "\",\"decisions\":[" + Decision + "]}",
+        "{\"base_specs\":[],\"decisions\":[" + string.Join(",", Enumerable.Repeat(Decision, DecisionSurface.MaxDecisions + 1)) + "]}",
     };
 
     [Theory]
@@ -217,7 +217,7 @@ public sealed class ClaudeWhatTests : IDisposable
         var signal = Assert.Single(channel.CollectWhatProposals(0, null));
         Assert.Equal(["openspec/specs/greeting/spec.md"], signal.BaseSpecs);
         Assert.Equal("The method is renamed.", signal.Summary);
-        Assert.Equal(new AgentWhatDecision("Rename every public use?", Change, "What Changes"), Assert.Single(signal.Decisions));
+        Assert.Equal(new AgentSurfaceDecision("Rename every public use?", Change, "What Changes"), Assert.Single(signal.Decisions));
         Assert.Empty(channel.CollectClarifications(0, null));   // a proposal is never read as a question
     }
 
@@ -278,7 +278,7 @@ public sealed class ClaudeWhatTests : IDisposable
     public async Task A_malformed_proposal_and_a_session_that_was_not_given_the_tool_stop_nothing()
     {
         using var offered = Channel();
-        var oversized = Proposal(new string('o', WhatDecisionSurface.MaxChoiceLength + 1));
+        var oversized = Proposal(new string('o', DecisionSurface.MaxChoiceLength + 1));
         var (_, malformed) = await RunHook(offered, Payload(offered.SessionId, oversized));
         Assert.Equal(string.Empty, malformed);
         Assert.Empty(offered.CollectWhatProposals(0, null));

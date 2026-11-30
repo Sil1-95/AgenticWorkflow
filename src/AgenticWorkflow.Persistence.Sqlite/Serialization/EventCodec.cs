@@ -17,7 +17,8 @@ internal readonly record struct EncodedPayload(string Kind, int SchemaVersion, s
 /// does not know fails loudly and is never skipped or approximated.
 /// <para>
 /// A payload version is read exactly when this build writes it. To change a shape, give it a new version: a row of a
-/// version that is not read is reported as unsupported, never converted or completed with defaults.
+/// version that is not read is reported as unsupported, never converted or completed with defaults. A <c>gate_opened</c>
+/// row has the version of the gate it holds, so the same rule holds gate by gate.
 /// </para>
 /// </summary>
 internal static class EventCodec
@@ -31,8 +32,17 @@ internal static class EventCodec
     /// </summary>
     public const int ImplementationPayloadVersion = 2;
 
-    /// <summary><c>gate_opened</c> is written at version 2: a WHAT gate identifies specification files and carries a decision surface instead of the WHAT's text.</summary>
+    /// <summary>
+    /// <c>gate_opened</c> of every gate but a HOW is written at version 2: a WHAT gate identifies specification files and carries a decision surface instead of
+    /// their text.
+    /// </summary>
     public const int GateOpenedPayloadVersion = 2;
+
+    /// <summary>
+    /// <c>gate_opened</c> of a HOW gate is written at version 3: it identifies design files and the intent they were designed against. A reader that knows only
+    /// version 2 stops at such a gate, and no earlier gate.
+    /// </summary>
+    public const int HowGateOpenedPayloadVersion = 3;
 
     /// <summary><c>reclassification_recorded</c> is written at version 2: it identifies the specification artifacts it was accepted over and who found the reason.</summary>
     public const int ReclassificationPayloadVersion = 2;
@@ -133,7 +143,7 @@ internal static class EventCodec
         {
             Run = PayloadMapper.ToDto(e.Run),
         }),
-        GateOpened e => Write(EventKinds.GateOpened, new GateOpenedV2
+        GateOpened e => Write(EventKinds.GateOpened, VersionOf(e.Gate), new GateOpenedPayload
         {
             Gate = PayloadMapper.ToDto(e.Gate),
         }),
@@ -188,10 +198,10 @@ internal static class EventCodec
         if (!SupportedKinds.Contains(kind))
             throw new EventStoreCorruptionException($"Unknown event kind '{kind}'.", taskId, sequence);
 
-        var supported = VersionOf(kind);
-        if (schemaVersion != supported)
+        var readable = ReadableVersions(kind);
+        if (!readable.Contains(schemaVersion))
             throw new EventStoreCorruptionException(
-                $"Unsupported payload schema version {schemaVersion} for event kind '{kind}' (this build reads version {supported}).",
+                $"Unsupported payload schema version {schemaVersion} for event kind '{kind}' (this build reads version {string.Join(" or ", readable)}).",
                 taskId,
                 sequence);
 
@@ -234,8 +244,8 @@ internal static class EventCodec
                     new PolicyDecisionRecorded(PayloadMapper.ToDomain(dto.Decision))),
                 EventKinds.VerificationRecorded => Read<VerificationRecordedV3>(json, dto =>
                     new VerificationRecorded(PayloadMapper.ToDomain(dto.Run))),
-                EventKinds.GateOpened => Read<GateOpenedV2>(json, dto =>
-                    new GateOpened(PayloadMapper.ToDomain(dto.Gate))),
+                EventKinds.GateOpened => Read<GateOpenedPayload>(json, dto =>
+                    Opened(PayloadMapper.ToDomain(dto.Gate), schemaVersion)),
                 EventKinds.GateDecided => Read<GateDecidedV1>(json, dto =>
                     new GateDecided(PayloadMapper.ToDomain(dto.Decision))),
                 EventKinds.ReclassificationRecorded => Read<ReclassificationRecordedV2>(json, dto =>
@@ -288,21 +298,36 @@ internal static class EventCodec
     }
 
     private static EncodedPayload Write<T>(string kind, T dto)
-        => new(kind, VersionOf(kind), JsonSerializer.Serialize(dto, Json));
+        => Write(kind, VersionOf(kind), dto);
 
-    /// <summary>The one payload version of a kind: what is written, and all that is read.</summary>
+    private static EncodedPayload Write<T>(string kind, int version, T dto)
+        => new(kind, version, JsonSerializer.Serialize(dto, Json));
+
+    private static int[] ReadableVersions(string kind)
+        => kind == EventKinds.GateOpened ? [GateOpenedPayloadVersion, HowGateOpenedPayloadVersion] : [VersionOf(kind)];
+
+    /// <summary>The payload version of a <c>gate_opened</c> row, which is that of the gate it holds.</summary>
+    private static int VersionOf(Gate gate)
+        => gate.How is null ? GateOpenedPayloadVersion : HowGateOpenedPayloadVersion;
+
+    /// <summary>A gate is read only at the version it is written at: neither version stands in for the other.</summary>
+    private static GateOpened Opened(Gate gate, int schemaVersion)
+        => schemaVersion == VersionOf(gate)
+            ? new GateOpened(gate)
+            : throw new FormatException($"A {gate.Type} gate is stored at payload version {VersionOf(gate)}, not {schemaVersion}.");
+
+    /// <summary>The one payload version of a kind other than <c>gate_opened</c>: what is written, and all that is read.</summary>
     private static int VersionOf(string kind)
         => kind switch
         {
             EventKinds.TaskCreated => TaskCreatedPayloadVersion,
             EventKinds.VerificationRecorded => VerificationPayloadVersion,
             EventKinds.ImplementationRevisionRecorded or EventKinds.NoChangeReported => ImplementationPayloadVersion,
-            EventKinds.GateOpened => GateOpenedPayloadVersion,
             EventKinds.ReclassificationRecorded => ReclassificationPayloadVersion,
             _ => CurrentPayloadVersion,
         };
 
-    // Decode dispatches on the kind, whose version has been checked, to the matching DTO type and mapping.
+    // Decode dispatches on the kind, whose version has been checked (a gate's again once it is read), to the matching DTO type and mapping.
     private static DomainEvent Read<TDto>(string json, Func<TDto, DomainEvent> map)
         where TDto : class
     {

@@ -114,16 +114,12 @@ public sealed class PiExtensionTests : IDisposable
         return null;
     }
 
-    private static Dictionary<string, object?> How(string strategy)
+    private static Dictionary<string, object?> How(string choice)
         => new()
         {
-            ["strategy"] = strategy,
-            ["components"] = "One new file.",
-            ["data_and_control_flow"] = "A pure function.",
-            ["compatibility"] = "Nothing existing changes.",
-            ["risks_and_tradeoffs"] = "A static method over an instance: simpler.",
-            ["verification_approach"] = "One test.",
-            ["rationale"] = "A new public API shape is a person's call.",
+            ["base_designs"] = Array.Empty<string>(),
+            ["summary"] = "One new file with a pure function.",
+            ["decisions"] = new[] { new Dictionary<string, object?> { ["decision"] = choice, ["artifact"] = "openspec/changes/aw-0197d2e1/design.md" } },
         };
 
     private ClaudeEvidenceChannel Channel()
@@ -350,7 +346,7 @@ public sealed class PiExtensionTests : IDisposable
             new { tool = HowTool, id = "call-1", input = How("First.") },   // the same call observed again
         ]));
 
-        Assert.Equal("First.", Assert.Single(channel.CollectHowProposals(0, null)).Strategy);
+        Assert.Equal("First.", Assert.Single(channel.CollectHowProposals(0, null)).Decisions[0].Decision);
         Assert.Equal(1, result.RootElement.GetProperty("aborts").GetInt32());
         Assert.Single(Directory.EnumerateFiles(channel.Directory, "e-*.json"));
     }
@@ -368,7 +364,7 @@ public sealed class PiExtensionTests : IDisposable
             new { tool = "mcp__other__propose_how", id = "d", input = How("D.") },     // another server's tool of the same name
         ]));
 
-        Assert.Equal(["A."], channel.CollectHowProposals(0, null).Select(s => s.Strategy).ToArray());
+        Assert.Equal(["A."], channel.CollectHowProposals(0, null).Select(s => s.Decisions[0].Decision).ToArray());
         Assert.Equal(1, result.RootElement.GetProperty("aborts").GetInt32());
     }
 

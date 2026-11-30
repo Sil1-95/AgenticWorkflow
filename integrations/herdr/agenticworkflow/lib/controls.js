@@ -6,7 +6,7 @@
 import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, canChangeProfile, continueRequest, requestChangesRequest } from "./commands.js";
 import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
 import { profileChoices } from "./roles.js";
-import { approvedGate, approvedProblem, filesProblem, specificationOf, whatSections } from "./specification.js";
+import { approvedGate, approvedProblem, filesProblem, proposalSections, specificationOf } from "./specification.js";
 import { blockMarker, missingReasonText, roleLabel, stageLabel } from "./text.js";
 
 /**
@@ -20,7 +20,7 @@ export function decisionPanel(task) {
   const gate = (task.gates ?? []).find((g) => g.id === pending.gateId) ?? null;
   const stale = gate && !gate.isCurrent;
   const staleNote = stale ? "This is no longer current: the task moved while you were reading. You can still send it back or abort." : null;
-  const panel = { kind: pending.kind, gateId: pending.gateId, staleNote, content: [], inputs: [], actions: [] };
+  const panel = { kind: pending.kind, gateId: pending.gateId, staleNote, content: [], specifications: [], inputs: [], actions: [] };
 
   switch (pending.kind) {
     case "clarify_answer":
@@ -31,8 +31,8 @@ export function decisionPanel(task) {
       break;
     case "what_approval":
       panel.title = "Decide the WHAT";
-      panel.content = whatSections(task, gate);
-      panel.specification = specificationOf(gate);
+      panel.content = proposalSections(task, gate, "what");
+      panel.specifications = documents(gate);
       panel.staleNote = staleNote ?? filesProblem(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
@@ -43,7 +43,9 @@ export function decisionPanel(task) {
       break;
     case "how_approval":
       panel.title = "Decide the HOW";
-      panel.content = howContent(gate?.how);
+      panel.content = proposalSections(task, gate, "how");
+      panel.specifications = documents(gate);
+      panel.staleNote = staleNote ?? filesProblem(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("approve", "Approve HOW", (t) => approveRequest(t), "primary", pending),
@@ -54,7 +56,7 @@ export function decisionPanel(task) {
     case "accept_decision":
       panel.title = noChangeOf(task, gate?.binding?.implementationRevisionId) ? `ACCEPT: ${NO_CHANGE_RESULT.toLowerCase()}` : "ACCEPT the result";
       panel.content = acceptContent(task, gate);
-      panel.specification = specificationOf(approvedGate(task));
+      panel.specifications = documents(approvedGate(task, "what"), approvedGate(task, "how"));
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("accept", "Accept", (t) => acceptRequest(t), "primary", pending),
@@ -76,21 +78,8 @@ function action(id, label, build, style, pending) {
   return { id, label, style, build, offered: (pending.allowedActions ?? []).includes(ACTION_KEY[id]) };
 }
 
-const section = (heading, text) => (text ? { heading, text } : null);
-const compact = (items) => items.filter(Boolean);
-
-function howContent(h) {
-  if (!h) return [{ heading: "HOW", text: "The proposal is not available." }];
-  return compact([
-    section("Strategy", h.strategy),
-    section("Components", h.components),
-    section("Data and control flow", h.dataAndControlFlow),
-    section("Compatibility", h.compatibility),
-    section("Risks and trade-offs", h.risksAndTradeoffs),
-    section("Verification approach", h.verificationApproach),
-    section("Rationale", h.rationale),
-  ]);
-}
+/** The file sets of these gates that can be read on demand. */
+const documents = (...gates) => gates.map(specificationOf).filter(Boolean);
 
 /** The result of a verification run, then each configured check on its own line. */
 function verificationText(run, currency) {
@@ -102,12 +91,12 @@ function verificationText(run, currency) {
 /** What is being accepted: the content that was approved, and the evidence it rests on. */
 function acceptContent(task, gate) {
   const out = [];
-  const what = approvedGate(task);
-  if (what) out.push(...whatSections(task, what).map((s) => ({ ...s, heading: `Approved WHAT: ${s.heading}` })));
+  for (const stage of ["what", "how"]) {
+    const approved = approvedGate(task, stage);
+    if (approved) out.push(...proposalSections(task, approved).map((s) => ({ ...s, heading: `Approved ${stageLabel(stage)}: ${s.heading}` })));
+  }
   const drifted = approvedProblem(task);
-  if (drifted) out.push({ heading: "Warning: WHAT", text: drifted });
-  const how = [...(task.gates ?? [])].reverse().find((g) => g.type === "how" && g.status === "approved");
-  if (how?.how) out.push({ heading: "Approved HOW", text: how.how.strategy });
+  if (drifted) out.push({ heading: "Warning: approved files", text: drifted });
   const v = task.verification;
   const run = (v.runs ?? []).find((r) => r.id === gate?.binding?.verificationRunId) ?? (v.runs ?? []).find((r) => r.id === v.currentRunId);
   const ordinal = gate?.binding?.semanticOrdinal ?? task.semanticRevision.ordinal;

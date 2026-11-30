@@ -34,7 +34,7 @@ internal static class DirectPathPrompts
 
     /// <param name="mayAskForClarification">True when the runtime gave this session the clarification capability, so the agent is told when it may use it.</param>
     /// <param name="mayProposeWhat">True when the runtime gave this session the WHAT capability, so the agent is told when it may (or, for a task that requires it, must) use it.</param>
-    /// <param name="mayProposeHow">The same for the HOW (implementation strategy) capability.</param>
+    /// <param name="mayProposeHow">The same for the HOW (design) capability.</param>
     public static string Initial(WorkflowTask task, DirectTaskDefinition definition, bool mayAskForClarification = false, bool mayProposeWhat = false, bool mayProposeHow = false, PromptAudience audience = PromptAudience.Primary)
     {
         var text = new StringBuilder();
@@ -131,11 +131,10 @@ internal static class DirectPathPrompts
             : "New evidence you reported invalidated the approved WHAT.";
 
     /// <summary>
-    /// True when the WHAT is the agent's own choice: nothing requires it and none is proposed or settled. It is then offered as one line of the compact workflow-signals
-    /// section instead of a directive paragraph.
+    /// True when the WHAT is the agent's own choice: the task has no WHAT stage. It is then offered as one line of the compact workflow-signals section instead of a
+    /// directive paragraph.
     /// </summary>
-    internal static bool WhatIsAgentChoice(WorkflowTask task)
-        => !task.WhatApproved && task.LatestWhatGate is null && !task.WhatRequired && !task.WhatEscalated;
+    internal static bool WhatIsAgentChoice(WorkflowTask task) => !task.HasWhatStage;
 
     private static string WhatSignal(string rule)
         => $"{Execution.AgentReclassificationSignal.ToolName} with stage \"what\": only if the task's externally visible outcome is genuinely open (several plausible results a person would want to choose between): before changing anything, report what leaves it open, then stop; you are told where to write the WHAT a person approves. "
@@ -146,57 +145,68 @@ internal static class DirectPathPrompts
         => $"Your WHAT proposal was not recorded: this task has no WHAT stage. If a person must approve the outcome before anything is implemented, report that with the {Execution.AgentReclassificationSignal.ToolName} tool (stage \"what\") and stop; you are then told where to write the WHAT. Otherwise carry on with the task.";
 
     /// <summary>
-    /// How the agent is told about the HOW stage. When the human required it, it is a hard rule exactly as for the WHAT. When it is the agent's choice it is
-    /// narrow on purpose: only for an implementation strategy with materially different alternatives and consequential technical tradeoffs (architecture or API
-    /// boundaries, persistence or migration, concurrency, security, compatibility, performance, a substantial cross-component change), never merely because the task is
-    /// hard, touches many files, needs reading, or has one obvious maintainable approach, so a simple task pays no planning cost. It is never offered before a WHAT
-    /// that is still to be approved: the strategy is proposed over an intent that is settled. The tool name is part of the provider-neutral contract
-    /// (<see cref="Execution.AgentHowSignal.ToolName"/>); the proposal states consequential strategy, never code, a file-by-file plan or a task checklist.
+    /// How the agent is told about the HOW stage. Once the task has one it is a hard rule exactly as for the WHAT: once the WHAT is approved, read what you need,
+    /// write the change's design, propose, stop, change nothing else before approval. Until then it is the agent's choice and narrow on purpose: only for a design
+    /// with materially different alternatives and consequential technical tradeoffs (architecture or API boundaries, persistence or migration, concurrency,
+    /// security, compatibility, performance, a substantial cross-component change), never merely because the task is hard, touches many files, needs reading, or has
+    /// one obvious maintainable approach, so a simple task pays no planning cost. The agent opens the stage by reporting it
+    /// (<see cref="Execution.AgentReclassificationSignal.ToolName"/>), and only then is told where to write. It is not offered over a WHAT that is still to be
+    /// approved: a design is made over an intent that is settled. Null when the task has no place to write a design in.
     /// </summary>
-    internal static string? HowGuidance(WorkflowTask task, bool mayAskForClarification = true)
+    internal static string? HowGuidance(WorkflowTask task, SpecificationLayout? layout, bool mayAskForClarification = true)
     {
-        if (task.HowApproved)
+        if (task.HowApproved || layout is null)
             return null;
 
         var rule = NotAQuestion("HOW", mayAskForClarification);
 
-        const string Content = "the strategy, the components and their responsibilities, the data or control flow and the compatibility or migration approach where they matter, the risks and tradeoffs including the main alternative you did not choose, how you will verify it where that is part of the design, and why a human decision is warranted. State consequential strategy only: no source code, no file-by-file plan, no task checklist.";
+        if (HowIsAgentChoice(task))
+            return HowSignal(rule);
+
+        if (!task.HasHowStage)
+            return null;
 
         if (!task.WhatSatisfied)
-        {
-            return task.HowRequired || task.HowEscalated
-                ? $"This task also requires a human-approved HOW (implementation strategy). Do not propose it yet: it is proposed with the {Execution.AgentHowSignal.ToolName} tool only after the WHAT is approved."
-                : null;
-        }
+            return $"This task also requires a human-approved HOW (design). Do not write or propose it yet: it is written once the WHAT is approved, and proposed with the {Execution.AgentHowSignal.ToolName} tool.";
+
+        var write = $"{HowText.Authoring(layout, task.HasWhatStage)} {HowText.Submission(task.HasWhatStage)} Then stop and wait.";
+        var fence = $"Until a person approves the HOW, create, edit or delete no file outside `{layout.Change.Directory}/`.";
 
         if (task.LatestHowGate is { } latestHow && task.StatusOf(latestHow) == GateStatus.Invalidated)
-        {
-            return $"New evidence you reported invalidated the approved HOW. Revise it and call the {Execution.AgentHowSignal.ToolName} tool once with {Content} Then stop and wait. "
-                   + $"Do not create, edit or delete any file until a person approves a HOW. {rule}";
-        }
+            return $"{HowReopenedBecause(task, latestHow)} Revise the design. {write} {fence} {rule}";
 
         if (task.LatestHowGate is not null)
-        {
-            return $"Your HOW proposal is not approved yet. Revise it and call the {Execution.AgentHowSignal.ToolName} tool once with {Content} Then stop and wait. "
-                   + $"Do not create, edit or delete any file until a person approves a HOW. {rule}";
-        }
+            return $"Your HOW proposal is not approved yet. Revise the design. {write} {fence} {rule}";
 
-        if (task.HowRequired || task.HowEscalated)
-        {
-            return $"This task requires a human-approved HOW (implementation strategy) before anything is implemented. First read the repository as much as you need (reading and running diagnostics is fine), then call the {Execution.AgentHowSignal.ToolName} tool once with {Content} Then stop and wait. "
-                   + $"Do not create, edit or delete any file before a person approves the HOW. {rule}";
-        }
-
-        return HowSignal(rule);
+        return $"This task requires a human-approved HOW (design) before anything is implemented. First read the repository as much as you need (reading and running diagnostics is fine). {write} {fence} {rule}";
     }
 
-    /// <summary>True when the HOW is the agent's own choice (see <see cref="WhatIsAgentChoice"/>): a WHAT is settled and nothing requires, proposes or settles a HOW.</summary>
-    internal static bool HowIsAgentChoice(WorkflowTask task)
-        => task.WhatSatisfied && !task.HowApproved && task.LatestHowGate is null && !task.HowRequired && !task.HowEscalated;
+    private static string HowReopenedBecause(WorkflowTask task, Gate gate)
+    {
+        var invalidation = task.InvalidationOf(gate)!;
+
+        if (invalidation.Cause != GateInvalidationCause.Reclassification)
+        {
+            return gate.How!.Artifacts.Basis.What is null
+                ? "The HOW approved before was designed without the WHAT this task now has, so it is no longer approved."
+                : "The HOW approved before was designed against a WHAT that has since been replaced, so it is no longer approved.";
+        }
+
+        return task.Reclassifications.First(r => r.Id == invalidation.Reclassification).Origin == ReclassificationOrigin.Controller
+            ? "The files of the approved HOW changed, so it is no longer approved."
+            : "New evidence you reported invalidated the approved HOW.";
+    }
+
+    /// <summary>True when the HOW is the agent's own choice (see <see cref="WhatIsAgentChoice"/>): the task has no HOW stage and no WHAT still to be approved.</summary>
+    internal static bool HowIsAgentChoice(WorkflowTask task) => !task.HasHowStage && task.WhatSatisfied;
 
     private static string HowSignal(string rule)
-        => $"{Execution.AgentHowSignal.ToolName}: only if the implementation strategy is consequential (materially different approaches with real technical tradeoffs, such as architecture or API boundaries, persistence, concurrency, security, compatibility, or a substantial cross-component change expensive to redo): before changing anything, state the strategy (no code or file-by-file plan), then stop and wait for approval. "
+        => $"{Execution.AgentReclassificationSignal.ToolName} with stage \"how\": only if the design is consequential (materially different approaches with real technical tradeoffs, such as architecture or API boundaries, persistence, concurrency, security, compatibility, or a substantial cross-component change expensive to redo): before changing anything, report what makes it so, then stop; you are told where to write the design a person approves. "
            + $"{rule} Do not use it merely because the task is difficult, touches many files, or needs you to read code, nor when one obvious maintainable approach exists.";
+
+    /// <summary>The turn sent when a HOW was proposed for a task that has no HOW stage.</summary>
+    public static string HowStageNotOpen()
+        => $"Your HOW proposal was not recorded: this task has no HOW stage. If a person must approve the design before anything is implemented, report that with the {Execution.AgentReclassificationSignal.ToolName} tool (stage \"how\") and stop; you are then told where to write it. Otherwise carry on with the task.";
 
     /// <summary>
     /// The stage semantics, stated once for both proposals: a WHAT or HOW is a contract a person approves, never a place to ask. A decision only a person can make that the task
@@ -209,19 +219,21 @@ internal static class DirectPathPrompts
                ? $" If one is still open, call the {Execution.AgentClarificationSignal.ToolName} tool first, and propose the {stage} once it is answered."
                : string.Empty);
 
-    /// <summary>The turn sent when a task whose WHAT is approved still needs a HOW and the agent finished a turn without proposing one and without changing anything.</summary>
-    public static string HowReminder()
-        => $"You finished without proposing the HOW, and this task needs a person to approve the implementation strategy before anything is implemented. Call the {Execution.AgentHowSignal.ToolName} tool now, once, with the strategy, components and responsibilities, data or control flow, compatibility, risks and tradeoffs, verification approach and why a decision is warranted. "
-           + "Do not create, edit or delete any file, then stop.";
+    /// <summary>The turn sent when a task whose HOW is due finished a turn without proposing one and without changing anything.</summary>
+    public static string HowReminder(WorkflowTask task, SpecificationLayout layout)
+        => $"You finished without proposing the HOW, and this task needs a person to approve the design before anything is implemented. If it is not written yet: {HowText.Authoring(layout, task.HasWhatStage)} "
+           + $"{HowText.Submission(task.HasWhatStage)} Change no file outside `{layout.Change.Directory}/`, then stop.";
 
     /// <summary>The turn sent when a task that needs a WHAT finished a turn without proposing one and without changing anything.</summary>
     public static string WhatReminder(SpecificationLayout layout)
         => $"You finished without proposing the WHAT, and this task needs a person to approve it before anything is implemented. If its files are not written yet: {WhatText.Authoring(layout)} "
            + $"{WhatText.Submission()} Change no file outside `{layout.Change.Directory}/`, then stop.";
 
-    /// <summary>The turn sent when a WHAT proposal could not be recorded for a reason its author can repair.</summary>
-    public static string WhatNotRecorded(SpecificationLayout layout, string problem)
-        => $"Your WHAT proposal was not recorded: {problem} Nothing is awaiting approval. Repair the files under `{layout.Change.Directory}/` or the call, then call the {Execution.AgentWhatSignal.ToolName} tool again, once, and stop.";
+    /// <summary>The turn sent when a WHAT or HOW proposal could not be recorded for a reason its author can repair.</summary>
+    /// <param name="stage">The stage as it is called.</param>
+    /// <param name="tool">The tool that proposes it.</param>
+    public static string ProposalNotRecorded(string stage, string tool, SpecificationLayout layout, string problem)
+        => $"Your {stage} proposal was not recorded: {problem} Nothing is awaiting approval. Repair the files under `{layout.Change.Directory}/` or the call, then call the {tool} tool again, once, and stop.";
 
     /// <summary>
     /// How the agent is told it may ask for a human-owned answer. Narrow on purpose: it is for a missing or ambiguous requirement that the repository cannot settle and
@@ -241,7 +253,7 @@ internal static class DirectPathPrompts
     /// (<see cref="Execution.AgentReclassificationSignal.ToolName"/>). It names no particular kind of evidence and no hidden fact.
     /// </summary>
     private static readonly string ReclassificationSignal =
-        $"{Execution.AgentReclassificationSignal.ToolName}: new evidence that an assumption your approved WHAT or HOW (or your own plan) rests on is no longer true, so that following it would be wrong or expensive to redo: report it once with the earliest stage to reconsider (\"how\" if only the strategy is affected, \"what\" if the intent is), then stop and wait. Not for a failure you can repair within your approach.";
+        $"{Execution.AgentReclassificationSignal.ToolName}: new evidence that an assumption your approved WHAT or HOW (or your own plan) rests on is no longer true, so that following it would be wrong or expensive to redo: report it once with the earliest stage to reconsider (\"how\" if only the design is affected, \"what\" if the intent is), then stop and wait. Not for a failure you can repair within your approach.";
 
     /// <summary>
     /// The opening of the compact workflow-signals section. The signals are optional capabilities: work that is clear and fully specified uses none and simply proceeds to
@@ -262,7 +274,8 @@ internal static class DirectPathPrompts
     /// The turn sent into the SAME conversation right after the controller recorded the agent's reclassification: only the delta. It says what was invalidated, that
     /// the workspace is preserved as provisional work and must not change, and exactly what to do next. No transcript is replayed.
     /// </summary>
-    public static string ReclassificationRecorded(Reclassification reclassification, SpecificationLayout? layout, bool recovering = false)
+    /// <param name="task">The task as it stands with the reclassification recorded, which decides what is proposed next.</param>
+    public static string ReclassificationRecorded(Reclassification reclassification, WorkflowTask task, SpecificationLayout? layout, bool recovering = false)
     {
         var text = new StringBuilder();
         var recorded = reclassification.Origin == ReclassificationOrigin.Controller
@@ -274,31 +287,51 @@ internal static class DirectPathPrompts
         if (reclassification.Origin == ReclassificationOrigin.Controller)
             text.AppendLine($"What was observed: {reclassification.Evidence.Trim()}");
 
-        text.Append(ReclassificationConsequences(reclassification, layout));
+        text.Append(ReclassificationConsequences(reclassification, task, layout));
 
         return text.ToString();
     }
 
     /// <summary>What a recorded reclassification invalidated, that the work done so far stays as it is, and the proposal to make next.</summary>
-    internal static string ReclassificationConsequences(Reclassification reclassification, SpecificationLayout? layout)
+    internal static string ReclassificationConsequences(Reclassification reclassification, WorkflowTask task, SpecificationLayout? layout)
     {
+        var files = layout ?? throw new InvalidOperationException("A reclassification is only accepted where the task's specification files have a place.");
         var text = new StringBuilder();
         var what = reclassification.Stage == ReclassificationStage.What;
-        var added = reclassification.InvalidatedGates.IsEmpty;
+        var invalidated = reclassification.InvalidatedGates.Select(id => task.Gates.First(g => g.Id == id).Type).ToList();
 
-        text.AppendLine((what, added) switch
+        // Whether the evidence invalidated an approval of the stage it names, which is then revised rather than written for the first time.
+        var revises = invalidated.Contains(what ? GateType.What : GateType.How);
+
+        text.AppendLine((what, revises) switch
         {
-            (true, true) => "A person must now approve a WHAT before anything is implemented.",
-            (true, false) => "The approved WHAT, and the HOW that was derived from it, are no longer current, and neither are the implementation and verification that rested on them.",
-            (false, true) => "A person must now approve a HOW before anything is implemented.",
-            (false, false) => "The approved HOW is no longer current, and neither are the implementation and verification that rested on it. The WHAT still stands.",
+            (true, true) => "The approved WHAT, and the HOW that was derived from it, are no longer current, and neither are the implementation and verification that rested on them.",
+            (true, false) => invalidated.Count == 0
+                ? "A person must now approve a WHAT before anything is implemented."
+                : "A person must now approve a WHAT before anything is implemented. The approved HOW is no longer current, and neither are the implementation and verification that rested on it.",
+            (false, false) => "A person must now approve a HOW before anything is implemented.",
+            (false, true) => task.HasWhatStage
+                ? "The approved HOW is no longer current, and neither are the implementation and verification that rested on it. The WHAT still stands."
+                : "The approved HOW is no longer current, and neither are the implementation and verification that rested on it.",
         });
 
         text.AppendLine("Whatever you already changed in the workspace is kept as provisional work: it is not approved and it must not change now.");
         text.AppendLine();
-        text.Append(what && layout is not null
-            ? $"{(added ? "Write the WHAT, taking that evidence into account." : "Revise the WHAT so that it takes the new evidence into account.")} {WhatText.Authoring(layout)} {WhatText.Submission()} Change no file outside `{layout.Change.Directory}/`, then stop and wait for a person to approve it (the HOW is requested afterwards)."
-            : $"Do not create, edit or delete any file. Call the {Execution.AgentHowSignal.ToolName} tool once with a revised HOW that takes the new evidence into account, then stop and wait for a person to approve it.");
+
+        var outside = $"Change no file outside `{files.Change.Directory}/`, then stop and wait for a person to approve it";
+
+        if (what)
+        {
+            var write = revises ? "Revise the WHAT so that it takes the new evidence into account." : "Write the WHAT, taking that evidence into account.";
+
+            text.Append($"{write} {WhatText.Authoring(files)} {WhatText.Submission()} {outside} (the HOW is requested afterwards).");
+        }
+        else
+        {
+            var write = revises ? "Revise the design so that it takes the new evidence into account." : "Write the design, taking that evidence into account.";
+
+            text.Append($"{write} {HowText.Authoring(files, task.HasWhatStage)} {HowText.Submission(task.HasWhatStage)} {outside}.");
+        }
 
         return text.ToString();
     }
@@ -333,6 +366,13 @@ internal static class DirectPathPrompts
             text.AppendLine(WhatText.Anchor(approvedWhat, forWork: true));
         }
 
+        if (task.ApprovedHow is { } approvedHow)
+        {
+            text.AppendLine();
+            text.AppendLine("The approved HOW in force:");
+            text.AppendLine(HowText.Anchor(task, approvedHow, forWork: true));
+        }
+
         if (recovering)
         {
             text.AppendLine();
@@ -348,11 +388,11 @@ internal static class DirectPathPrompts
     /// The turn sent into the RESUMED conversation after the human approved the WHAT. The agent already knows the task and its own proposal; this carries the
     /// new fact and the anchor of the approved files, so the approval cannot be applied to anything but what was approved.
     /// </summary>
-    /// <param name="howStillRequired">
-    /// True when the HOW stage is still unsatisfied: the agent is then told, in so many words, that the WHAT is approved but implementation is not yet permitted,
-    /// so it cannot implement between the required stages.
+    /// <param name="designUnder">
+    /// Where the design is written, when the HOW stage is still unsatisfied: the agent is then told, in so many words, that the WHAT is approved but implementation
+    /// is not yet permitted, so it cannot implement between the required stages. Null when no HOW is due.
     /// </param>
-    public static string ResumedWhatApproved(WhatProposal approved, bool recovering = false, bool howStillRequired = false, bool adaptProvisionalWork = false)
+    public static string ResumedWhatApproved(WhatProposal approved, bool recovering = false, SpecificationLayout? designUnder = null, bool adaptProvisionalWork = false, bool mayAskForClarification = false)
     {
         var text = new StringBuilder();
 
@@ -363,9 +403,9 @@ internal static class DirectPathPrompts
         text.AppendLine(WhatText.Anchor(approved, forWork: true));
         text.AppendLine();
 
-        if (howStillRequired)
+        if (designUnder is not null)
         {
-            text.Append($"The WHAT is approved. HOW approval is still required. Produce the HOW proposal by calling the {Execution.AgentHowSignal.ToolName} tool once, then stop; do not implement yet.");
+            text.Append($"The WHAT is approved. HOW approval is still required: do not implement yet. {HowText.Authoring(designUnder, againstWhat: true)} {HowText.Submission(againstWhat: true)} Change no file outside `{designUnder.Change.Directory}/`, then stop. {NotAQuestion("HOW", mayAskForClarification)}");
 
             return text.ToString();
         }
@@ -381,25 +421,23 @@ internal static class DirectPathPrompts
     }
 
     /// <summary>
-    /// The turn sent into the RESUMED conversation after the human approved the HOW: the approved strategy itself, so the approval cannot be applied to
-    /// anything but what was approved, and the instruction to implement with it. Only the delta; the task is not sent again and no transcript is replayed.
+    /// The turn sent into the RESUMED conversation after the human approved the HOW: the new fact and the anchor of the approved design files, so the approval
+    /// cannot be applied to anything but what was approved, and the instruction to implement it. Only the delta; the task is not sent again and no transcript is
+    /// replayed.
     /// </summary>
-    public static string ResumedHowApproved(HowProposal approved, bool recovering = false, bool adaptProvisionalWork = false)
+    public static string ResumedHowApproved(WorkflowTask task, HowProposal approved, bool recovering = false, bool adaptProvisionalWork = false)
     {
         var text = new StringBuilder();
 
         text.AppendLine(recovering
             ? "The HOW proposal was approved. A previous attempt to continue was interrupted by a runtime failure."
             : "The HOW proposal was approved.");
-        text.AppendLine();
         text.AppendLine("Approved HOW:");
-        text.AppendLine("<<<");
-        text.AppendLine(HowText.Render(approved));
-        text.AppendLine(">>>");
+        text.AppendLine(HowText.Anchor(task, approved, forWork: true));
         text.AppendLine();
         text.Append(recovering
-            ? "Inspect the current workspace first and preserve any correct work already completed before the interruption. Continue from the current workspace using this implementation strategy."
-            : "Continue from the current workspace using this implementation strategy.");
+            ? "Inspect the current workspace first and preserve any correct work already completed before the interruption. Continue from the current workspace, implementing that design."
+            : "Continue from the current workspace, implementing that design.");
 
         if (adaptProvisionalWork)
             text.Append(' ').Append(AdaptProvisionalWork);
@@ -408,22 +446,21 @@ internal static class DirectPathPrompts
     }
 
     /// <summary>
-    /// The turn sent into the RESUMED conversation after the human sent the HOW back: only the feedback, and the instruction to revise the strategy and not
+    /// The turn sent into the RESUMED conversation after the human sent the HOW back: only the feedback, and the instruction to revise the design and not
     /// implement yet.
     /// </summary>
-    public static string ResumedHowChanges(string feedback, bool recovering = false)
+    public static string ResumedHowChanges(WorkflowTask task, string feedback, SpecificationLayout layout, bool recovering = false)
     {
         var text = new StringBuilder();
 
         text.AppendLine(recovering
             ? "The human requested changes to the HOW proposal. A previous attempt to continue was interrupted by a runtime failure."
             : "The human requested changes to the HOW proposal:");
-        text.AppendLine();
         text.AppendLine("<<<");
         text.AppendLine(feedback.Trim());
         text.AppendLine(">>>");
         text.AppendLine();
-        text.Append($"Revise the HOW strategy by calling the {Execution.AgentHowSignal.ToolName} tool again, then stop. Do not implement yet.");
+        text.Append($"Revise the design in `{layout.Change.Directory}/design.md`. {HowText.Submission(task.HasWhatStage)} Then stop. Do not implement yet.");
 
         return text.ToString();
     }
@@ -504,9 +541,10 @@ internal static class DirectPathPrompts
         return text.ToString();
     }
 
-    /// <summary>What a person said while the WHAT it was said under has since been reopened: passed on, without asking for the work it was said about.</summary>
-    public static string AlsoSaid(string text)
-        => $"A person also added the following before the WHAT was reopened, verbatim. Take it into account in the revised WHAT:{Environment.NewLine}<<<{Environment.NewLine}{text.Trim()}{Environment.NewLine}>>>";
+    /// <summary>What a person said while the stage it was said under has since been reopened: passed on, without asking for the work it was said about.</summary>
+    /// <param name="stage">The reopened stage, as it is called.</param>
+    public static string AlsoSaid(string text, string stage)
+        => $"A person also added the following before the {stage} was reopened, verbatim. Take it into account in the revised {stage}:{Environment.NewLine}<<<{Environment.NewLine}{text.Trim()}{Environment.NewLine}>>>";
 
     internal const string InterruptedAttempt =
         "A previous attempt at these changes was interrupted by a runtime failure and may already have changed the working tree. "
@@ -516,10 +554,12 @@ internal static class DirectPathPrompts
     {
         var delegating = audience == PromptAudience.DelegatingPrimary;
 
-        var specifies = delegating && mayProposeWhat && definition.SpecificationFor(task) is not null && !task.WhatApproved;
+        var specifies = delegating
+                        && definition.SpecificationFor(task) is not null
+                        && ((mayProposeWhat && !task.WhatApproved) || (mayProposeHow && task.HasHowStage && !task.HowApproved));
 
         text.AppendLine(delegating
-            ? $"Workspace: {definition.WorkspacePath} (a Git repository). Read it as much as you need; you change nothing in it{(specifies ? " apart from the specification files of a WHAT you propose" : string.Empty)}: a Worker does the work."
+            ? $"Workspace: {definition.WorkspacePath} (a Git repository). Read it as much as you need; you change nothing in it{(specifies ? " apart from the specification files you are asked to write" : string.Empty)}: a Worker does the work."
             : $"Workspace: {definition.WorkspacePath} (a Git repository). Work only inside it.");
 
         if (definition.Scope.AllowedPaths.Count > 0)
@@ -612,7 +652,7 @@ internal static class DirectPathPrompts
         if (mayProposeWhat && WhatGuidance(task, definition.Specification, mayAskForClarification) is { } whatGuidance)
             (WhatIsAgentChoice(task) ? signals : directives).Add(whatGuidance);
 
-        if (mayProposeHow && HowGuidance(task, mayAskForClarification) is { } howGuidance)
+        if (mayProposeHow && HowGuidance(task, definition.Specification, mayAskForClarification) is { } howGuidance)
             (HowIsAgentChoice(task) ? signals : directives).Add(howGuidance);
 
         if (signals.Count > 0)

@@ -76,7 +76,7 @@ public sealed record ImplementationRevision
 
     public DateTimeOffset CreatedAt { get; }
 
-    /// <summary>The specification files observed with this state, or null when none were listed: the task had no WHAT stage yet, or has no place for one.</summary>
+    /// <summary>The specification files observed with this state, or null when none were listed: the task had no WHAT or HOW stage yet, or has no place for their files.</summary>
     public SpecificationStateFingerprint? Specification { get; }
 
     /// <summary>

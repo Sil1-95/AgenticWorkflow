@@ -83,7 +83,7 @@ public sealed class SpecificationContinuationTests : IDisposable
             _services.Workspace,
             _services.Verifier,
             conversations: new AgentConversationSupport(new ScriptedConversations(_runtime), new RunConversationStore(_store, _services.Clock)),
-            clarifications: new AgentClarificationSupport(_signals, new ContinuationBaselineSink(Baselines()), new RunWhatSnapshotStore(_store), new RunUnjudgedTurnStore(_store, _services.Clock)),
+            clarifications: new AgentClarificationSupport(_signals, new ContinuationBaselineSink(Baselines()), new RunSpecificationSnapshotStore(_store), new RunUnjudgedTurnStore(_store, _services.Clock)),
             guard: _runtime);
 
     /// <summary>The first stretch: the active change is authored and a WHAT proposed, then approved. Returns the gate the kept baseline belongs to.</summary>
@@ -97,13 +97,13 @@ public sealed class SpecificationContinuationTests : IDisposable
         await tasks.BindRoleAsync(created.Snapshot, DirectPathRoles.Primary, profile, new ExecutionConfiguration("claude-code", null, null, "fingerprint"));
 
         _turns.Enqueue(() => Edit(Proposal));
-        _signals.WhatByTurn[1] = new AgentWhatSignal([CurrentSpec], null, [new AgentWhatDecision("Do users log in?", Proposal)]);
+        _signals.WhatByTurn[1] = new AgentWhatSignal([CurrentSpec], null, [new AgentSurfaceDecision("Do users log in?", Proposal)]);
 
         var result = await Runner(tasks).RunAsync(Run, Definition(_harness, Layout));
 
         Assert.True(result.Status == DirectRunStatus.AwaitingWhat, result.Reason);
         var gate = (await tasks.LoadAsync(Run)).Task.PendingGate!.Id;
-        await new WhatService(tasks, _services.SpecificationDocuments, new RunWhatSnapshotStore(_store)).ApproveAsync(Run, gate, _harness.Workspace);
+        await new WhatService(tasks, _services.SpecificationDocuments, new RunSpecificationSnapshotStore(_store)).ApproveAsync(Run, gate, _harness.Workspace);
 
         return gate;
     }
@@ -115,7 +115,7 @@ public sealed class SpecificationContinuationTests : IDisposable
         Assert.Null(problem);
 
         _turns.Enqueue(write);
-        _signals.HowByTurn[2] = new AgentHowSignal("Add it.", "Login.", "Unchanged.", "None.", "None.", "The tests.", "Smallest change.");
+        _signals.HowByTurn[2] = new AgentHowSignal([], null, [new AgentSurfaceDecision("Add it in one place?", Change + "design.md")]);
 
         var tasks = await _store.OpenExistingAsync(Run, CancellationToken.None);
 
@@ -129,7 +129,11 @@ public sealed class SpecificationContinuationTests : IDisposable
     {
         var gate = await WhatApprovedAsync();
 
-        var result = await ContinueAsync(gate, () => Edit(Change + file));
+        var result = await ContinueAsync(gate, () =>
+        {
+            Edit(Change + file);
+            Edit(Change + "design.md");   // what is proposed in the turn is a design
+        });
 
         Assert.Equal(DirectRunStatus.AwaitingHow, result.Status);
     }

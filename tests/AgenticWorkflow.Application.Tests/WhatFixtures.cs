@@ -28,7 +28,7 @@ internal static class WhatFixtures
     public static WhatProposal Offer(string choice = DefaultChoice, int turn = 1)
         => new(
             new WhatArtifactSet(Layout.Change, [Identified(Proposal, WhatArtifactRole.ChangeProposal), Identified(Delta, WhatArtifactRole.ChangeWhat)]),
-            new WhatDecisionSurface(null, [new WhatDecision(choice, Proposal)]),
+            new DecisionSurface(null, [new SurfaceDecision(choice, Proposal)]),
             turn);
 
     private static WhatArtifact Identified(string path, WhatArtifactRole role)
@@ -48,11 +48,11 @@ internal static class WhatFixtures
 
     /// <summary>The signal that says the files of <paramref name="layout"/>'s change are ready, with one decision stated in its proposal.</summary>
     public static AgentWhatSignal Signal(string choice = DefaultChoice, SpecificationLayout? layout = null, params string[] baseSpecs)
-        => new(baseSpecs, "The method is renamed.", [new AgentWhatDecision(choice, $"openspec/changes/{(layout ?? Layout).ActiveChange}/proposal.md")]);
+        => new(baseSpecs, "The method is renamed.", [new AgentSurfaceDecision(choice, $"openspec/changes/{(layout ?? Layout).ActiveChange}/proposal.md")]);
 }
 
 /// <summary>The run's preserved copies, in memory, with the failures a store on disk can have.</summary>
-internal sealed class FakeWhatSnapshots : IWhatSnapshotStore
+internal sealed class FakeSpecificationSnapshots : ISpecificationSnapshotStore
 {
     public Dictionary<string, byte[]> Kept { get; } = [];
 
@@ -80,5 +80,5 @@ internal sealed class FakeWhatSnapshots : IWhatSnapshotStore
     public Task<byte[]> ReadAsync(TaskId taskId, string bytesDigest, CancellationToken cancellationToken = default)
         => Kept.TryGetValue(bytesDigest, out var bytes) && bytesDigest == "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes))
             ? Task.FromResult(bytes)
-            : throw new WhatSnapshotUnavailableException($"the preserved copy of {bytesDigest} is missing or altered");
+            : throw new SpecificationSnapshotUnavailableException($"the preserved copy of {bytesDigest} is missing or altered");
 }

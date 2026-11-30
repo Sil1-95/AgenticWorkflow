@@ -82,8 +82,7 @@ public sealed class SpecificationAuthoringRunnerTests
 
     private static AgentWhatSignal What() => WhatFixtures.Signal(layout: Layout);
 
-    private static AgentHowSignal How()
-        => new("Rename in place.", "The greeting.", "Unchanged.", "None.", "None.", "The tests.", "Smallest change.");
+    private static AgentHowSignal How() => HowFixtures.Signal(layout: Layout);
 
     private static AgentNoChangeSignal NoChange()
         => new(NoChangeCategory.AlreadySatisfied, "The method already has the name.", "src/Greeting.cs");

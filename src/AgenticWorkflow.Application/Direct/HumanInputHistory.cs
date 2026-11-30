@@ -19,8 +19,8 @@ namespace AgenticWorkflow.Application.Direct;
 internal static class HumanInputHistory
 {
     /// <summary>
-    /// The most characters the rendered history may take. Bounded input (feedback 2000, answer 2000, question and reason 500 each, a HOW proposal bounded and
-    /// typically far smaller; a WHAT is only referred to, never repeated) makes this a few rounds. A history that does not fit is refused, never cut.
+    /// The most characters the rendered history may take. Bounded input (feedback 2000, answer 2000, question and reason 500 each; a WHAT or HOW proposal is only
+    /// referred to, never repeated) makes this a few rounds. A history that does not fit is refused, never cut.
     /// </summary>
     public const int MaxCharacters = 12_000;
 
@@ -115,33 +115,16 @@ internal static class HumanInputHistory
                 continue;
             }
 
-            if (entry.Kind == HumanInputKind.WhatApproved)
+            if (entry.Kind is HumanInputKind.WhatApproved or HumanInputKind.HowApproved)
             {
-                // The specification is in the project's files; what is in force is anchored separately, and an earlier version is never replayed.
-                builder.AppendLine($"{i + 1}. Human approved the WHAT {proposed} (semantic revision {entry.Revision}){SetOf(entry)}.");
+                // The WHAT and the design are in the project's files; what is in force is anchored separately, and an earlier version is never replayed.
+                builder.AppendLine($"{i + 1}. Human approved the {StageOf(entry.Kind)} {proposed} (semantic revision {entry.Revision}){SetOf(entry)}.");
                 continue;
             }
 
-            if (entry.Kind == HumanInputKind.HowApproved)
+            if (entry.Kind is HumanInputKind.WhatChangesRequested or HumanInputKind.HowChangesRequested)
             {
-                builder.AppendLine($"{i + 1}. Human approved the HOW {proposed} (semantic revision {entry.Revision}). The approved HOW:");
-                builder.AppendLine("<<<");
-                builder.AppendLine(entry.How is null ? string.Empty : HowText.Render(entry.How));
-                builder.AppendLine(">>>");
-                continue;
-            }
-
-            if (entry.Kind == HumanInputKind.HowChangesRequested)
-            {
-                builder.AppendLine($"{i + 1}. Human sent the HOW {proposed} back for changes (semantic revision {entry.Revision}). The proposal that was sent back:");
-                builder.AppendLine("<<<");
-                builder.AppendLine(entry.How is null ? string.Empty : HowText.Render(entry.How));
-                builder.AppendLine(">>>");
-                builder.AppendLine("   Feedback, verbatim:");
-            }
-            else if (entry.Kind == HumanInputKind.WhatChangesRequested)
-            {
-                builder.AppendLine($"{i + 1}. Human sent the WHAT {proposed} back for changes (semantic revision {entry.Revision}){SetOf(entry)}. Feedback, verbatim:");
+                builder.AppendLine($"{i + 1}. Human sent the {StageOf(entry.Kind)} {proposed} back for changes (semantic revision {entry.Revision}){SetOf(entry)}. Feedback, verbatim:");
             }
             else if (entry.Kind == HumanInputKind.Clarification)
             {
@@ -164,8 +147,16 @@ internal static class HumanInputHistory
         return text.Length <= MaxCharacters;
     }
 
+    private static string StageOf(HumanInputKind kind)
+        => kind is HumanInputKind.WhatApproved or HumanInputKind.WhatChangesRequested ? "WHAT" : "HOW";
+
     private static string SetOf(Entry entry)
-        => entry.What is { } what ? $": the files of {what.Artifacts.Change.Directory} as {what.Artifacts.Identity}" : string.Empty;
+    {
+        if (entry.What is { } what)
+            return $": the files of {what.Artifacts.Change.Directory} as {what.Artifacts.Identity}";
+
+        return entry.How is { } how ? $": the design files of {how.Artifacts.Change.Directory} as {how.Artifacts.Identity}" : string.Empty;
+    }
 
     internal sealed record Entry(HumanInputKind Kind, int Revision, string Text, ClarificationRequest? Question, WhatProposal? What = null, HowProposal? How = null, Reclassification? Reclassification = null);
 }

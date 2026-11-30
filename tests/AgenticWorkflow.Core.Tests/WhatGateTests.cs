@@ -288,23 +288,23 @@ public sealed class WhatGateTests
     [Fact]
     public void The_decision_surface_is_bounded_refused_never_cut_and_points_only_into_the_set()
     {
-        var decision = new WhatDecision("Which codes retry?", WhatTestData.ProposalPath, "What Changes");
-        var longest = new WhatDecision(new string('c', WhatDecisionSurface.MaxChoiceLength), WhatTestData.ProposalPath);
+        var decision = new SurfaceDecision("Which codes retry?", WhatTestData.ProposalPath, "What Changes");
+        var longest = new SurfaceDecision(new string('c', DecisionSurface.MaxChoiceLength), WhatTestData.ProposalPath);
 
         void Refused(Func<object> build) => Assert.ThrowsAny<ArgumentException>(() => build());
 
-        Refused(() => new WhatDecisionSurface(null, []));
-        Refused(() => new WhatDecisionSurface(null, Enumerable.Repeat(decision, WhatDecisionSurface.MaxDecisions + 1)));
-        Refused(() => new WhatDecisionSurface(new string('s', WhatDecisionSurface.MaxSummaryLength + 1), [decision]));
-        Refused(() => new WhatDecision(new string('c', WhatDecisionSurface.MaxChoiceLength + 1), WhatTestData.ProposalPath));
-        Refused(() => new WhatDecision("ok?", WhatTestData.ProposalPath, new string('h', WhatDecisionSurface.MaxSectionLength + 1)));
-        Refused(() => new WhatDecision(" ", WhatTestData.ProposalPath));
-        Refused(() => new WhatDecision($"bell {(char)7}", WhatTestData.ProposalPath));
-        Refused(() => new WhatDecisionSurface(new string('s', WhatDecisionSurface.MaxSummaryLength), Enumerable.Repeat(longest, WhatDecisionSurface.MaxDecisions)));
-        Refused(() => new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface(null, [new WhatDecision("ok?", WhatTestData.CurrentPath)]), 1));
-        Refused(() => new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface(null, [decision]), 0));
+        Refused(() => new DecisionSurface(null, []));
+        Refused(() => new DecisionSurface(null, Enumerable.Repeat(decision, DecisionSurface.MaxDecisions + 1)));
+        Refused(() => new DecisionSurface(new string('s', DecisionSurface.MaxSummaryLength + 1), [decision]));
+        Refused(() => new SurfaceDecision(new string('c', DecisionSurface.MaxChoiceLength + 1), WhatTestData.ProposalPath));
+        Refused(() => new SurfaceDecision("ok?", WhatTestData.ProposalPath, new string('h', DecisionSurface.MaxSectionLength + 1)));
+        Refused(() => new SurfaceDecision(" ", WhatTestData.ProposalPath));
+        Refused(() => new SurfaceDecision($"bell {(char)7}", WhatTestData.ProposalPath));
+        Refused(() => new DecisionSurface(new string('s', DecisionSurface.MaxSummaryLength), Enumerable.Repeat(longest, DecisionSurface.MaxDecisions)));
+        Refused(() => new WhatProposal(WhatTestData.Set(), new DecisionSurface(null, [new SurfaceDecision("ok?", WhatTestData.CurrentPath)]), 1));
+        Refused(() => new WhatProposal(WhatTestData.Set(), new DecisionSurface(null, [decision]), 0));
 
-        var accepted = new WhatProposal(WhatTestData.Set(), new WhatDecisionSurface("  ", [decision]), 1);
+        var accepted = new WhatProposal(WhatTestData.Set(), new DecisionSurface("  ", [decision]), 1);
         Assert.Null(accepted.Surface.Summary);
     }
 

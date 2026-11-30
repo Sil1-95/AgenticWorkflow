@@ -7,6 +7,7 @@ using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Reviews;
 using AgenticWorkflow.Core.Revisions;
 using AgenticWorkflow.Core.Roles;
+using AgenticWorkflow.Core.Specifications;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Core.Lifecycle;
@@ -41,8 +42,9 @@ public sealed record WorkflowTask
     public bool WhatRequired { get; internal init; }
 
     /// <summary>
-    /// True when the human required, at creation, that the task's implementation strategy (HOW) be approved before anything is implemented. Fixed in the
-    /// first event, independent of <see cref="WhatRequired"/>: nothing later (configuration, the agent) can remove it.
+    /// True when the human required, at creation, that the task's design (HOW) be approved before anything is implemented. Fixed in the first event: nothing
+    /// later (configuration, the agent) can remove it. It is independent of <see cref="WhatRequired"/>: a design needs an authoritative intent, not an
+    /// artifact-backed WHAT.
     /// </summary>
     public bool HowRequired { get; internal init; }
 
@@ -176,8 +178,8 @@ public sealed record WorkflowTask
 
     /// <summary>
     /// Why an approved <paramref name="gate"/> is no longer current, or null while it is (or when it was never approved). Derived from the history alone:
-    /// a reclassification names the gates it invalidated, and an approved HOW is also not current once a WHAT was approved after it (the HOW was derived from the
-    /// WHAT that was then superseded). It is never inferred from the mere existence of a later semantic revision.
+    /// a reclassification names the gates it invalidated, and an approved HOW is also not current once a WHAT is proposed after it, whether that replaces the WHAT
+    /// it was designed against or is the first the task has. It is never inferred from the mere existence of a later semantic revision.
     /// </summary>
     public GateInvalidation? InvalidationOf(Gate gate)
     {
@@ -192,42 +194,31 @@ public sealed record WorkflowTask
             var targeted = (gate.Type == GateType.What && reclassification.Stage == ReclassificationStage.What)
                            || (gate.Type == GateType.How && reclassification.Stage == ReclassificationStage.How);
 
-            return targeted
-                ? new GateInvalidation(gate, GateInvalidationCause.Reclassification, $"New evidence invalidated the {reclassification.StageName}: {reclassification.Reason}", reclassification.Id, null)
-                : new GateInvalidation(
-                    gate,
-                    GateInvalidationCause.DependsOnInvalidatedWhat,
-                    $"The HOW was derived from a WHAT that new evidence invalidated: {reclassification.Reason}",
-                    reclassification.Id,
-                    null);
+            if (targeted)
+                return new GateInvalidation(gate, GateInvalidationCause.Reclassification, $"New evidence invalidated the {reclassification.StageName}: {reclassification.Reason}", reclassification.Id, null);
+
+            var dependency = gate.How?.Artifacts.Basis.What is null
+                ? "The HOW was designed without an approved WHAT, and new evidence put the requirements in question"
+                : "The HOW was derived from a WHAT that new evidence invalidated";
+
+            return new GateInvalidation(gate, GateInvalidationCause.DependsOnInvalidatedWhat, $"{dependency}: {reclassification.Reason}", reclassification.Id, null);
         }
 
-        if (gate.Type == GateType.How && SupersedingWhatOf(gate) is { } superseding)
+        if (gate.How is { } how && LaterWhatThan(gate) is { } superseding)
         {
-            return new GateInvalidation(
-                gate,
-                GateInvalidationCause.DependsOnSupersededWhat,
-                $"The HOW was derived from a WHAT that a later approved WHAT (gate {superseding.Id}) superseded.",
-                null,
-                superseding.Id);
+            var reason = how.Artifacts.Basis.What is null
+                ? $"The HOW was designed without a WHAT, and a WHAT (gate {superseding.Id}) was proposed after it."
+                : $"The HOW was designed against a WHAT that a later WHAT (gate {superseding.Id}) superseded.";
+
+            return new GateInvalidation(gate, GateInvalidationCause.DependsOnSupersededWhat, reason, null, superseding.Id);
         }
 
         return null;
     }
 
-    /// <summary>The first WHAT gate opened after <paramref name="how"/> that was approved, or null: the WHAT that makes the HOW's basis out of date.</summary>
-    private Gate? SupersedingWhatOf(Gate how)
-    {
-        var position = Gates.IndexOf(how);
-
-        for (var i = position + 1; i < Gates.Length; i++)
-        {
-            if (Gates[i].Type == GateType.What && DecisionFor(Gates[i].Id) is { Action: GateAction.Approve })
-                return Gates[i];
-        }
-
-        return null;
-    }
+    /// <summary>The latest WHAT gate, when it was opened after <paramref name="how"/>: the WHAT that makes the HOW's basis out of date.</summary>
+    private Gate? LaterWhatThan(Gate how)
+        => LatestWhatGate is { } latest && Gates.IndexOf(latest) > Gates.IndexOf(how) ? latest : null;
 
     /// <summary>True when a reclassification added or reopened the WHAT stage. Together with <see cref="WhatRequired"/> it can only grow: no event lowers either.</summary>
     public bool WhatEscalated => Reclassifications.Any(r => r.Stage == ReclassificationStage.What);
@@ -235,7 +226,7 @@ public sealed record WorkflowTask
     /// <summary>True when a reclassification added or reopened the HOW stage. See <see cref="WhatEscalated"/>.</summary>
     public bool HowEscalated => Reclassifications.Any(r => r.Stage == ReclassificationStage.How);
 
-    /// <summary>True when this task has a WHAT stage: one was required, new evidence opened one, or one was proposed.</summary>
+    /// <summary>True when this task has a WHAT stage: one was required, new evidence opened one, or one was proposed. A HOW stage gives it none.</summary>
     public bool HasWhatStage => WhatRequired || WhatEscalated || LatestWhatGate is not null;
 
     /// <summary>The most recent WHAT gate opened, whatever its status; null if the WHAT stage never opened.</summary>
@@ -247,26 +238,64 @@ public sealed record WorkflowTask
     /// <summary>The approved WHAT while it stands, or null. Whether the project files still say it is for whoever observes them.</summary>
     public WhatProposal? ApprovedWhat => WhatApproved ? LatestWhatGate!.What : null;
 
-    /// <summary>
-    /// True when the WHAT stage asks nothing more before implementation: its latest proposal is approved, or it was neither required nor ever opened. A stage the
-    /// agent opened (without the human requiring it) stays unsatisfied until its latest proposal is approved.
-    /// </summary>
-    public bool WhatSatisfied => WhatApproved || (!WhatRequired && !WhatEscalated && LatestWhatGate is null);
+    /// <summary>The exact approved WHAT while it stands, as what is designed against it depends on it, or null.</summary>
+    public WhatBasis? ApprovedWhatBasis
+        => ApprovedWhat is { } what && ApprovalRevisionOf(LatestWhatGate!) is { } revision
+            ? new WhatBasis(LatestWhatGate!.Id, revision.Id, what.Artifacts.Identity)
+            : null;
 
-    /// <summary>The most recent HOW gate opened, whatever its status; null if the HOW stage never opened.</summary>
+    /// <summary>
+    /// What a design made now is made against: the current semantic revision and, where the task has a WHAT stage, its exact approved WHAT. Null while that stage
+    /// is not approved, when no design can be offered.
+    /// </summary>
+    public HowBasis? CurrentHowBasis
+    {
+        get
+        {
+            if (!HasWhatStage)
+                return new HowBasis(CurrentSemanticRevisionId);
+
+            return ApprovedWhatBasis is { } what ? new HowBasis(CurrentSemanticRevisionId, what) : null;
+        }
+    }
+
+    /// <summary>The WHAT <paramref name="how"/> was designed against, as its gate offered it, or null when it was designed without one.</summary>
+    public WhatProposal? WhatDesignedAgainst(HowProposal how)
+    {
+        ArgumentNullException.ThrowIfNull(how);
+
+        return how.Artifacts.Basis.What is { } basis ? Gates.First(g => g.Id == basis.Gate).What : null;
+    }
+
+    /// <summary>
+    /// True when the WHAT stage asks nothing more before implementation: its latest proposal is approved, or the task has no WHAT stage. A stage the agent opened
+    /// (without the human requiring it) stays unsatisfied until its latest proposal is approved.
+    /// </summary>
+    public bool WhatSatisfied => WhatApproved || !HasWhatStage;
+
+    /// <summary>True when this task has a HOW stage: one was required, or new evidence opened one. A HOW proposal does neither.</summary>
+    public bool HasHowStage => HowRequired || HowEscalated;
+
+    /// <summary>The most recent HOW gate opened, whatever its status; null if no HOW was proposed.</summary>
     public Gate? LatestHowGate => Gates.LastOrDefault(g => g.Type == GateType.How);
 
-    /// <summary>True when the most recent HOW gate was approved. A later request for changes, or a newer proposal, makes it false again until that one is approved.</summary>
+    /// <summary>
+    /// True when the most recent HOW gate was approved and the intent it was designed against still stands (see <see cref="InvalidationOf"/>). A later request for
+    /// changes, or a newer proposal, makes it false again until that one is approved.
+    /// </summary>
     public bool HowApproved => LatestHowGate is { } gate && StatusOf(gate) == GateStatus.Approved;
 
+    /// <summary>The approved HOW while it stands, or null. Whether the project files still say it is for whoever observes them.</summary>
+    public HowProposal? ApprovedHow => HowApproved ? LatestHowGate!.How : null;
+
     /// <summary>The HOW stage's counterpart of <see cref="WhatSatisfied"/>.</summary>
-    public bool HowSatisfied => HowApproved || (!HowRequired && !HowEscalated && LatestHowGate is null);
+    public bool HowSatisfied => HowApproved || !HasHowStage;
 
     /// <summary>
     /// Whether implementation may exist yet. False while any pre-execution stage is unsatisfied: the WHAT or the HOW was required and not approved, or was opened
     /// (by the agent or the human's requirement) and its latest proposal is not approved. This is the stop-before-implementation invariant: no implementation
-    /// revision, and therefore no verification, gate or completion, can be recorded while it is false. The stages are independent: requiring one never
-    /// implies the other.
+    /// revision, and therefore no verification, gate or completion, can be recorded while it is false. The stages are independent; where a task has both, its HOW is
+    /// designed only against the approved WHAT.
     /// </summary>
     public bool MayImplement => WhatSatisfied && HowSatisfied;
 
@@ -576,6 +605,7 @@ public sealed record WorkflowTask
     public bool IsCurrent(Gate gate)
         => gate.SemanticRevisionId == CurrentSemanticRevisionId
            && InvalidationOf(gate) is null
+           && (gate.How is null || DecisionFor(gate.Id) is not null || gate.How.Artifacts.Basis == CurrentHowBasis)
            && (gate.Type is GateType.Clarify or GateType.What or GateType.How
                || (gate.ImplementationRevisionId == CurrentImplementationRevisionId
                    && CurrentVerification is { } verification
@@ -622,6 +652,10 @@ public sealed record WorkflowTask
     /// work, preserved, not approved and not an implementation revision.
     /// </summary>
     public bool HasProvisionalWork => ActiveReclassification is { ProvisionalWork: true };
+
+    /// <summary>The semantic revision the approval of <paramref name="gate"/> created: the one that descends from the revision it was proposed under.</summary>
+    private SemanticRevision? ApprovalRevisionOf(Gate gate)
+        => SemanticRevisions.FirstOrDefault(r => r.ParentId == gate.SemanticRevisionId && r.Kind == SemanticChangeKind.HumanWhatApproval);
 
     private int OrdinalOf(SemanticRevisionId id)
         => SemanticRevisions.First(r => r.Id == id).Ordinal;

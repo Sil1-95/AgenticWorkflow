@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <Compile Include="..\AgenticWorkflow.Core.Tests\WhatTestData.cs" Link="WhatTestData.cs" />
+    <Compile Include="..\AgenticWorkflow.Core.Tests\HowTestData.cs" Link="HowTestData.cs" />
   </ItemGroup>
 
   <ItemGroup>

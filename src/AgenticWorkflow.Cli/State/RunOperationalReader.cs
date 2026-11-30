@@ -43,7 +43,8 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
             LastProcess = outcome is null ? null : LastProcess(task, outcome),
             WorkingTree = await ReadWorkingTreeAsync(task, metadata, unavailable, cancellationToken).ConfigureAwait(false),
             ContinuationBaselineRecorded = ReadBaseline(runId, task),
-            WhatFiles = await ReadWhatFilesAsync(task, metadata, cancellationToken).ConfigureAwait(false),
+            WhatFiles = await ReadFilesAsync(task, GateType.What, metadata, cancellationToken).ConfigureAwait(false),
+            HowFiles = await ReadFilesAsync(task, GateType.How, metadata, cancellationToken).ConfigureAwait(false),
             Unavailable = unavailable,
         };
     }
@@ -115,24 +116,15 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
         }
     }
 
-    /// <summary>
-    /// The WHAT gate whose files the project's are worth comparing with: the one awaiting a decision, else the approved one while it stands. None once the task is over.
-    /// </summary>
-    public static Gate? ComparedWhatGate(WorkflowTask task)
-        => task.IsTerminal ? null
-            : task.PendingGate is { Type: GateType.What } pending ? pending
-            : task.ApprovedWhat is null ? null
-            : task.LatestWhatGate;
-
-    /// <summary>The same comparison an approval, an ACCEPT and every turn that relies on the WHAT make: the files the gate named against the project's files now.</summary>
-    private async Task<WhatFilesView?> ReadWhatFilesAsync(WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
+    /// <summary>The same comparison an approval, an ACCEPT and every turn that relies on a WHAT or HOW make: the files the gate named against the project's files now.</summary>
+    private async Task<SpecificationFilesView?> ReadFilesAsync(WorkflowTask task, GateType stage, RunMetadata? metadata, CancellationToken cancellationToken)
     {
-        if (ComparedWhatGate(task) is not { } gate || metadata is null)
+        if (SpecificationCurrency.ComparedGate(task, stage) is not { } gate || metadata is null)
             return null;
 
-        var currency = await WhatCurrency.ObserveAsync(services.SpecificationDocuments, metadata.Workspace, gate.What!.Artifacts, cancellationToken).ConfigureAwait(false);
+        var currency = await SpecificationCurrency.ObserveAsync(services.SpecificationDocuments, metadata.Workspace, task, gate, cancellationToken).ConfigureAwait(false);
 
-        return new WhatFilesView { GateId = gate.Id.Value, Status = currency.Status, Differences = [.. currency.Differences] };
+        return new SpecificationFilesView { GateId = gate.Id.Value, Status = currency.Status, Differences = [.. currency.Differences] };
     }
 
     private bool? ReadBaseline(TaskId runId, WorkflowTask task)

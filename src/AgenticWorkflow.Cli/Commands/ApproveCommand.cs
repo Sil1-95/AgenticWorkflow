@@ -65,7 +65,7 @@ internal sealed class ApproveCommand(CliServices services)
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         // Is this the run's open, current proposal? (Reads only; the same check is made again atomically when the approval is recorded.)
         if (how)
-            await How(tasks).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
+            await How(tasks, store).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
         else
             await What(tasks, store).RequireApprovableAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
 
@@ -73,9 +73,10 @@ internal sealed class ApproveCommand(CliServices services)
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
 
-        // A HOW rests on the approved WHAT: refused before the workspace is asked anything more, so files that cannot be read are said to be just that.
+        // A HOW rests on its own files and on any approved WHAT: refused before the workspace is asked anything more, so files that cannot be read are said to be
+        // just that.
         if (how)
-            await How(tasks).RequireStandingWhatAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false);
+            await How(tasks, store).RequireStandingFilesAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false);
 
         // The workspace baseline recorded when the agent proposed (before the gate was opened): the work that follows is judged against the state before the
         // agent worked, and a fresh capture would absorb whatever changed since.
@@ -100,7 +101,7 @@ internal sealed class ApproveCommand(CliServices services)
         {
             // ---- the approval: gate closed as approved, RUNNING, new semantic revision (one atomic append) ------------------------
             var outcome = how
-                ? await How(tasks).ApproveAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false)
+                ? await How(tasks, store).ApproveAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false)
                 : await What(tasks, store).ApproveAsync(runId, gateId, settings.Workspace, cancellationToken).ConfigureAwait(false);
             var contentHash = how ? outcome.Gate.How!.ContentHash : outcome.Gate.What!.ContentHash;
 
@@ -123,9 +124,9 @@ internal sealed class ApproveCommand(CliServices services)
         }
     }
 
-    private WhatService What(WorkflowTaskService tasks, RunStore store) => new(tasks, services.SpecificationDocuments, new RunWhatSnapshotStore(store));
+    private WhatService What(WorkflowTaskService tasks, RunStore store) => new(tasks, services.SpecificationDocuments, new RunSpecificationSnapshotStore(store));
 
-    private HowService How(WorkflowTaskService tasks) => new(tasks, services.SpecificationDocuments);
+    private HowService How(WorkflowTaskService tasks, RunStore store) => new(tasks, services.SpecificationDocuments, new RunSpecificationSnapshotStore(store));
 
     private static IDisposable TryAcquireLiveLock(RunStore store, TaskId runId)
     {

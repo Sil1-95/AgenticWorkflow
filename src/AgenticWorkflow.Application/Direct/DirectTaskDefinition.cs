@@ -192,7 +192,7 @@ public sealed record DirectTaskDefinition
 
     /// <summary>
     /// The place reserved for the task's specification artifacts, or null when the caller names none. Naming a layout with an active change is the caller's explicit
-    /// selection of specification authoring, and it takes effect only once the task has a WHAT stage (<see cref="SpecificationFor"/>): while implementation is then
+    /// selection of specification authoring, and it takes effect only once the task has a WHAT or a HOW stage (<see cref="SpecificationFor"/>): while implementation is then
     /// not yet permitted, the Primary may write that change's artifacts and nothing else (<see cref="WriteAuthority.SpecificationAuthoring"/>). An
     /// <c>openspec</c> directory in the workspace selects nothing.
     /// </summary>
@@ -204,7 +204,7 @@ public sealed record DirectTaskDefinition
             : value;
     }
 
-    /// <summary>The layout in force for <paramref name="task"/>, or null while it has no WHAT stage or none was named.</summary>
+    /// <summary>The layout in force for <paramref name="task"/>, or null while it has neither a WHAT nor a HOW stage or none was named.</summary>
     public SpecificationLayout? SpecificationFor(WorkflowTask task) => Specification?.InForceFor(task);
 
     /// <summary>

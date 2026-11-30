@@ -2,25 +2,26 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Identity;
 
 namespace AgenticWorkflow.Cli.State;
 
 /// <summary>
-/// The unjudged turn as persisted: the workspace before it, path by path, and whether the approved WHAT was then the controller's. Like a continuation baseline it
-/// holds file paths, digests and the names of a specification layout only.
+/// The unjudged turn as persisted: the workspace before it, path by path, and what of the specification was then approved and so the controller's. Like a
+/// continuation baseline it holds file paths, digests and the names of a specification layout only.
 /// </summary>
 internal sealed record UnjudgedTurnRecord(
     [property: JsonPropertyName("turnVersion")] int TurnVersion,
     [property: JsonPropertyName("runId")] string RunId,
-    [property: JsonPropertyName("keepsApprovedWhat")] bool KeepsApprovedWhat,
+    [property: JsonPropertyName("approved"), JsonConverter(typeof(JsonStringEnumConverter<ApprovedSpecification>))] ApprovedSpecification? Approved,
     [property: JsonPropertyName("baseIdentity")] string BaseIdentity,
     [property: JsonPropertyName("fingerprint")] string Fingerprint,
     [property: JsonPropertyName("pathDigests")] Dictionary<string, string> PathDigests,
     [property: JsonPropertyName("specification")] SpecificationBaselineRecord Specification,
     [property: JsonPropertyName("recordedAt")] DateTimeOffset RecordedAt)
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 }
 
 /// <summary>
@@ -43,7 +44,7 @@ internal sealed class RunUnjudgedTurnStore(RunStore store, IClock clock) : IUnju
         var record = new UnjudgedTurnRecord(
             UnjudgedTurnRecord.CurrentVersion,
             task.ToString(),
-            turn.KeepsApprovedWhat,
+            turn.Approved,
             turn.Before.BaseIdentity,
             turn.Before.Fingerprint.Value,
             new Dictionary<string, string>(turn.Before.PathDigests, StringComparer.Ordinal),
@@ -77,7 +78,13 @@ internal sealed class RunUnjudgedTurnStore(RunStore store, IClock clock) : IUnju
 
             var (before, problem) = ContinuationBaselineStore.Restore(record.BaseIdentity, record.Fingerprint, record.PathDigests, record.Specification);
 
-            return before is null ? throw Untrusted(problem!) : new UnjudgedTurn(before, record.KeepsApprovedWhat);
+            if (before is null)
+                throw Untrusted(problem!);
+
+            // Never read as "nothing was approved": that would narrow what was the controller's.
+            return record.Approved is { } approved && approved.IsKnown()
+                ? new UnjudgedTurn(before, approved)
+                : throw Untrusted("does not say what was approved");
         }
         catch (Exception e) when (e is JsonException or NotSupportedException or ArgumentException)
         {

@@ -244,7 +244,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.AwaitingHow:
-                text.AppendLine("The agent proposed the HOW of the task, the implementation strategy it intends to follow. Nothing was implemented, verified or completed: the proposal needs your decision first.");
+                text.AppendLine("The agent proposed the HOW of the task, the design it intends to implement. Nothing was implemented, verified or completed: the proposal needs your decision first.");
                 text.AppendLine("The proposal is durable. It does not need the agent session (which has ended; its conversation is kept) and can be decided from any later aw process.");
                 text.AppendLine();
                 break;
@@ -255,7 +255,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.SpecificationViolation:
-                text.AppendLine("The agent changed current specifications or the files of the approved WHAT, which only the controller may change, so the run stopped. No implementation was recorded for that turn.");
+                text.AppendLine("The agent changed current specifications or the files of the approved WHAT or HOW, which only the controller may change, so the run stopped. No implementation was recorded for that turn.");
                 text.AppendLine();
                 break;
 
@@ -396,8 +396,19 @@ internal static class RunReportRenderer
 
         text.AppendLine($"{indent}Proposed WHAT (semantic revision {semantic.Ordinal}, agent turn {proposal.Turn}, content {Format.ShortFingerprint(proposal.ContentHash)}):");
         text.AppendLine($"{indent}  Change: {proposal.Artifacts.Change.Directory}");
+        AppendSurface(text, proposal.Surface, indent);
+        text.AppendLine($"{indent}  Specification files an approval binds (the specification itself):");
 
-        if (proposal.Surface.Summary is { } summary)
+        foreach (var artifact in proposal.Artifacts.Artifacts)
+            text.AppendLine($"{indent}    {Format.Printable(artifact.Path)} ({WhatRole(artifact.Role)})");
+
+        AppendProposalFooter(text, gate, indent);
+    }
+
+    /// <summary>The decision surface of a WHAT or HOW proposal: what the agent says the change is about, and the decisions that are the person's.</summary>
+    private static void AppendSurface(StringBuilder text, DecisionSurface surface, string indent)
+    {
+        if (surface.Summary is { } summary)
         {
             text.AppendLine($"{indent}  Summary:");
             text.AppendLine(Format.Block(summary, indent + "    "));
@@ -405,25 +416,29 @@ internal static class RunReportRenderer
 
         text.AppendLine($"{indent}  Decisions for you:");
 
-        foreach (var decision in proposal.Surface.Decisions)
+        foreach (var decision in surface.Decisions)
         {
             text.AppendLine(Format.Block(decision.Choice, indent + "    "));
             text.AppendLine($"{indent}      stated in {Format.Printable(decision.Artifact)}{(decision.Section is { } section ? $", {Format.Printable(section)}" : string.Empty)}");
         }
+    }
 
-        text.AppendLine($"{indent}  Specification files an approval binds (the specification itself):");
-
-        foreach (var artifact in proposal.Artifacts.Artifacts)
-            text.AppendLine($"{indent}    {Format.Printable(artifact.Path)} ({WhatRole(artifact.Role)})");
-
+    private static void AppendProposalFooter(StringBuilder text, Gate gate, string indent)
+    {
         text.AppendLine($"{indent}Read them: aw spec show {gate.TaskId} --gate {gate.Id} --all");
         text.AppendLine($"{indent}Proposal id: {gate.Id}");
     }
 
     /// <summary>One line that says which WHAT this is.</summary>
     public static string WhatLine(WhatProposal proposal)
-        => $"{proposal.Artifacts.Change.Directory} (content {Format.ShortFingerprint(proposal.ContentHash)}): "
-           + Format.Bounded(proposal.Surface.Summary ?? proposal.Surface.Decisions[0].Choice, 200);
+        => Line(proposal.Artifacts.Change, proposal.ContentHash, proposal.Surface);
+
+    /// <summary>One line that says which HOW this is.</summary>
+    public static string HowLine(HowProposal proposal)
+        => Line(proposal.Artifacts.Change, proposal.ContentHash, proposal.Surface);
+
+    private static string Line(SpecificationChange change, string contentHash, DecisionSurface surface)
+        => $"{change.Directory} (content {Format.ShortFingerprint(contentHash)}): {Format.Bounded(surface.Summary ?? surface.Decisions[0].Choice, 200)}";
 
     /// <summary>What a file of a WHAT set is, in words.</summary>
     public static string WhatRole(WhatArtifactRole role) => role switch
@@ -435,9 +450,18 @@ internal static class RunReportRenderer
         _ => throw new ArgumentOutOfRangeException(nameof(role), role, "Unknown WHAT artifact role."),
     };
 
+    /// <summary>What a file of a HOW set is, in words.</summary>
+    public static string HowRole(HowArtifactRole role) => role switch
+    {
+        HowArtifactRole.CurrentHow => "current design",
+        HowArtifactRole.ChangeHow => "change design",
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, "Unknown HOW artifact role."),
+    };
+
     /// <summary>
-    /// The HOW proposal as a person reviews it: every section it carries, why a decision on it is warranted, the semantic revision it binds and its content
-    /// hash. Entirely from the replayed stream; shared with <c>aw status</c>.
+    /// The HOW proposal as a person reviews it: what it was designed against, the decisions that are theirs, where the design states each, the files an
+    /// approval binds, the semantic revision and the content hash. Entirely from the replayed stream (the files' text is read with <c>aw spec show</c>); shared
+    /// with <c>aw status</c>.
     /// </summary>
     public static void AppendHow(StringBuilder text, WorkflowTask task, Gate gate, string indent)
     {
@@ -445,15 +469,32 @@ internal static class RunReportRenderer
         var semantic = task.SemanticRevisions.First(r => r.Id == gate.SemanticRevisionId);
 
         text.AppendLine($"{indent}Proposed HOW (semantic revision {semantic.Ordinal}, agent turn {proposal.Turn}, content {Format.ShortFingerprint(proposal.ContentHash)}):");
+        text.AppendLine($"{indent}  Change: {proposal.Artifacts.Change.Directory}");
+        text.AppendLine($"{indent}  {DesignedAgainst(task, proposal.Artifacts.Basis)}");
+        AppendSurface(text, proposal.Surface, indent);
+        text.AppendLine($"{indent}  Design files an approval binds (the design itself):");
 
-        foreach (var (name, body) in proposal.Sections())
+        foreach (var artifact in proposal.Artifacts.Artifacts)
+            text.AppendLine($"{indent}    {Format.Printable(artifact.Path)} ({HowRole(artifact.Role)})");
+
+        AppendProposalFooter(text, gate, indent);
+    }
+
+    /// <summary>What a design was made against: an approved WHAT, or else the task's intent at a semantic revision.</summary>
+    private static string DesignedAgainst(WorkflowTask task, HowBasis basis)
+    {
+        int Ordinal(SemanticRevisionId id) => task.SemanticRevisions.First(r => r.Id == id).Ordinal;
+
+        if (basis.What is { } what)
         {
-            text.AppendLine($"{indent}  {name}:");
-            text.AppendLine(Format.Block(body, indent + "    "));
+            var superseded = task.ApprovedWhatBasis == what ? string.Empty : "; that WHAT is NO LONGER the approved one";
+
+            return $"Designed against the approved WHAT: gate {what.Gate} (semantic revision {Ordinal(what.Revision)}, {Format.ShortFingerprint(what.Set.Value)}){superseded}";
         }
 
-        text.AppendLine($"{indent}Why approval is warranted: {Format.Bounded(proposal.Rationale, HowProposal.MaxRationaleLength)}");
-        text.AppendLine($"{indent}Proposal id: {gate.Id}");
+        var since = task.HasWhatStage ? "; the task has had a WHAT stage since, which this design was not made against" : string.Empty;
+
+        return $"Designed against semantic intent revision {Ordinal(basis.Intent)} ({basis.Intent}), without a WHAT specification{since}";
     }
 
     private static void AppendReclassificationIfAny(StringBuilder text, WorkflowTask task)
@@ -483,7 +524,7 @@ internal static class RunReportRenderer
         text.AppendLine($"{indent}  evidence reported by the agent: {Format.Bounded(latest.Evidence, Reclassification.MaxEvidenceLength)}");
         text.AppendLine($"{indent}  agent's reason: {Format.Bounded(latest.Reason, Reclassification.MaxReasonLength)}");
         text.AppendLine(latest.Stage == ReclassificationStage.How
-            ? $"{indent}  rerouted to: HOW (the WHAT remains valid)"
+            ? $"{indent}  rerouted to: HOW{(task.HasWhatStage ? " (the WHAT remains valid)" : string.Empty)}"
             : $"{indent}  rerouted to: WHAT (the earliest invalid stage; the HOW is asked for again after it)");
 
         if (latest.InvalidatedGates.IsEmpty)

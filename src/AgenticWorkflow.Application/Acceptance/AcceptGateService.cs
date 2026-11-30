@@ -41,7 +41,10 @@ public enum GateRefusal
     WhatChanged,
 
     /// <summary>The preserved copy of the offered specification files is missing or damaged, so what was offered could not be shown again.</summary>
-    WhatSnapshotUnavailable,
+    SnapshotUnavailable,
+
+    /// <summary>The design files no longer say what the HOW gate offered, or what was approved.</summary>
+    HowChanged,
 
     /// <summary>
     /// The run's recorded agent conversation is corrupt or belongs to another run, profile or runtime. Continuing would mean either resuming something that
@@ -64,8 +67,8 @@ public sealed record GateOutcome(Gate Gate, TaskChange Change);
 /// working tree), so it is usable from any later process: the gate does not need the agent session that produced the work.
 /// <para>
 /// Every decision is an explicit structured action on a named (or the only open) gate. No text is interpreted as a decision. ACCEPT is
-/// refused unless the gate is the open one, still current (semantic revision, implementation revision and verification), the approved WHAT (if any) still
-/// matches the project files, and the working tree is still exactly the implementation state the gate binds; the controller then records the acceptance and completion in one atomic append, with no
+/// refused unless the gate is the open one, still current (semantic revision, implementation revision and verification), the approved WHAT and HOW (if any) still
+/// match the project files, and the working tree is still exactly the implementation state the gate binds; the controller then records the acceptance and completion in one atomic append, with no
 /// agent or model involved. REQUEST CHANGES and cancel only close the gate and are allowed for any open gate, stale or not.
 /// </para>
 /// </summary>
@@ -101,12 +104,12 @@ public sealed class AcceptGateService
         }
 
         // A result is only accepted against the requirement that was approved: the files that state it must still say the same.
-        await ApprovedWhatRequirement.RequireAsync(
+        await ApprovedSpecificationRequirement.RequireAsync(
             _workspace as ISpecificationDocumentReader,
             snapshot.Task,
             workspacePath,
             $"gate {gate.Id} cannot be accepted",
-            "request changes to continue, which asks for the WHAT to be approved again",
+            stage => $"request changes to continue, which asks for the {stage} to be approved again",
             cancellationToken).ConfigureAwait(false);
         await RequireUnchangedWorkspaceAsync(snapshot.Task, gate, workspacePath, cancellationToken).ConfigureAwait(false);
 

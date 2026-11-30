@@ -783,9 +783,10 @@ internal static class TaskProjection
     }
 
     /// <summary>
-    /// A HOW gate may open on any RUNNING task whose WHAT stage is satisfied: the strategy is proposed over an intent that is already settled (approved, or never
-    /// subject to approval), never over one still awaiting its decision or its revision. It binds only the semantic revision it was proposed under and its
-    /// proposal, so a proposal made before the WHAT was approved cannot become current afterwards. Opening one makes the HOW stage unsatisfied until it is approved.
+    /// A HOW gate may open on a RUNNING task that has a HOW stage, and only for a design made against what stands now (<see cref="WorkflowTask.CurrentHowBasis"/>):
+    /// the current semantic revision and, where the task has a WHAT stage, exactly its approved WHAT, in the same change. A design is never proposed over a WHAT
+    /// still awaiting its decision or its revision, and one made against another intent cannot become current. Opening one makes the HOW stage unsatisfied until
+    /// it is approved.
     /// </summary>
     private static WorkflowTask ApplyHowGateOpened(WorkflowTask current, EventEnvelope envelope, Gate gate)
     {
@@ -793,9 +794,25 @@ internal static class TaskProjection
             throw new InvalidRevisionReferenceException(
                 $"Gate {gate.Id} binds semantic revision {gate.SemanticRevisionId}, but the current revision is {current.CurrentSemanticRevisionId}.");
 
-        if (!current.WhatSatisfied)
+        if (!current.HasHowStage)
+            throw new InvalidGateException($"Gate {gate.Id} cannot open: the task has no HOW stage; one is required at creation or opened by a reclassification, never by a proposal.");
+
+        if (current.CurrentHowBasis is not { } standing)
             throw new InvalidGateException(
-                $"Gate {gate.Id} cannot open: the HOW is proposed only once the WHAT stage is satisfied, and the task's WHAT is {(current.LatestWhatGate is null ? "required but was never proposed" : "not approved")}.");
+                $"Gate {gate.Id} cannot open: where a task has a WHAT stage its HOW is designed against the approved WHAT, and the task's WHAT is {(current.LatestWhatGate is null ? "required but was never proposed" : "not approved")}.");
+
+        var artifacts = gate.How!.Artifacts;
+
+        if (artifacts.Basis.Intent != standing.Intent)
+            throw new InvalidGateException(
+                $"Gate {gate.Id} cannot open: the HOW was designed against semantic revision {artifacts.Basis.Intent}, not against the current revision {standing.Intent}.");
+
+        if (standing.What is null && artifacts.Basis.What is not null)
+            throw new InvalidGateException($"Gate {gate.Id} cannot open: the HOW names an approved WHAT, and none is in force for this task.");
+
+        if (artifacts.Basis.What != standing.What || (current.ApprovedWhat is { } what && artifacts.Change != what.Artifacts.Change))
+            throw new InvalidGateException(
+                $"Gate {gate.Id} cannot open: the HOW was not designed against the approved WHAT of this task (gate {current.LatestWhatGate!.Id}, change '{current.ApprovedWhat!.Artifacts.Change}').");
 
         RequireStampedAtEnvelope(envelope, gate.OpenedAt, "gate");
 

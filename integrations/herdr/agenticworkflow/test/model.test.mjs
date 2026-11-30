@@ -159,7 +159,7 @@ test("WHAT and HOW panels: approve, request changes, abort, with the proposal co
   assert.deepEqual(w.actions.map((a) => a.id), ["approve", "request_changes", "abort"]);
   assert.ok(w.content.some((c) => c.heading === "Decisions"));
   const h = decisionPanel(howTask());
-  assert.ok(h.content.some((c) => c.heading === "Strategy"));
+  assert.ok(h.content.some((c) => c.heading === "Decisions"));
   assert.equal(h.title, "Decide the HOW");
 });
 

@@ -94,6 +94,9 @@ public sealed class WhatArtifactTests
         var rig = new Rig { H = h, Signals = new TurnSignals(h.Runtime), Conversations = new FakeConversationRuntime(h.Runtime) };
         rig.Baselines.Observe(h);
 
+        if (how)
+            HowFixtures.Write(h.Workspace);
+
         if (what)
         {
             WhatFixtures.Seed(h.Workspace);
@@ -338,7 +341,7 @@ public sealed class WhatArtifactTests
         else
             rig.H.Snapshots.Kept.Remove(digest);
 
-        Assert.Equal(GateRefusal.WhatSnapshotUnavailable, (await rig.ApprovalRefusedAsync()).Reason);
+        Assert.Equal(GateRefusal.SnapshotUnavailable, (await rig.ApprovalRefusedAsync()).Reason);
         Assert.Empty((await rig.LoadAsync()).GateDecisions);
     }
 
@@ -617,7 +620,7 @@ public sealed class WhatArtifactTests
         var rig = await NewRigAsync(how: true);
         var h = rig.H;
         rig.Signals.OnTurn(1, WhatFixtures.Signal());
-        rig.Signals.OnTurn(2, new AgentHowSignal("Rename in place.", "The greeting.", null, null, "Callers follow.", null, "Two are plausible."));
+        rig.Signals.OnTurn(2, HowFixtures.Signal());
         rig.Signals.OnTurn(3, WhatFixtures.Signal());
         h.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         await rig.RunAsync();
@@ -640,7 +643,7 @@ public sealed class WhatArtifactTests
         var rig = await NewRigAsync(how: true);
         var h = rig.H;
         rig.Signals.OnTurn(1, WhatFixtures.Signal());
-        rig.Signals.OnTurn(2, new AgentHowSignal("Rename in place.", "The greeting.", null, null, "Callers follow.", null, "Two are plausible."));
+        rig.Signals.OnTurn(2, HowFixtures.Signal());
         h.Runtime.Enqueue(DirectHarness.DoesNothing(), DirectHarness.DoesNothing());
         await rig.RunAsync();
         await rig.ApproveAsync();
@@ -852,7 +855,7 @@ public sealed class WhatArtifactTests
     {
         var elsewhere = new SpecificationLayout(root, change ?? WhatFixtures.Layout.ActiveChange);
         var (rig, before) = await InterruptedImplementationAsync(currentTruth ? OtherSpec : WhatFixtures.Delta, elsewhere);
-        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(before, keepsApprovedWhat: true);
+        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(before, ApprovedSpecification.What);
 
         await AssertUntrustedAsync(rig);
     }
@@ -861,7 +864,7 @@ public sealed class WhatArtifactTests
     public async Task A_kept_turn_that_leaves_the_approved_WHAT_unprotected_is_not_trusted()
     {
         var (rig, before) = await InterruptedImplementationAsync(WhatFixtures.Delta, WhatFixtures.Layout);
-        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(before, keepsApprovedWhat: false);
+        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(before, ApprovedSpecification.Nothing);
 
         await AssertUntrustedAsync(rig);
     }
@@ -874,7 +877,7 @@ public sealed class WhatArtifactTests
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         await rig.RunAsync();
         rig.H.Runtime.OnWait = null;
-        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(rig.H.UnjudgedTurns.Kept!.Before, keepsApprovedWhat: true);
+        rig.H.UnjudgedTurns.Kept = new UnjudgedTurn(rig.H.UnjudgedTurns.Kept!.Before, ApprovedSpecification.What);
 
         await AssertUntrustedAsync(rig, rig.Baselines.Original[^1].Baseline);
     }

@@ -15,7 +15,7 @@ export const binding = (role, profile, harness, model = null, reasoning = null) 
 
 export function task(overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     taskId: TASK_ID,
     intent: "Add a retry to the uploader",
     createdAt: "2026-01-01T10:00:00Z",
@@ -47,7 +47,7 @@ export function task(overrides = {}) {
     recovery: null,
     bindings: [binding("primary", "claude-default", "claude-code")],
     missingBindings: [],
-    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/.aw/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, whatFiles: null, unavailable: [] },
+    operational: { project: { workspace: "C:/Projects/uploader", configPath: "C:/Projects/uploader/.aw/agenticworkflow.json", configSha256: "x", runCreatedAt: "2026-01-01T10:00:00Z" }, liveness: "live", nativeInteraction: null, nativeConversation: null, lastProcess: null, workingTree: "unchanged", continuationBaselineRecorded: null, whatFiles: null, howFiles: null, unavailable: [] },
     ...overrides,
   };
 }
@@ -91,7 +91,26 @@ export const WHAT = {
   contentHash: "hash-what-1",
   turn: 1,
 };
-export const HOW = { strategy: "Wrap the call in a retry loop", components: "Uploader", dataAndControlFlow: null, compatibility: null, risksAndTradeoffs: "latency", verificationApproach: null, rationale: "simple", contentHash: "hash-how-1", turn: 1 };
+export const WHAT_GATE = "eeeeeeee-0000-4000-8000-000000000005";
+export const HOW = {
+  root: "openspec",
+  change: "aw-1",
+  identity: "how-sha256:def",
+  intentSemanticRevisionId: SEM,
+  intentSemanticOrdinal: 1,
+  whatBasis: { gateId: WHAT_GATE, semanticRevisionId: SEM, identity: WHAT.identity },
+  artifacts: [
+    { path: "openspec/changes/aw-1/design.md", role: "change_how", textDigest: "text-sha256:h", bytesDigest: "sha256:h" },
+    { path: "openspec/specs/uploader/design.md", role: "current_how", textDigest: "text-sha256:c", bytesDigest: "sha256:c" },
+  ],
+  summary: "Retry in the uploader",
+  decisions: [{ choice: "Back off exponentially?", artifact: "openspec/changes/aw-1/design.md", section: "Approach" }],
+  contentHash: "hash-how-1",
+  turn: 2,
+};
+
+/** The approved WHAT a design belongs to. */
+export const approvedWhatGate = (o = {}) => gateBase("what", { id: WHAT_GATE, status: "approved", what: WHAT, ...o });
 
 export const whatTask = (o = {}) =>
   task({
@@ -108,7 +127,7 @@ export const howTask = (o = {}) =>
     state: "awaiting_human",
     stage: "how",
     stageReason: "awaiting_human_approval",
-    gates: [gateBase("how", { how: HOW })],
+    gates: [approvedWhatGate(), gateBase("how", { how: HOW })],
     pendingRequest: { kind: "how_approval", gateId: GATE, gateType: "how", isCurrent: true, allowedActions: ["approve", "request_changes", "abort"] },
     ...o,
   });

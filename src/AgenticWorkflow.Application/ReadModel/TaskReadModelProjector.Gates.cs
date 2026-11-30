@@ -40,20 +40,7 @@ public static partial class TaskReadModelProjector
                 ? new ClarificationView { Question = asked.Question, Reason = asked.Reason, Turn = asked.Turn }
                 : null,
             What = gate.What is { } what ? What(what) : null,
-            How = gate.How is { } how
-                ? new HowProposalView
-                {
-                    Strategy = how.Strategy,
-                    Components = how.Components,
-                    DataAndControlFlow = how.DataAndControlFlow,
-                    Compatibility = how.Compatibility,
-                    RisksAndTradeoffs = how.RisksAndTradeoffs,
-                    VerificationApproach = how.VerificationApproach,
-                    Rationale = how.Rationale,
-                    ContentHash = how.ContentHash,
-                    Turn = how.Turn,
-                }
-                : null,
+            How = gate.How is { } how ? How(task, how) : null,
             Decision = decision is null
                 ? null
                 : new GateDecisionView { Action = decision.Action, DecidedAt = decision.DecidedAt, Feedback = decision.Feedback, Answer = decision.Answer },
@@ -67,10 +54,30 @@ public static partial class TaskReadModelProjector
         Identity = what.Artifacts.Identity.Value,
         Artifacts = [.. what.Artifacts.Artifacts.Select(a => new WhatArtifactView { Path = a.Path, Role = a.Role, TextDigest = a.TextDigest, BytesDigest = a.BytesDigest })],
         Summary = what.Surface.Summary,
-        Decisions = [.. what.Surface.Decisions.Select(d => new WhatDecisionView { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })],
+        Decisions = Decisions(what.Surface),
         ContentHash = what.ContentHash,
         Turn = what.Turn,
     };
+
+    private static HowProposalView How(WorkflowTask task, HowProposal how) => new()
+    {
+        Root = how.Artifacts.Change.Root,
+        Change = how.Artifacts.Change.Change,
+        Identity = how.Artifacts.Identity.Value,
+        IntentSemanticRevisionId = how.Artifacts.Basis.Intent.Value,
+        IntentSemanticOrdinal = Ordinal(task, how.Artifacts.Basis.Intent),
+        WhatBasis = how.Artifacts.Basis.What is { } basis
+            ? new WhatBasisView { GateId = basis.Gate.Value, SemanticRevisionId = basis.Revision.Value, Identity = basis.Set.Value }
+            : null,
+        Artifacts = [.. how.Artifacts.Artifacts.Select(a => new HowArtifactView { Path = a.Path, Role = a.Role, TextDigest = a.TextDigest, BytesDigest = a.BytesDigest })],
+        Summary = how.Surface.Summary,
+        Decisions = Decisions(how.Surface),
+        ContentHash = how.ContentHash,
+        Turn = how.Turn,
+    };
+
+    private static IReadOnlyList<SurfaceDecisionView> Decisions(DecisionSurface surface)
+        => [.. surface.Decisions.Select(d => new SurfaceDecisionView { Choice = d.Choice, Artifact = d.Artifact, Section = d.Section })];
 
     /// <summary>
     /// Each reason a gate no longer describes the task, one per clause of <c>WorkflowTask.IsCurrent</c>. <see cref="GateView.IsCurrent"/> is that predicate itself; the list only

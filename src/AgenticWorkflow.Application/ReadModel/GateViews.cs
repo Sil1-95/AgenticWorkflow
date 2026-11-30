@@ -133,7 +133,7 @@ public sealed record WhatProposalView
     public required string? Summary { get; init; }
 
     /// <summary>The choices the agent says are the person's to make.</summary>
-    public required IReadOnlyList<WhatDecisionView> Decisions { get; init; }
+    public required IReadOnlyList<SurfaceDecisionView> Decisions { get; init; }
 
     /// <summary>SHA-256 over the file set's identity and the decision surface: it identifies exactly what an approval binds.</summary>
     public required string ContentHash { get; init; }
@@ -155,7 +155,8 @@ public sealed record WhatArtifactView
     public required string BytesDigest { get; init; }
 }
 
-public sealed record WhatDecisionView
+/// <summary>One decision of a WHAT or HOW decision surface.</summary>
+public sealed record SurfaceDecisionView
 {
     public required string Choice { get; init; }
 
@@ -165,25 +166,66 @@ public sealed record WhatDecisionView
     public required string? Section { get; init; }
 }
 
+/// <summary>
+/// The HOW a gate offers: the design files of the project that state it, what it was designed against, and the bounded decision surface a person reads first. The text of the files is not part of the model; <c>aw spec show</c> reads it.
+/// </summary>
 public sealed record HowProposalView
 {
-    public required string Strategy { get; init; }
+    /// <summary>The specification root, relative to the workspace.</summary>
+    public required string Root { get; init; }
 
-    public required string Components { get; init; }
+    /// <summary>The active change the design was written in.</summary>
+    public required string Change { get; init; }
 
-    public required string? DataAndControlFlow { get; init; }
+    /// <summary>The identity of the design: its files, roles and normalized text, and what it was designed against.</summary>
+    public required string Identity { get; init; }
 
-    public required string? Compatibility { get; init; }
+    /// <summary>The semantic revision whose intent the design answers.</summary>
+    public required Guid IntentSemanticRevisionId { get; init; }
 
-    public required string RisksAndTradeoffs { get; init; }
+    /// <summary>The ordinal of that semantic revision.</summary>
+    public required int IntentSemanticOrdinal { get; init; }
 
-    public required string? VerificationApproach { get; init; }
+    /// <summary>The approved WHAT the design was made against, or null when no WHAT was in force.</summary>
+    public required WhatBasisView? WhatBasis { get; init; }
 
-    /// <summary>Why a human decision is warranted. Not part of the strategy itself.</summary>
-    public required string Rationale { get; init; }
+    /// <summary>The change's design and every current design it was made with.</summary>
+    public required IReadOnlyList<HowArtifactView> Artifacts { get; init; }
 
-    /// <summary>SHA-256 of the strategy's sections: it identifies exactly what an approval binds.</summary>
+    public required string? Summary { get; init; }
+
+    /// <summary>The technical decisions the agent says are the person's to make.</summary>
+    public required IReadOnlyList<SurfaceDecisionView> Decisions { get; init; }
+
+    /// <summary>SHA-256 over the design's identity and the decision surface: it identifies exactly what an approval binds.</summary>
     public required string ContentHash { get; init; }
 
     public required int Turn { get; init; }
+}
+
+/// <summary>One approved WHAT, as a HOW depends on it.</summary>
+public sealed record WhatBasisView
+{
+    /// <summary>The WHAT gate that was approved.</summary>
+    public required Guid GateId { get; init; }
+
+    /// <summary>The semantic revision its approval created.</summary>
+    public required Guid SemanticRevisionId { get; init; }
+
+    /// <summary>The identity of the approved WHAT file set.</summary>
+    public required string Identity { get; init; }
+}
+
+public sealed record HowArtifactView
+{
+    /// <summary>Relative to the workspace.</summary>
+    public required string Path { get; init; }
+
+    public required HowArtifactRole Role { get; init; }
+
+    /// <summary>The digest of the normalized text, which decides whether the file still says what was offered.</summary>
+    public required string TextDigest { get; init; }
+
+    /// <summary>The digest of the exact bytes that were preserved.</summary>
+    public required string BytesDigest { get; init; }
 }

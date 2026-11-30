@@ -17,11 +17,15 @@ internal static partial class ScriptedWhat
     public const string Requirement = "The symbol SHALL be present under src/.";
 
     public static AgentWhatSignal Signal(string choice = "Expose AW_SCRIPTED_SYMBOL from src/Feature.txt?")
-        => new([], $"In short: {choice}", [new AgentWhatDecision(choice, Proposal)]);
+        => new([], $"In short: {choice}", [new AgentSurfaceDecision(choice, Proposal)]);
 
     /// <summary>The directory of the change the latest prompt that names one names.</summary>
     public static string ChangeIn(IReadOnlyList<string> prompts)
-        => prompts.Reverse().Select(p => ChangeDirectory().Match(p)).First(m => m.Success).Value;
+        => FindChange(prompts) ?? throw new InvalidOperationException("No prompt names a change.");
+
+    /// <summary>As <see cref="ChangeIn"/>, or null when no prompt names a change.</summary>
+    public static string? FindChange(IReadOnlyList<string> prompts)
+        => prompts.Reverse().Select(p => ChangeDirectory().Match(p)).FirstOrDefault(m => m.Success)?.Value;
 
     /// <summary>Writes the files <paramref name="signal"/> is about, under the change the agent was told of, and returns the signal naming it too.</summary>
     public static AgentWhatSignal Author(AgentWhatSignal signal, string workspace, IReadOnlyList<string> prompts)

@@ -141,6 +141,7 @@ public sealed class ExecutionCompositionRunnerTests
             strategy: strategy);
 
         WhatFixtures.Seed(h.Workspace);
+        HowFixtures.Write(h.Workspace);
 
         h.Snapshot = (await h.Service.BindRoleAsync(h.Snapshot, DirectPathRoles.Primary, Profile(primary), Fixture.Launch)).Snapshot;
 
@@ -161,8 +162,7 @@ public sealed class ExecutionCompositionRunnerTests
 
     private static AgentWhatSignal What() => WhatFixtures.Signal();
 
-    private static AgentHowSignal How()
-        => new("Rename in place.", "Greeting and its tests.", null, null, "Callers must follow.", null, "Two strategies are plausible.");
+    private static AgentHowSignal How() => HowFixtures.Signal();
 
     private static AgentProveRequestSignal ProofContract()
         => new(

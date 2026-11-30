@@ -1186,7 +1186,7 @@ export default class Cockpit extends View {
     const kids = [];
     if (panel.staleNote) kids.push(notice(panel.staleNote, "attention"));
     panel.content.forEach((c, i) => kids.push(cardSection(`dec-${i}`, c.heading, c.text)));
-    if (panel.specification) kids.push(...this.renderSpecification(task, panel.specification));
+    for (const specification of panel.specifications) kids.push(...this.renderSpecification(task, specification));
     const needsAnswer = panel.inputs.some((i) => i.id === "answer");
     const needsFeedback = panel.inputs.some((i) => i.id === "feedback");
     if (needsAnswer) kids.push(field("Your answer", this.answerInput, { multiline: true }));
@@ -1213,17 +1213,18 @@ export default class Cockpit extends View {
     return card("decision", { tone: "attention", title: panel.title, children: kids });
   }
 
-  /** The files of a WHAT, closed until the person asks for them. */
+  /** The files of a WHAT or HOW, closed until the person asks for them. */
   renderSpecification(task, specification) {
     const open = this.specification?.gateId === specification.gateId;
-    const label = open ? "Hide the specification files" : "Read the specification files";
-    const kids = [h_flex().child(button("spec-toggle", label, { style: "secondary", onClick: () => this.toggleSpecification(task.taskId, specification) }))];
+    const { stage, noun } = specification;
+    const label = open ? `Hide the ${noun}` : `Read the ${noun}`;
+    const kids = [h_flex().child(button(`spec-toggle-${stage}`, label, { style: "secondary", onClick: () => this.toggleSpecification(task.taskId, specification) }))];
     if (!open) return kids;
-    if (!this.specification.sections) return [...kids, para("Reading the specification files…", { dim: true, size: 11.5 })];
-    return [...kids, ...this.specification.sections.map((s, i) => cardSection(`spec-${i}`, s.heading, s.text))];
+    if (!this.specification.sections) return [...kids, para(`Reading the ${noun}…`, { dim: true, size: 11.5 })];
+    return [...kids, ...this.specification.sections.map((s, i) => cardSection(`spec-${stage}-${i}`, s.heading, s.text))];
   }
 
-  /** Opens (or closes) the files of one WHAT gate, read afresh from the task's preserved copies. */
+  /** Opens (or closes) the files of one WHAT or HOW gate, read afresh from the task's preserved copies. */
   toggleSpecification(taskId, specification) {
     if (this.specification?.gateId === specification.gateId) {
       this.specification = null;

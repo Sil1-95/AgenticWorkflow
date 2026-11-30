@@ -1,3 +1,4 @@
+using AgenticWorkflow.Core.Tests;
 using AgenticWorkflow.Core.Verification;
 using static AgenticWorkflow.Persistence.Sqlite.Tests.Fixture;
 
@@ -13,14 +14,13 @@ public sealed class ReclassificationPersistenceTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private static HowProposal How(string strategy = "Introduce a retry policy object.")
-        => new(strategy, "RetryPolicy decides.", null, null, "One more class.", null, "Two designs are plausible.", 1);
+    private static HowProposal How(TaskStream stream, string choice = HowTestData.DefaultChoice) => HowTestData.OfferOn(stream, choice);
 
     /// <summary>HOW approved, implemented, verified, then reclassified to the HOW by new evidence.</summary>
     private static TaskStream Reclassified(bool provisional = true)
     {
         var stream = TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, true);
-        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(), At(1));
+        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(stream), At(1));
         stream.ApproveHow(how.Id, At(2));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(4));
         stream.RecordVerification(stream.State.CurrentImplementationRevisionId!.Value, [new VerificationCheckResult(new VerificationCheckId("t"), VerificationOutcome.Passed, "ok", 0)], At(5));
@@ -67,7 +67,7 @@ public sealed class ReclassificationPersistenceTests : IDisposable
         Assert.Equal(provisional, replayed.HasProvisionalWork);
         Assert.False(replayed.MayImplement);
         Assert.True(replayed.IsVerificationStale);
-        Assert.Equal(GateStatus.Invalidated, replayed.StatusOf(replayed.Gates[0]));
+        Assert.Equal(GateStatus.Invalidated, replayed.StatusOf(replayed.Gates[^1]));
         Assert.Equal("session-1", replayed.Reclassifications.Single().Session);
     }
 
@@ -79,7 +79,7 @@ public sealed class ReclassificationPersistenceTests : IDisposable
         var resumed = await LoadAndReplayAsync(store, TaskOne);
         var before = resumed.Events.Count;
 
-        var how = resumed.OpenHowGate(new GateId(Guid.NewGuid()), How("Inline loop."), At(9));
+        var how = resumed.OpenHowGate(new GateId(Guid.NewGuid()), How(resumed, "Inline loop?"), At(9));
         resumed.ApproveHow(how.Id, At(10));
         resumed.RecordImplementationRevision(new ImplementationFingerprint("tree:2"), At(12));
         resumed.RecordVerification(resumed.State.CurrentImplementationRevisionId!.Value, [new VerificationCheckResult(new VerificationCheckId("t"), VerificationOutcome.Passed, "ok", 0)], At(13));
@@ -99,7 +99,7 @@ public sealed class ReclassificationPersistenceTests : IDisposable
     {
         var specification = identity is null ? null : new SpecificationStateFingerprint(identity);
         var stream = TaskStream.Create(TaskOne, "Add retry", CompletionBoundary.LocalCommit, T0, new GuidIdSource(), AcceptanceRequirement.NotRequired, false, true);
-        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(), At(1));
+        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(stream), At(1));
         stream.ApproveHow(how.Id, At(2));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(4), specification);
         stream.Reclassify(new ReclassificationId(Guid.NewGuid()), ReclassificationStage.How, "A hidden budget.", "The strategy cannot meet it.", 3, "session-1", new ImplementationFingerprint("tree:1"), false, At(7), specification);

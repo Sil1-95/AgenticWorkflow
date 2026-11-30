@@ -221,7 +221,7 @@ export class AwClient {
     return projectReply(result, () => (result.code === EXIT.stale ? { kind: KIND.stale, code: "commands_changed" } : { kind: KIND.refused, code: "trust_refused" }));
   }
 
-  /** One file of the WHAT a gate offered, from the task's preserved copy: `aw spec show` answers with the text itself, not a JSON document. */
+  /** One file of the WHAT or HOW a gate offered, from the task's preserved copy: `aw spec show` answers with the text itself, not a JSON document. */
   async showSpecification(taskId, gateId, artifact) {
     let result;
     try {

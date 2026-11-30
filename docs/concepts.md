@@ -11,7 +11,7 @@ A task moves through some or all of these stages. Only IMPLEMENT and VERIFY alwa
 |---|---|---|
 | **CLARIFY** | An agent asks one question it cannot resolve from the repository. The task waits. | You answer. Answering approves nothing. |
 | **WHAT** | The Primary writes the requirements as [files in your project](#the-what-as-project-files) and proposes them, with the decisions that are yours to take. | You approve, request changes, or abort. |
-| **HOW** | The Primary proposes the implementation strategy: components, data and control flow, compatibility, risks, verification approach. | You approve, request changes, or abort. |
+| **HOW** | The Primary writes the technical design as [a file in your project](#the-how-as-project-files) and proposes it, with the technical decisions that are yours to take. | You approve, request changes, or abort. |
 | **IMPLEMENT** | The Primary, or a Worker it delegated to ([execution strategy](#execution-strategy)), changes the workspace in its native session, within the task's [scope](#verification-and-evidence). | The agent, within its tool policy. VERIFY judges the changes against the scope. |
 | **VERIFY** | The controller runs the configured checks (build, tests, …) against the working tree. A failure sends the agent a repair turn, up to `maxTurns`. A project left [unchanged](#when-nothing-changes) needs the agent's explicit conclusion first. | The controller. The agent's own claim of success is never evidence. |
 | **REVIEW** | A *fresh*, read-only reviewer session reads the implementation and submits one structured report: pass, or changes required with findings. | A reviewer bound to its own profile. |
@@ -26,9 +26,10 @@ blocks the task: the change is not absorbed. A review or proof pass is never an 
 The stages after CLARIFY are not a fixed pipeline. A stage becomes **required** in one of two ways:
 
 * **You require it**, when starting the task (`--require what,how,review,prove` on `aw run`, the *Require* options in the cockpit) or through the project's `acceptance` setting for ACCEPT.
-* **The agent asks for it**, with a typed signal: `propose_how`, `request_review`, `request_prove`, or `report_reclassification`, which is also how it asks for a WHAT.
+* **The agent asks for it**, with a typed signal: `request_review`, `request_prove`, or `report_reclassification`, which is how it asks for a WHAT or a HOW.
 
-Rigor is only ever added. A stage that became required stays required for that task; nothing de-escalates automatically. Requiring one stage does not imply another.
+Rigor is only ever added. A stage that became required stays required for that task; nothing de-escalates automatically. Requiring one stage does not require another: a WHAT and a
+[HOW](#the-how-as-project-files) are separate stages, and where a task has both, the WHAT comes first.
 
 ## Proof Contract first
 
@@ -57,15 +58,17 @@ openspec/
     proposal.md                     why, and what changes
     specs/<capability>/spec.md      what must hold: added, modified and removed requirements
     .openspec.yaml                  optional metadata
-    design.md, tasks.md             optional working notes
+    design.md                       the design: the HOW of a task that has that stage
+    tasks.md                        optional work list
 ```
 
-A task without a WHAT stage needs none of this: no directory is created for it, no gate opens, and `openspec/`, if your project has one, is treated like any other part of the project. The
+A task with neither a WHAT nor a HOW stage needs none of this: no directory is created for it, no gate opens, and `openspec/`, if your project has one, is treated like any other part of the project. The
 change's name is derived from the task's id, so it is the same whenever it is needed, but the name alone grants and observes nothing. AgenticWorkflow reads the files itself; it does not need
 or run the OpenSpec command line.
 
-A task gets its WHAT stage when you require it at the start, or when the Primary reports with `report_reclassification` that a person must decide the requirement first. From the next turn the
-Primary is told where to write and may write there; a `propose_what` sent before that records nothing, and the agent is told how to ask. Once a task has a WHAT stage it keeps it.
+A task gets its WHAT stage when you require it at the start, or when the Primary reports with `report_reclassification` that a person must decide the requirement first. From the next turn
+the Primary is told where to write and may write there; a `propose_what` sent before that records nothing, and the agent is told how to ask. Once a task has a WHAT stage it keeps it. A task
+with only a [HOW stage](#the-how-as-project-files) uses the change's `design.md` and needs no proposal or specification.
 
 The **effective WHAT** is the relevant current truth read together with the change. The Primary writes the change's files, then proposes them: which current specifications the change is
 relative to (none for a new capability), a short summary, and the **decisions** that are yours to take, each naming the file that states it. Only that decision surface is bounded (at most
@@ -78,7 +81,7 @@ declared. `design.md` and `tasks.md` are never part of it. The controller record
 task's folder outside the repository, and opens the gate only if the files held still while it did so.
 
 The summary and decisions are an index; **the files are the requirement**. Read them before you approve: in your editor, in the cockpit, or with
-[`aw spec show`](cli.md#reading-a-what), which prints exactly what was offered even after the project files changed. An approval is refused, and nothing is recorded, if the files no longer
+[`aw spec show`](cli.md#reading-a-what-or-a-how), which prints exactly what was offered even after the project files changed. An approval is refused, and nothing is recorded, if the files no longer
 say what the gate offered or the kept copy cannot be read. Restore them, or request changes so that the WHAT is proposed again.
 
 Each of these files may hold up to 4 MiB, and all the specification files read at once up to 32 MiB. These are limits on memory, far above what a requirement needs, not on how much you may
@@ -96,32 +99,82 @@ without you. If the files cannot be read, nothing relies on the approval and the
 were, while the task is not over.
 
 A decision that rests on the approved WHAT is not recorded while its files differ or cannot be read: approving a HOW, answering a question and accepting the result are refused, and the gate
-stays open. Restore the files to decide it. For a HOW or a result you can instead request changes, which reopens the WHAT; a question can otherwise only be left by aborting the task.
+stays open. Restore the files to decide it. For a HOW or a result you can instead request changes, which reopens the WHAT; a question can otherwise only be left by aborting the task. The same
+holds for answering a question and accepting a result under an [approved HOW](#when-an-approved-how-stops-being-current).
 
 ### Who writes which files
 
-On a task with a WHAT stage:
+On a task with a WHAT or a HOW stage. Each approval freezes its own files, whether or not the task has the other stage:
 
-| Files | Until the WHAT is approved | Afterwards |
-|---|---|---|
-| `openspec/specs/**` (current truth) | no agent | no agent, implementation included |
-| the change's `proposal.md`, specifications and `.openspec.yaml` | the Primary | no agent |
-| the change's `design.md` and `tasks.md` | the Primary | the Primary and the Worker, as working notes |
+| Files | Who may write them |
+|---|---|
+| `openspec/specs/**` (current truth and current designs) | no agent, implementation included |
+| the change's `proposal.md`, specifications and `.openspec.yaml` | the Primary, and during implementation also the Worker; no agent once the WHAT is approved |
+| the change's `design.md` | the Primary, and during implementation also the Worker, as working notes; no agent once the HOW is approved |
+| the change's `tasks.md` | the Primary and the Worker; it is working state and no approval covers it |
 
-Reviewers and provers never write. While new evidence holds a task at the HOW stage, no agent writes anything until the HOW is approved. Neither `design.md` nor `tasks.md` can change what
-is required: an agent that finds the requirement itself wrong reports it, and the WHAT is reopened. A turn that changes a file it may not is blocked, and nothing is reverted
+While a required stage is not approved, nothing is implemented and only the Primary writes. Reviewers and provers never write. While new evidence holds a task at the HOW stage, the
+implementation stays as it was reported: the Primary writes only the change's files that no approval covers, until the HOW is approved again. Neither `design.md` nor `tasks.md` can change what is required, and `tasks.md` cannot change an approved design: an agent that finds the requirement or the
+design wrong reports it, and that stage is reopened. A turn that changes a file it may not is blocked, and nothing is reverted
 ([how this is enforced](architecture.md#write-authority-and-specification-artifacts)). This holds for a turn that was interrupted too: when the task is resumed, the controller first compares
 current truth and the approved files with what that turn started from, and blocks the task instead of continuing if they changed. It cannot tell who changed them, so an edit you made to
 those files between the interruption and the resumption blocks the task in the same way.
 
-Without a WHAT stage none of these rules apply: files under `openspec/` are ordinary project files. A requirement that has to change there with your approval is a reason to ask for a WHAT.
+With neither stage none of these rules apply: files under `openspec/` are ordinary project files. A requirement that has to change there with your approval is a reason to ask for a WHAT.
 
 Writing these files is planning, not implementation: a task whose project is otherwise unchanged still needs the [no-change conclusion](#when-nothing-changes), and the change's files do not
 count against the writable [scope](#verification-and-evidence) (protected paths stay protected). They are project files: commit them if you want to keep them. AgenticWorkflow never applies
 a change to current truth, merges it or archives it.
 
-The Worker, the reviewer, the prover and a resumed or fresh Primary are given the change, the identity of the approved set and the paths to read, not the text. The HOW is not kept as files:
-it is proposed and shown at its own gate.
+The Worker, the reviewer, the prover and a resumed or fresh Primary are given the change, the identity of the approved set and the paths to read, not the text.
+
+## The HOW as project files
+
+The HOW is the technical design: architecture, responsibilities and boundaries, the data and control flow that matter, compatibility, implementation strategy where it matters, and the
+trade-offs. It is not the work list. A task has a HOW stage when you require it (`--require how`), or when the Primary reports with `report_reclassification` that the design is a person's
+call. It does not need a WHAT, and none is created for it. A design is made against the task's intent as it stands: where the task also has a WHAT stage, the WHAT is written and approved first
+and the design is made against that exact approval; otherwise it answers the intent of the current semantic revision, and an agent that finds the requirements open or wrong reports that a WHAT
+is needed instead of deciding them in the design. A task without a HOW stage goes straight to implementation, after its WHAT if it has one: neither a `design.md` in the change nor a
+`propose_how` sent without the stage opens a gate or approves anything.
+
+```text
+openspec/
+  specs/<capability>/design.md      current design of a capability, where it has one
+  changes/aw-<run id>/design.md     this task's proposed design
+```
+
+The Primary reads the approved WHAT, where there is one, and the current designs that matter, writes the change's `design.md` and proposes it: the further current designs it builds on, a short summary
+and the **technical decisions** that are yours to take, each naming the design file that states it. The decision surface has the same bounds as the WHAT's, and the files the same
+[limits](#what-a-what-gate-approves). Current designs are read-only to agents. AgenticWorkflow does not write a change's design into them.
+
+### What a HOW gate approves
+
+The gate binds one design and what it was made against:
+
+* the semantic revision whose intent it answers and, where the task has a WHAT stage, the approved WHAT itself: its gate, its semantic revision and the identity of its files;
+* the change's `design.md`, which must exist and not be empty;
+* the `design.md` beside every current specification an approved WHAT declared, where there is one, whether or not the agent names it;
+* every further current design the agent declared. Each must be an existing `specs/<capability>/design.md`. Without a WHAT, this is how a current design takes part.
+
+Nothing else takes part: not `tasks.md`, not another change, not a current design nobody declared. As for a WHAT, the controller reads the files and computes the identities itself, keeps an
+exact copy of each, and opens the gate only if the files, those of a WHAT included, held still while it did so. Read the design before you approve: in your editor, in the cockpit, or with
+[`aw spec show`](cli.md#reading-a-what-or-a-how). An approval is refused, and nothing is recorded, if the design files or the files of its WHAT differ or cannot be read, or if a kept copy
+cannot be read. Restore them, or request changes so that it is proposed again.
+
+### When an approved HOW stops being current
+
+* **What it was made against no longer stands.** A WHAT that is reopened, changed or proposed again takes the design with it, even when `design.md` did not move. That includes a design made
+  without a WHAT, once a WHAT is called for. Approving that WHAT never brings an earlier design back: a new one is proposed. A later semantic revision of another kind, such as an answer or
+  requested changes to a result, leaves an approved design in force.
+* **Its files differ.** The same comparison as for the [WHAT](#when-an-approved-what-stops-being-current) is made at the same moments: line endings do not count, any other difference in one
+  of the bound files does, and so does a current design that appears beside a specification of its WHAT. `tasks.md` and current designs outside the set do not.
+
+A design whose files differ is reopened, with any WHAT left standing, and the Primary proposes it again; nobody works on it meanwhile, and a result judged under it cannot be accepted. To
+change an approved design during the work, the agent reports it, which invalidates the approval before `design.md` may be written again. Verification, review and proof belong to one semantic
+revision, so work under a newly approved design is judged again.
+
+Agents that work on the task, review it or prove it are given the change, the identity of the approved design, what it was made against (the approved WHAT, or else the semantic revision) and
+the paths to read, not the text.
 
 ## When nothing changes
 
@@ -149,11 +202,11 @@ Two kinds of "waiting for a person" exist, and they are always shown separately:
 Every decision that changes what the task *means* (a clarification answer, an approved WHAT or HOW, requested changes, a reclassification) creates a new **semantic revision**. Each gate
 and each approval is bound to the revision, and to the exact content hash, it was made against. An approval is therefore *current* only while the thing it approved still stands.
 
-* A decision against an older revision, or content that changed since you saw it, is refused ("stale"); the cockpit refreshes. For a WHAT that content is
+* A decision against an older revision, or content that changed since you saw it, is refused ("stale"); the cockpit refreshes. For a WHAT or a HOW that content includes
   [its files](#when-an-approved-what-stops-being-current).
 * **Reclassification:** when the agent finds concrete new evidence that an approved stage is wrong, it reports it. The approval becomes *invalidated* (still visible in the history, never
   rewritten), the dependent HOW, implementation and verification become stale, the workspace is kept as provisional work, and the same conversation proposes a revised stage. A stale verification
-  can never complete a task. The controller does the same when the files of an approved WHAT change.
+  can never complete a task. Reconsidering the WHAT always invalidates an approved HOW. The controller does the same when the files of an approved WHAT or HOW change.
 * The task view always says why work moved backward or is blocked: a failed check, review findings that must be addressed, a proof claim that failed, or a reclassification.
 
 ## Roles, profiles and bindings
@@ -193,14 +246,14 @@ in the cockpit as **Adaptive**, **Primary only** and **Delegate execution**.
 |---|---|
 | `adaptive` (default) | The Primary, in its own conversation. It may delegate to a Worker when another session has a concrete job with enough benefit to justify the handoff: a distinct capability or tool, keeping work apart from its context, context running short, a bounded unit worth splitting off, or replacing itself after a real stall. A configured Worker, a non-trivial task or a large change is not a reason. |
 | `primary_only` | The Primary. Delegation is not offered and is refused. REVIEW and PROVE still start their own sessions when required. |
-| `delegate_execution` | A Worker, in a conversation separate from the Primary's even when both use the same profile. The Primary understands the task, obtains the approvals it needs and delegates; it writes nothing, except the files of its [change](#the-what-as-project-files) once the task has a WHAT stage. A trivial task gets the smallest possible delegation and no extra stages. The start is refused unless a Worker is selected. A Primary that changes the workspace, or never delegates, blocks the task. |
+| `delegate_execution` | A Worker, in a conversation separate from the Primary's even when both use the same profile. The Primary understands the task, obtains the approvals it needs and delegates; it writes nothing, except the files of its [change](#the-what-as-project-files) once the task has a WHAT or HOW stage. A trivial task gets the smallest possible delegation and no extra stages. The start is refused unless a Worker is selected. A Primary that changes the workspace, or never delegates, blocks the task. |
 
 ### Delegation
 
 * The controller stops the Primary's session, starts the Worker and then records the delegation: the semantic revision, the Primary's and Worker's profiles, the brief, a reason (a category and
   a sentence) and whether the Primary chose it or your strategy required it. The Worker receives its work only after that.
 * Delegating asks for no formal proof of its own. A task that requires PROVE for another reason is not delegated before its Proof Contract exists.
-* The Worker receives its own context packet: the task, what was approved (the WHAT as the files to read, and the HOW), the proof obligations, the state of the workspace, the brief, the project's scope and rules, what people
+* The Worker receives its own context packet: the task, what was approved (the WHAT and the HOW as the files to read), the proof obligations, the state of the workspace, the brief, the project's scope and rules, what people
   added and any open review or proof findings. It receives no transcript of the Primary.
 * **One agent writes at a time.** The Worker implements and repairs its own work (a failed check, review findings, ordinary difficulty). It can ask a question, report new evidence or hand the
   work back. It cannot propose or approve stages.
@@ -226,7 +279,7 @@ Completion is derived from controller evidence, never from the agent's words:
 * The controller checks the writable and protected **scope** against the baseline it recorded. A change to a protected path, a change outside the writable scope or a moved Git `HEAD`
   fails verification. The agent gets a repair turn, and the task cannot complete while the change stands; if it remains after the last permitted turn, the task is blocked.
 * Scope is not a filesystem sandbox: nothing stops the write. The check reads what Git reports, plus, on Windows, a tracked file or directory renamed by case alone, which Git may not report. It
-  does not see ignored files (`.aw`, and on a task with a WHAT stage the [specification files](#the-what-as-project-files), excepted), files outside the repository, or what changes inside `.git` without moving `HEAD`. A Git submodule is observed only as a whole: once it counts as
+  does not see ignored files (`.aw`, and on a task with a WHAT or HOW stage the [specification files](#the-what-as-project-files), excepted), files outside the repository, or what changes inside `.git` without moving `HEAD`. A Git submodule is observed only as a whole: once it counts as
   changed, further changes inside it are not distinguished, and untracked files alone do not make it count as changed.
 * Completion needs passing controller checks and a current verification of the final working tree.
 * A `custom` project may define no check. Its verification is then *unavailable*, never passed, and only your ACCEPT can complete a task

@@ -21,8 +21,9 @@ public sealed class ReclassificationRunnerTests
 
     private static AgentWhatSignal What(string choice = "Rename GetMeal() to GetFood() everywhere it is public.") => WhatFixtures.Signal(choice);
 
-    private static AgentHowSignal How(string strategy = "Rename in place and keep a forwarding alias for one release.")
-        => new(strategy, "Greeting owns the rename.", "Callers invoke GetFood(); GetMeal() forwards to it.", "The alias is marked obsolete.", "An alias keeps old callers working.", "Existing tests plus one for the alias.", "An alias and a hard rename differ in compatibility cost.");
+    private const string Revised = "Route the hard rename through the audit log?";
+
+    private static AgentHowSignal How(string choice = HowFixtures.DefaultChoice) => HowFixtures.Signal(choice);
 
     private static AgentReclassificationSignal Report(ReclassificationStage stage = ReclassificationStage.How, string evidence = Evidence)
         => new(evidence, stage, Reason);
@@ -74,12 +75,13 @@ public sealed class ReclassificationRunnerTests
     {
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired);
         WhatFixtures.Seed(h.Workspace);
+        HowFixtures.Write(h.Workspace);
         var rig = new Rig { H = h, Conversations = new FakeConversationRuntime(h.Runtime), Store = new InMemoryConversationStore() };
         rig.Baselines.Observe(h);
         return rig;
     }
 
-    /// <summary>HOW v1 proposed in signal-call 1 and approved. The next stretch begins at signal-call 2.</summary>
+    /// <summary>HOW v1 proposed in signal-call 1 and approved. With <paramref name="whatRequired"/> a WHAT comes first, and every later call is one higher.</summary>
     private static async Task<(Rig Rig, Gate Approved)> HowApprovedAsync(bool whatRequired = false)
     {
         var rig = await NewRigAsync(whatRequired: whatRequired);
@@ -88,23 +90,17 @@ public sealed class ReclassificationRunnerTests
         {
             rig.Signals.RaiseWhat(1, What());
             rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-            var whatProposed = await rig.RunAsync();
-            await rig.Whats.ApproveAsync(Fixture.TaskOne, whatProposed.Task!.Task.PendingGate!.Id, @"C:\fixture");
-
-            rig.Signals.RaiseHow(2, How());
-            rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-            var proposed = await rig.ContinueAsync();
-            var gate = proposed.Task!.Task.PendingGate!;
-            await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
-            return (rig, gate);
+            var what = await rig.RunAsync();
+            await rig.Whats.ApproveAsync(Fixture.TaskOne, what.Task!.Task.PendingGate!.Id, DirectHarness.WorkspacePath);
         }
 
-        rig.Signals.RaiseHow(1, How());
+        rig.Signals.RaiseHow(whatRequired ? 2 : 1, How());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
-        var first = await rig.RunAsync();
-        var v1 = first.Task!.Task.PendingGate!;
-        await rig.Hows.ApproveAsync(Fixture.TaskOne, v1.Id, DirectHarness.WorkspacePath);
-        return (rig, v1);
+        var proposed = whatRequired ? await rig.ContinueAsync() : await rig.RunAsync();
+        var gate = proposed.Task!.Task.PendingGate!;
+        await rig.Hows.ApproveAsync(Fixture.TaskOne, gate.Id, DirectHarness.WorkspacePath);
+
+        return (rig, gate);
     }
 
     /// <summary>Case A: HOW v1 approved; in the next turn the agent edits the workspace, then reports HOW-level evidence; the turn after proposes HOW v2.</summary>
@@ -112,9 +108,10 @@ public sealed class ReclassificationRunnerTests
     {
         var (rig, v1) = await HowApprovedAsync();
         rig.Signals.RaiseReclassification(2, Report());
-        rig.Signals.RaiseHow(3, How("Hard rename routed through the audit log."));
-        rig.H.Runtime.Enqueue(new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// provisional: alias added"));
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        rig.Signals.RaiseHow(3, How(Revised));
+        rig.H.Runtime.Enqueue(
+            new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// provisional: alias added"),
+            new TurnScript(() => HowFixtures.Write(rig.H.Workspace, "Hard rename routed through the audit log.")));
 
         var result = await rig.ContinueAsync();
         return (rig, v1, result);
@@ -143,7 +140,7 @@ public sealed class ReclassificationRunnerTests
         var v2 = task.PendingGate!;
         Assert.Equal(GateType.How, v2.Type);
         Assert.NotEqual(v1.Id, v2.Id);
-        Assert.Contains("audit log", v2.How!.Strategy, StringComparison.Ordinal);
+        Assert.Equal(Revised, Assert.Single(v2.How!.Surface.Decisions).Choice);
         Assert.Equal(task.CurrentSemanticRevisionId, v2.SemanticRevisionId);
         Assert.Equal(1, rig.Events<ReclassificationRecorded>());
         Assert.Equal(1, task.SemanticRevisions.Count(r => r.Kind == SemanticChangeKind.AgentReclassification));
@@ -162,6 +159,7 @@ public sealed class ReclassificationRunnerTests
 
         var task = await rig.LoadAsync();
         var reclassification = Assert.Single(task.Reclassifications);
+        HowFixtures.Write(rig.H.Workspace);   // apart from the design revised since the report
         var now = await rig.H.Workspace.CaptureAsync(@"C:ixture");
 
         Assert.True(reclassification.ProvisionalWork);
@@ -183,10 +181,10 @@ public sealed class ReclassificationRunnerTests
 
         var delta = prompts[1];
         Assert.StartsWith("Your report of new evidence was recorded: the HOW is invalidated.", delta, StringComparison.Ordinal);
-        Assert.Contains("The WHAT still stands.", delta, StringComparison.Ordinal);
+        Assert.DoesNotContain("WHAT still stands", delta, StringComparison.Ordinal);            // there is none
         Assert.Contains("provisional work", delta, StringComparison.Ordinal);
         Assert.Contains(AgentHowSignal.ToolName, delta, StringComparison.Ordinal);
-        Assert.Contains("Do not create, edit or delete any file", delta, StringComparison.Ordinal);
+        Assert.Contains($"Change no file outside `{WhatFixtures.Change}/`", delta, StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", delta, StringComparison.Ordinal);   // the task is not restated
         Assert.DoesNotContain(Evidence, delta, StringComparison.Ordinal);                      // the agent knows what it reported
     }
@@ -228,7 +226,7 @@ public sealed class ReclassificationRunnerTests
     {
         var (rig, _) = await HowApprovedAsync();
         rig.Signals.RaiseReclassification(2, Report());
-        rig.Signals.RaiseHow(2, How("Another."));
+        rig.Signals.RaiseHow(2, How("Another?"));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         var savedBefore = rig.Baselines.Saved.Count;
 
@@ -311,7 +309,7 @@ public sealed class ReclassificationRunnerTests
         var rig = await NewRigAsync(howRequired: false);
         // turn 1: a partial rename, so an implementation is recorded and its verification fails; turn 2 reports the evidence; turn 3 proposes the HOW
         rig.Signals.RaiseReclassification(2, Report());
-        rig.Signals.RaiseHow(3, How("Hard rename routed through the audit log."));
+        rig.Signals.RaiseHow(3, How());
         rig.H.Runtime.Enqueue(new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += " // partial attempt"));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
@@ -322,6 +320,7 @@ public sealed class ReclassificationRunnerTests
         var task = await rig.LoadAsync();
         var reclassification = Assert.Single(task.Reclassifications);
         Assert.Empty(reclassification.InvalidatedGates);   // an additive escalation: there was nothing approved to invalidate
+        Assert.False(task.HasWhatStage);                   // a design reported as needed adds the design alone
         Assert.False(task.HowRequired);
         Assert.True(task.HowEscalated);                    // persisted by the event, not by configuration
         Assert.False(task.MayImplement);
@@ -363,7 +362,9 @@ public sealed class ReclassificationRunnerTests
 
         var prompt = rig.PromptsOf(done.Session!.Value).Single();
         Assert.StartsWith("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
-        Assert.Contains("Hard rename routed through the audit log.", prompt, StringComparison.Ordinal);
+        Assert.Contains(v2.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);                // the design now in force
+        Assert.DoesNotContain(v1.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);          // and not the one it replaced
+        Assert.DoesNotContain("Hard rename routed through the audit log.", prompt, StringComparison.Ordinal);
         Assert.Contains("assumptions that the new evidence invalidated", prompt, StringComparison.Ordinal);   // adapt, do not start over
         Assert.Contains("Adapt it", prompt, StringComparison.Ordinal);
     }
@@ -413,7 +414,7 @@ public sealed class ReclassificationRunnerTests
 
         // once the new WHAT is approved the HOW is asked for again; nothing may be implemented in between
         await rig.Whats.ApproveAsync(Fixture.TaskOne, task.PendingGate!.Id, @"C:\fixture");
-        rig.Signals.RaiseHow(5, How("Rename and keep the audit log."));
+        rig.Signals.RaiseHow(5, How("Keep the audit log while renaming?"));
         rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
 
         var howAgain = await rig.ContinueAsync();
@@ -430,7 +431,7 @@ public sealed class ReclassificationRunnerTests
     {
         var (rig, _) = await HowApprovedAsync();
         rig.Signals.RaiseReclassification(2, Report());
-        rig.Signals.RaiseHow(3, How("Hard rename routed through the audit log."));   // the retry's turn is the next collection round (the failed turn never reached one)
+        rig.Signals.RaiseHow(3, How(Revised));   // the retry's turn is the next collection round (the failed turn never reached one)
         rig.H.Runtime.Enqueue(new TurnScript(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// provisional"));
 
         // the second turn of the stretch (the revised proposal) cannot be carried out: the runtime fails
@@ -519,7 +520,8 @@ public sealed class ReclassificationRunnerTests
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("Rename the public method", prompt, StringComparison.Ordinal);
         Assert.Contains(Evidence, prompt, StringComparison.Ordinal);
-        Assert.Contains("Hard rename routed through the audit log.", prompt, StringComparison.Ordinal);
+        Assert.Contains(v2.How!.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hard rename routed through the audit log.", prompt, StringComparison.Ordinal);
     }
 
     // ---- regression: the small task stays direct -----------------------------------------------------------------------------------------------

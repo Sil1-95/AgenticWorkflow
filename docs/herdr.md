@@ -112,9 +112,14 @@ Editing the project changes future defaults. To repair one task, change that tas
 
 **A WHAT card** shows the summary, each decision with the file that states it, the files an approval binds (current specifications and the change's own), and whether the project files still
 say what was offered. **Read the specification files** shows each file as it was offered; a very large one is cut on screen, and says so. Once the files differ the card says what changed, and
-only **Request changes** and **Abort task** apply. The ACCEPT card shows the approved WHAT the same way, and refuses to accept once its files differ. Approving a HOW or answering a
-question is refused for the same reason, and nothing is recorded
-([concepts.md](concepts.md#when-an-approved-what-stops-being-current)). The cockpit shows no comparison between versions.
+only **Request changes** and **Abort task** apply.
+
+**A HOW card** shows the summary, each technical decision with the design file that states it, what the design was made against (the approved WHAT it belongs to, or, without a WHAT, the
+semantic revision whose intent it answers), the design files an approval binds (the change's design and the current designs read with it), and whether they still say what was offered. **Read the
+design files** shows each as it was offered. Once the design files, or those of its WHAT where it has one, differ, only **Request changes** and **Abort task** apply.
+
+The ACCEPT card shows the approved WHAT and HOW the same way, and refuses to accept once their files differ. Approving a HOW or answering a question is refused for the same reason, and
+nothing is recorded ([concepts.md](concepts.md#when-an-approved-what-stops-being-current)). The cockpit shows no comparison between versions.
 
 An approval carries the exact task, gate, semantic revision, binding and content hash that the cockpit showed. If anything changed meanwhile, the controller refuses the decision and the
 cockpit refreshes. Free text is never an approval. Every button shows a pending state, waits for the controller's reply and then refreshes; nothing is shown optimistically.

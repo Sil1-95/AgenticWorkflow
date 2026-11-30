@@ -12,30 +12,31 @@ public sealed class WriteAuthority
 {
     private readonly WorkspaceScope _excluded;
 
-    private WriteAuthority(bool isImplementation, SpecificationLayout? authoring, SpecificationLayout? frozen, WorkspaceScope excluded, bool restrictsCommands)
+    private WriteAuthority(bool isImplementation, SpecificationLayout? authoring, SpecificationLayout? frozen, ApprovedSpecification approved, WorkspaceScope excluded, bool restrictsCommands)
     {
         IsImplementation = isImplementation;
         Authoring = authoring;
         Frozen = frozen;
+        Approved = approved;
         RestrictsCommands = restrictsCommands;
         _excluded = excluded;
     }
 
     /// <summary>No change at all.</summary>
-    public static WriteAuthority None { get; } = new(false, null, null, new WorkspaceScope(), restrictsCommands: true);
+    public static WriteAuthority None { get; } = new(false, null, null, ApprovedSpecification.Nothing, new WorkspaceScope(), restrictsCommands: true);
 
     /// <summary>Implementation is permitted: what may change is decided by the rules of execution (the task's scope and the harness's tool policy), which this does not narrow.</summary>
-    public static WriteAuthority Implementation { get; } = new(true, null, null, new WorkspaceScope(), restrictsCommands: false);
+    public static WriteAuthority Implementation { get; } = new(true, null, null, ApprovedSpecification.Nothing, new WorkspaceScope(), restrictsCommands: false);
 
     /// <summary>
-    /// Implementation is permitted as under <see cref="Implementation"/>, except that current truth and the proposal, specifications and metadata of
-    /// <paramref name="layout"/>'s active change are controller-owned: what a person approved, and what it is relative to, stays as it is.
+    /// Implementation is permitted as under <see cref="Implementation"/>, except that current truth and those files of <paramref name="layout"/>'s active change
+    /// that <paramref name="approved"/> covers are controller-owned: what a person approved, and what it is relative to, stays as it is.
     /// </summary>
-    public static WriteAuthority ImplementationKeepingSpecification(SpecificationLayout layout)
+    public static WriteAuthority ImplementationKeepingSpecification(SpecificationLayout layout, ApprovedSpecification approved)
     {
         RequireActiveChange(layout);
 
-        return new WriteAuthority(true, null, layout, new WorkspaceScope(), restrictsCommands: false);
+        return new WriteAuthority(true, null, layout, approved, new WorkspaceScope(), restrictsCommands: false);
     }
 
     /// <summary>
@@ -44,12 +45,17 @@ public sealed class WriteAuthority
     /// </summary>
     /// <param name="layout">Names the specification artifacts and the one active change.</param>
     /// <param name="protectedPaths">The task's protected paths (as in <see cref="WorkspaceScope"/>), which stay protected even among those artifacts.</param>
-    /// <param name="keepApprovedWhat">True once the change's WHAT is approved: only its design and work list may then be written.</param>
-    public static WriteAuthority SpecificationAuthoring(SpecificationLayout layout, IEnumerable<string>? protectedPaths = null, bool keepApprovedWhat = false)
+    /// <param name="approved">What of the change a person has approved, which may then no longer be written: its WHAT, its design, or both.</param>
+    public static WriteAuthority SpecificationAuthoring(
+        SpecificationLayout layout,
+        IEnumerable<string>? protectedPaths = null,
+        ApprovedSpecification approved = ApprovedSpecification.Nothing)
     {
         RequireActiveChange(layout);
 
-        return new WriteAuthority(false, layout, keepApprovedWhat ? layout : null, new WorkspaceScope(protectedPaths: protectedPaths), restrictsCommands: true);
+        var frozen = approved == ApprovedSpecification.Nothing ? null : layout;
+
+        return new WriteAuthority(false, layout, frozen, approved, new WorkspaceScope(protectedPaths: protectedPaths), restrictsCommands: true);
     }
 
     public bool IsImplementation { get; }
@@ -60,8 +66,11 @@ public sealed class WriteAuthority
     /// <summary>The layout whose active change may be authored, or null unless this is specification-authoring authority.</summary>
     public SpecificationLayout? Authoring { get; }
 
-    /// <summary>The layout whose approved WHAT and current truth are controller-owned under this authority, or null when none are.</summary>
+    /// <summary>The layout whose approved files and current truth are controller-owned under this authority, or null when none are.</summary>
     public SpecificationLayout? Frozen { get; }
+
+    /// <summary>What of that layout's active change is approved and therefore controller-owned.</summary>
+    public ApprovedSpecification Approved { get; }
 
     /// <summary>
     /// Whether the agent's commands are narrowed to inspection and the configured checks as well as its file writes. True for a lock that holds the project still;
@@ -74,7 +83,7 @@ public sealed class WriteAuthority
 
     /// <summary>The same permissions over files, without narrowing the agent's commands: what a turn changed is still judged against them afterwards.</summary>
     public WriteAuthority AllowingCommands()
-        => RestrictsCommands ? new WriteAuthority(IsImplementation, Authoring, Frozen, _excluded, restrictsCommands: false) : this;
+        => RestrictsCommands ? new WriteAuthority(IsImplementation, Authoring, Frozen, Approved, _excluded, restrictsCommands: false) : this;
 
     /// <summary>
     /// Whether the file at <paramref name="relativePath"/> (workspace-relative, '/'-separated) may be created, changed or deleted. It judges the name only: that the
@@ -84,7 +93,7 @@ public sealed class WriteAuthority
     {
         ArgumentNullException.ThrowIfNull(relativePath);
 
-        if (Frozen?.IsApprovedWhatOrCurrentTruth(relativePath) == true)
+        if (Frozen?.IsControllerOwned(relativePath, Approved) == true)
             return false;
 
         return IsImplementation

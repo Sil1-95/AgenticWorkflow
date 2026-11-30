@@ -70,7 +70,8 @@ internal static class GateCommandErrors
         GateRefusal.StateMoved => "run changed meanwhile",
         GateRefusal.ConversationUnusable => "recorded agent conversation cannot be trusted",
         GateRefusal.WhatChanged => "specification files changed",
-        GateRefusal.WhatSnapshotUnavailable => "preserved specification copy unavailable",
+        GateRefusal.HowChanged => "design files changed",
+        GateRefusal.SnapshotUnavailable => "preserved specification copy unavailable",
         _ => reason.ToString(),
     };
 }

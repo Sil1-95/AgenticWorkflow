@@ -101,7 +101,7 @@ internal static class RolePrompts
     public static string ForPrimary(WorkflowTask task, PendingHumanInput input, string delta, SpecificationLayout? layout, bool recovering, PromptAudience audience)
     {
         if (input.Reclassification is { Origin: ReclassificationOrigin.Agent } reported && WasWorking(task, reported.PriorSemanticRevisionId))
-            return WithDirective(audience, WorkerReclassified(reported, layout, recovering));
+            return WithDirective(audience, WorkerReclassified(reported, task, layout, recovering));
 
         var askedByWorker = input.Kind == HumanInputKind.Clarification
             && task.Gates.FirstOrDefault(g => g.Id == input.Decision!.GateId) is { } gate
@@ -137,7 +137,7 @@ internal static class RolePrompts
     }
 
     /// <summary>The turn sent to the Primary when its Worker reported new evidence: the evidence itself, which the Primary has not seen, and what it invalidated.</summary>
-    public static string WorkerReclassified(Reclassification reclassification, SpecificationLayout? layout, bool recovering = false)
+    public static string WorkerReclassified(Reclassification reclassification, WorkflowTask task, SpecificationLayout? layout, bool recovering = false)
     {
         var text = new StringBuilder();
 
@@ -152,7 +152,7 @@ internal static class RolePrompts
         text.AppendLine(">>>");
         text.AppendLine($"Its reason: {reclassification.Reason.Trim()}");
         text.AppendLine();
-        text.Append(DirectPathPrompts.ReclassificationConsequences(reclassification, layout));
+        text.Append(DirectPathPrompts.ReclassificationConsequences(reclassification, task, layout));
 
         return text.ToString();
     }
@@ -178,8 +178,8 @@ internal static class RolePrompts
         if (task.ApprovedWhat is { } what)
             AppendBlock(text, "Approved WHAT:", WhatText.Anchor(what, forWork: true));
 
-        if (task.HowApproved && task.LatestHowGate?.How is { } how)
-            AppendBlock(text, "Approved HOW:", HowText.Render(how));
+        if (task.ApprovedHow is { } how)
+            AppendBlock(text, "Approved HOW:", HowText.Anchor(task, how, forWork: true));
     }
 
     private static void AppendProofObligations(StringBuilder text, WorkflowTask task)

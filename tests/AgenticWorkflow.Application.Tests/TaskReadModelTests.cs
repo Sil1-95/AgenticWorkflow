@@ -4,6 +4,7 @@ using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Reviews;
 using AgenticWorkflow.Core.Roles;
+using AgenticWorkflow.Core.Specifications;
 using AgenticWorkflow.Core.Verification;
 
 namespace AgenticWorkflow.Application.Tests;
@@ -23,7 +24,7 @@ public sealed class TaskReadModelTests
 
     private static WhatProposal What() => WhatFixtures.Offer();
 
-    private static HowProposal How() => new("Rename with the IDE refactoring.", "Meal.cs and its callers.", null, null, "A reflection caller would be missed.", null, "A strategy is worth a decision.", 1);
+    private static HowProposal How(DirectHarness h) => HowFixtures.Offer(h.Snapshot.Task.CurrentHowBasis!);
 
     private static TaskReadModel Project(DirectHarness h) => TaskReadModelProjector.Project(h.Snapshot.Task);
 
@@ -35,6 +36,8 @@ public sealed class TaskReadModelTests
 
     private static async Task<DirectHarness> VerifiedAsync(bool whatRequired = false, bool howRequired = false, bool reviewRequired = false, string? reviewer = null, bool proveRequired = false, string? prover = null, AcceptanceRequirement acceptance = AcceptanceRequirement.HumanRequired)
     {
+        whatRequired |= howRequired;   // a design is made against an approved WHAT
+
         var h = await DirectHarness.CreateAsync(acceptance: acceptance, whatRequired: whatRequired, howRequired: howRequired, reviewRequired: reviewRequired, reviewerProfile: reviewer, proveRequired: proveRequired, proverProfile: prover);
         await Approve(h, GateType.What, whatRequired);
         await Approve(h, GateType.How, howRequired);
@@ -62,7 +65,7 @@ public sealed class TaskReadModelTests
         }
         else
         {
-            await Do(h, s => h.Service.OpenHowGateAsync(s, id, How()));
+            await Do(h, s => h.Service.OpenHowGateAsync(s, id, How(h)));
             await Do(h, s => h.Service.ApproveHowAsync(s, id));
         }
     }
@@ -181,12 +184,18 @@ public sealed class TaskReadModelTests
         Assert.Equal((WorkflowStage.How, StageReason.ProposalNotYetMade), (Project(h).Stage, Project(h).StageReason));
 
         var id = h.Service.NewGateId();
-        await Do(h, s => h.Service.OpenHowGateAsync(s, id, How()));
+        var proposal = How(h);
+        await Do(h, s => h.Service.OpenHowGateAsync(s, id, proposal));
 
         var how = Project(h);
         Assert.Equal((WorkflowStage.How, StageReason.AwaitingHumanApproval), (how.Stage, how.StageReason));
         Assert.Equal(HumanRequestKind.HowApproval, how.PendingRequest!.Kind);
-        Assert.Equal("Rename with the IDE refactoring.", how.Gates.Last().How!.Strategy);
+        var view = how.Gates.Last().How!;
+        Assert.Equal(proposal.Artifacts.Identity.Value, view.Identity);
+        Assert.Equal(proposal.ContentHash, view.ContentHash);
+        Assert.Equal(h.Snapshot.Task.ApprovedWhatBasis!.Set.Value, view.WhatBasis!.Identity);
+        Assert.Equal(HowFixtures.DefaultChoice, Assert.Single(view.Decisions).Choice);
+        Assert.Equal((HowFixtures.Design, HowArtifactRole.ChangeHow), Assert.Single(view.Artifacts.Select(a => (a.Path, a.Role))));
 
         await Do(h, s => h.Service.ApproveHowAsync(s, id));
 

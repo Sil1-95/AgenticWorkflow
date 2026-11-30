@@ -108,21 +108,14 @@ internal sealed class StatusCommand(CliServices services)
         if (task.LatestWhatGate is { } latestWhat)
             text.AppendLine($"WHAT: {RunReportRenderer.StageState(task, latestWhat)}");
 
-        if (metadata is not null && RunOperationalReader.ComparedWhatGate(task) is { } compared)
-        {
-            var currency = await WhatCurrency.ObserveAsync(services.SpecificationDocuments, metadata.Workspace, compared.What!.Artifacts, cancellationToken).ConfigureAwait(false);
-            var subject = task.PendingGate?.Id == compared.Id ? "offered" : "approved";
-
-            text.AppendLine(currency.Status switch
-            {
-                WhatCurrencyStatus.Current => $"WHAT files: as {subject}",
-                WhatCurrencyStatus.Drifted => $"WHAT files: CHANGED since they were {subject}: {Format.Bounded(currency.Describe(), 400)}",
-                _ => $"WHAT files: not checked ({Format.Bounded(currency.Describe(), 400)})",
-            });
-        }
+        await AppendFilesAsync(text, task, GateType.What, metadata, cancellationToken).ConfigureAwait(false);
 
         if (task.LatestHowGate is { } latestHow)
             text.AppendLine($"HOW: {RunReportRenderer.StageState(task, latestHow)}");
+        else if (task.HasHowStage)
+            text.AppendLine("HOW: not proposed yet; nothing may be implemented until it is approved");
+
+        await AppendFilesAsync(text, task, GateType.How, metadata, cancellationToken).ConfigureAwait(false);
 
         var semantic = task.CurrentSemanticRevision;
         text.AppendLine($"Semantic revision: {semantic.Ordinal} ({semantic.Kind})");
@@ -178,6 +171,24 @@ internal sealed class StatusCommand(CliServices services)
         AppendRecordedOutcome(text, task, recorded, outcomeProblem);
 
         return text.ToString();
+    }
+
+    /// <summary>Whether the project files still say what the pending or approved WHAT or HOW names. Nothing is said where there is neither.</summary>
+    private async Task AppendFilesAsync(StringBuilder text, WorkflowTask task, GateType stage, RunMetadata? metadata, CancellationToken cancellationToken)
+    {
+        if (metadata is null || SpecificationCurrency.ComparedGate(task, stage) is not { } compared)
+            return;
+
+        var currency = await SpecificationCurrency.ObserveAsync(services.SpecificationDocuments, metadata.Workspace, task, compared, cancellationToken).ConfigureAwait(false);
+        var label = $"{stage.ToString().ToUpperInvariant()} files";
+        var subject = task.PendingGate?.Id == compared.Id ? "offered" : "approved";
+
+        text.AppendLine(currency.Status switch
+        {
+            SpecificationCurrencyStatus.Current => $"{label}: as {subject}",
+            SpecificationCurrencyStatus.Drifted => $"{label}: CHANGED since they were {subject}: {Format.Bounded(currency.Describe(), 400)}",
+            _ => $"{label}: not checked ({Format.Bounded(currency.Describe(), 400)})",
+        });
     }
 
     /// <summary>Who may do the work and who does it now: the strategy, the Worker's selection (which starts nothing by itself) and where execution stands.</summary>
@@ -292,10 +303,10 @@ internal sealed class StatusCommand(CliServices services)
                     continue;
                 }
 
-                if (gate.How is { } strategy)
+                if (gate.How is { } design)
                 {
-                    text.AppendLine($"  {gate.Type.ToString().ToUpperInvariant()} {gate.Id}: {Describe(decision.Action)}{Invalidated(task, gate)} (proposed under semantic revision {task.SemanticRevisions.First(r => r.Id == gate.SemanticRevisionId).Ordinal}, content {Format.ShortFingerprint(strategy.ContentHash)})");
-                    text.AppendLine($"    strategy: {Format.Bounded(strategy.Strategy, 200)}");
+                    text.AppendLine($"  {gate.Type.ToString().ToUpperInvariant()} {gate.Id}: {Describe(decision.Action)}{Invalidated(task, gate)} (proposed under semantic revision {task.SemanticRevisions.First(r => r.Id == gate.SemanticRevisionId).Ordinal}, content {Format.ShortFingerprint(design.ContentHash)})");
+                    text.AppendLine($"    how: {RunReportRenderer.HowLine(design)}");
 
                     if (decision.Feedback is { } changes)
                         text.AppendLine($"    feedback: {Format.Printable(changes)}");
@@ -352,7 +363,7 @@ internal sealed class StatusCommand(CliServices services)
     private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal)
     {
         text.AppendLine();
-        text.AppendLine("Pending gate: HOW (an implementation strategy the agent proposed; owned by AgenticWorkflow; durable, needs no agent session)");
+        text.AppendLine("Pending gate: HOW (a design proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
         RunReportRenderer.AppendHow(text, task, proposal, indent: "  ");
         text.AppendLine($"  binding: {(task.IsCurrent(proposal) ? "current" : "STALE; it was proposed under an earlier semantic revision and cannot be approved")}");
         text.AppendLine("  nothing was implemented, verified or completed; no implementation is bound to this proposal");
@@ -459,7 +470,7 @@ internal sealed class StatusCommand(CliServices services)
         else if (pending.Kind == HumanInputKind.HowApproved)
         {
             text.AppendLine($"  Your approval of the HOW proposal (semantic revision {pending.Revision.Ordinal}); the decision stands and is not repeated");
-            text.AppendLine($"  Strategy: {Format.Bounded(pending.How?.Strategy, 200)}");
+            text.AppendLine($"  How: {RunReportRenderer.HowLine(pending.How!)}");
         }
         else if (pending.Kind == HumanInputKind.HowChangesRequested)
         {

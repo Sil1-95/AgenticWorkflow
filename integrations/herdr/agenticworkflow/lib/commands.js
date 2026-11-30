@@ -33,7 +33,7 @@ export function approveRequest(task) {
   const { pending, gate } = found;
   if (!allows(pending, "approve")) return refuse("Approving is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This proposal is no longer current and cannot be approved.");
-  const files = gate.type === "what" ? filesProblem(task, gate) : null;
+  const files = filesProblem(task, gate);
   if (files) return refuse(`${files} Send it back, or abort.`);
   const proposal = gate.type === "what" ? gate.what : gate.how;
   if (!proposal?.contentHash) return refuse("The proposal's content is not available to approve.");

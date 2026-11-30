@@ -22,10 +22,6 @@ public enum WhatArtifactRole
 /// </summary>
 public sealed record WhatArtifact
 {
-    private const string BytesPrefix = "sha256:";
-    private const string TextPrefix = "text-sha256:";
-    private const int HexLength = 64;
-
     /// <param name="path">Workspace-relative and '/'-separated.</param>
     /// <param name="role">What the file is for.</param>
     /// <param name="bytesDigest">Of the exact bytes: it names the snapshot that preserves them.</param>
@@ -37,8 +33,8 @@ public sealed record WhatArtifact
 
         Path = SpecificationPaths.RequirePlain(path, nameof(path));
         Role = role;
-        BytesDigest = Digest(bytesDigest, BytesPrefix, nameof(bytesDigest));
-        TextDigest = Digest(textDigest, TextPrefix, nameof(textDigest));
+        BytesDigest = ArtifactDigests.Bytes(bytesDigest, nameof(bytesDigest));
+        TextDigest = ArtifactDigests.Text(textDigest, nameof(textDigest));
     }
 
     public string Path { get; }
@@ -51,12 +47,4 @@ public sealed record WhatArtifact
 
     /// <summary>Whether the file is current truth rather than part of the proposed change.</summary>
     public bool IsBase => Role == WhatArtifactRole.CurrentWhat;
-
-    private static string Digest(string value, string prefix, string name)
-        => value is not null
-           && value.Length == prefix.Length + HexLength
-           && value.StartsWith(prefix, StringComparison.Ordinal)
-           && value.AsSpan(prefix.Length).IndexOfAnyExcept("0123456789abcdef") < 0
-            ? value
-            : throw new ArgumentException($"'{value}' is not a '{prefix}' digest.", name);
 }

@@ -49,7 +49,7 @@ internal static class WhatText
         if (forWork)
         {
             text.Append($"These files and everything under {set.Change.CurrentDirectory}/ are controller-owned now: do not create, edit or delete any of them. "
-                        + $"The change's tasks.md is yours to keep up to date; neither it nor design.md can change what is required. If the requirement itself must change, report it with {AgentReclassificationSignal.ToolName} (stage \"what\").");
+                        + $"The change's tasks.md is yours to keep up to date; neither it nor design.md can change what is required. If the requirement itself must change, report it with {AgentReclassificationSignal.ToolName} (stage \"what\") and stop.");
         }
 
         return text.ToString().TrimEnd();

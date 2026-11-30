@@ -15,8 +15,7 @@ public sealed class ReclassificationTests
 
     private static WhatProposal What(string choice = WhatTestData.DefaultChoice) => WhatTestData.Offer(choice);
 
-    private static HowProposal How(string strategy = "Introduce a retry policy object.")
-        => new(strategy, "RetryPolicy decides; the importer asks it.", null, null, "One more class.", null, "Inline and policy are both plausible.", 1);
+    private static HowProposal How(TaskStream stream, string choice = HowTestData.DefaultChoice) => HowTestData.OfferOn(stream, choice, content: choice);
 
     private static Gate ApproveWhat(TaskStream stream, int at, string objective = "Retries on 429.")
     {
@@ -25,9 +24,18 @@ public sealed class ReclassificationTests
         return gate;
     }
 
-    private static Gate ApproveHow(TaskStream stream, int at, string strategy = "Introduce a retry policy object.")
+    /// <summary>Proposes and approves a HOW; where the task has a WHAT stage that is still unapproved, the WHAT it is designed against is approved first.</summary>
+    private static Gate ApproveHow(TaskStream stream, int at, string choice = HowTestData.DefaultChoice)
     {
-        var gate = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(strategy), At(at));
+        var opened = at;
+
+        if (!stream.State.WhatSatisfied)
+        {
+            ApproveWhat(stream, at);
+            opened++;
+        }
+
+        var gate = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(stream, choice), At(opened));
         stream.ApproveHow(gate.Id, At(at + 1));
         return gate;
     }
@@ -379,15 +387,15 @@ public sealed class ReclassificationTests
     // ---- WHAT -> HOW dependency through the explicit WHAT paths --------------------------------------------------------------------------
 
     [Fact]
-    public void A_later_approved_WHAT_makes_an_earlier_approved_HOW_no_longer_current()
+    public void A_later_WHAT_makes_an_earlier_approved_HOW_no_longer_current()
     {
-        var stream = NewStream();
-        var how = ApproveHow(stream, 1);   // the agent chose a HOW on its own, with no WHAT stage at all
+        var stream = NewStream(how: true);
+        var how = ApproveHow(stream, 1);
         Assert.True(stream.State.HowApproved);
 
         var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), What("A revised statement of the intent."), At(3));
-        Assert.True(stream.State.HowApproved);   // the superseding WHAT is only proposed so far
-        Assert.False(stream.State.MayImplement);   // the WHAT stage is unsatisfied meanwhile
+        Assert.False(stream.State.HowApproved);   // a design never outlives the intent it was made against being reopened
+        Assert.False(stream.State.MayImplement);
 
         stream.ApproveWhat(what.Id, At(4));
 
@@ -403,16 +411,16 @@ public sealed class ReclassificationTests
     }
 
     [Fact]
-    public void Revising_the_WHAT_by_request_changes_keeps_the_approved_HOW_until_a_WHAT_is_approved_again()
+    public void Sending_a_superseding_WHAT_back_does_not_bring_the_earlier_HOW_back()
     {
-        var stream = NewStream();
+        var stream = NewStream(how: true);
         var how = ApproveHow(stream, 1);
         var what = stream.OpenWhatGate(new GateId(Guid.NewGuid()), What(), At(3));
 
         stream.RequestChanges(what.Id, "Say more about 503.", At(4));
 
-        Assert.True(stream.State.HowApproved);   // nothing was approved, so nothing superseded it
-        Assert.Equal(GateStatus.Approved, stream.State.StatusOf(how));
+        Assert.False(stream.State.HowApproved);
+        Assert.Equal(GateStatus.Invalidated, stream.State.StatusOf(how));
         Assert.False(stream.State.MayImplement);
     }
 
@@ -421,7 +429,7 @@ public sealed class ReclassificationTests
     {
         var stream = NewStream(what: true, how: true);
         var what = ApproveWhat(stream, 1);
-        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(), At(3));
+        var how = stream.OpenHowGate(new GateId(Guid.NewGuid()), How(stream), At(3));
         stream.RequestChanges(how.Id, "Use a loop instead.", At(4));
         ApproveHow(stream, 5, "Inline retry loop.");
 

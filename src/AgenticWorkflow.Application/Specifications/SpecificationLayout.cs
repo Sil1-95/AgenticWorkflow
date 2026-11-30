@@ -54,7 +54,7 @@ public sealed class SpecificationLayout
     /// <summary>
     /// The layout the controller reserves for a task: the default root and a change of its own, named by the task's immutable identity, so that it is the same for
     /// the task in every process and no two tasks of a project share one. Nothing is created in the project by naming it, and it takes effect only once the task
-    /// has a WHAT stage (<see cref="InForceFor"/>).
+    /// has a WHAT or a HOW stage (<see cref="InForceFor"/>).
     /// </summary>
     public static SpecificationLayout ForTask(TaskId taskId) => new(DefaultRoot, $"{TaskChangePrefix}{taskId.Value:N}");
 
@@ -67,15 +67,15 @@ public sealed class SpecificationLayout
     }
 
     /// <summary>
-    /// This layout once <paramref name="task"/> has a WHAT stage (required from its start, opened by new evidence, or proposed earlier in its history), and null
-    /// until then. Without one nothing about specifications applies to the task: its files are not listed or judged apart, nothing is recorded about them and no
-    /// authority to write them exists. A stage never disappears, so a layout in force stays in force.
+    /// This layout once <paramref name="task"/> has a WHAT or a HOW stage (required from its start or opened by new evidence, and for the WHAT also proposed
+    /// earlier in its history), and null until then. Without one nothing about specifications applies to the task: its files are not listed or judged apart,
+    /// nothing is recorded about them and no authority to write them exists. A stage never disappears, so a layout in force stays in force.
     /// </summary>
     public SpecificationLayout? InForceFor(WorkflowTask task)
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        return task.HasWhatStage ? this : null;
+        return task.HasWhatStage || task.HasHowStage ? this : null;
     }
 
     /// <summary>How names of files are compared: as the file system does, without regard to case on Windows.</summary>
@@ -100,15 +100,31 @@ public sealed class SpecificationLayout
     }
 
     /// <summary>
-    /// Whether <paramref name="relativePath"/> is controller-owned for a task with a WHAT once implementation is permitted: anything under current truth, whatever
-    /// it is called, and the active change's proposal, specifications and metadata. Its design and work list are not.
+    /// Whether <paramref name="relativePath"/> is the controller's, so that no agent changes it: anything under current truth, whatever it is called, and those of
+    /// the active change's files that <paramref name="approved"/> covers (the proposal, specifications and metadata with the WHAT, the design with the HOW). The
+    /// work list never is.
     /// </summary>
-    public bool IsApprovedWhatOrCurrentTruth(string relativePath)
+    public bool IsControllerOwned(string relativePath, ApprovedSpecification approved)
     {
         ArgumentNullException.ThrowIfNull(relativePath);
 
         return IsCurrentTruth(relativePath)
-               || Classify(relativePath) is SpecificationArtifactRole.ChangeProposal or SpecificationArtifactRole.ChangeWhat or SpecificationArtifactRole.ChangeMetadata;
+               || Classify(relativePath) switch
+               {
+                   SpecificationArtifactRole.ChangeProposal or SpecificationArtifactRole.ChangeWhat or SpecificationArtifactRole.ChangeMetadata => approved.HasFlag(ApprovedSpecification.What),
+                   SpecificationArtifactRole.ChangeHow => approved.HasFlag(ApprovedSpecification.How),
+                   _ => false,
+               };
+    }
+
+    /// <summary>What of a change's own files the approvals standing for <paramref name="task"/> cover.</summary>
+    public static ApprovedSpecification ApprovedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        var what = task.WhatApproved ? ApprovedSpecification.What : ApprovedSpecification.Nothing;
+
+        return task.HowApproved ? what | ApprovedSpecification.How : what;
     }
 
     /// <summary>Whether <paramref name="relativePath"/> is under current truth, whatever it is called.</summary>

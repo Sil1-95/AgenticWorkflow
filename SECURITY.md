@@ -28,11 +28,12 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
   outside the writable scope or to a protected path is detected and prevents successful completion. AgenticWorkflow may give the working agent a repair turn while turns remain; otherwise
   the task blocks. Nothing stops the write itself, and the check [covers only what Git reports](docs/concepts.md#verification-and-evidence).
 * **Read-only roles.** Reviewers and provers are launched with read-only restrictions, and any observed workspace modification blocks the task. So is the Primary of a task whose execution
-  must be delegated, until the task has a WHAT stage; from then on it may write only its [specification files](docs/concepts.md#the-what-as-project-files): its file tools are refused
+  must be delegated, until the task has a WHAT or a HOW stage; from then on it may write only its [specification files](docs/concepts.md#the-what-as-project-files): its file tools are refused
   anything else, and any other observed change blocks the task.
-* **Approved requirements.** An approval of a WHAT is bound to exact files. While a task with a WHAT is implemented, current specifications and the approved files are refused to file tools,
-  a turn that changed them blocks the task, also when it was interrupted and is only compared on resumption, and nothing relies on an approval whose files differ. A shell command can still
-  write them; that is detected, not prevented. A task without a WHAT stage protects nothing under `openspec/` beyond its scope.
+* **Approved requirements and designs.** An approval of a WHAT, or of a HOW, is bound to exact files; each is approved on its own. While a task with a WHAT or a HOW stage is implemented, current
+  specifications and the files of whatever was approved are refused to file tools, a turn that changed them blocks the task, also when it was interrupted and is only compared on resumption, and
+  nothing relies on an approval whose files differ. A shell command can still write them; that is detected, not prevented. A task with neither stage protects nothing under `openspec/` beyond
+  its scope.
 * **Own sessions only.** The controller ends only what it started: its own isolated Herdr core, or, when you watch a task in your Herdr app, terminals carrying its own labels on your core.
   It never starts or stops your core, and never ends or types into any other terminal.
 * **Typing to an agent decides nothing.** A shown agent is an ordinary terminal you can type into. That text reaches the agent, never the workflow: it approves nothing, and the controller still

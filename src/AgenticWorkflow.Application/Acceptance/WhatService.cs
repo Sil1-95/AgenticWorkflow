@@ -21,9 +21,9 @@ public sealed class WhatService
 {
     private readonly WorkflowTaskService _tasks;
     private readonly ISpecificationDocumentReader _specifications;
-    private readonly IWhatSnapshotStore _snapshots;
+    private readonly ISpecificationSnapshotStore _snapshots;
 
-    public WhatService(WorkflowTaskService tasks, ISpecificationDocumentReader specifications, IWhatSnapshotStore snapshots)
+    public WhatService(WorkflowTaskService tasks, ISpecificationDocumentReader specifications, ISpecificationSnapshotStore snapshots)
     {
         ArgumentNullException.ThrowIfNull(tasks);
         ArgumentNullException.ThrowIfNull(specifications);
@@ -51,47 +51,17 @@ public sealed class WhatService
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = RequireApprovable(snapshot.Task, gateId);
 
-        await RequireOfferedFilesAsync(gate, workspacePath, cancellationToken).ConfigureAwait(false);
-        await RequirePreservedFilesAsync(taskId, gate, cancellationToken).ConfigureAwait(false);
+        var offered = gate.What!.Artifacts;
+        var currency = await SpecificationCurrency.ObserveAsync(_specifications, workspacePath, offered, cancellationToken).ConfigureAwait(false);
+
+        OfferedFilesRequirement.RequireCurrent(gate, "WHAT", currency, GateRefusal.WhatChanged);
+
+        await OfferedFilesRequirement
+            .RequirePreservedAsync(_snapshots, taskId, gate, "WHAT", offered.Artifacts.Select(a => a.BytesDigest), cancellationToken)
+            .ConfigureAwait(false);
 
         var change = await AcceptGateService.DecideAsync(() => _tasks.ApproveWhatAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);
         return new GateOutcome(gate, change);
-    }
-
-    private async Task RequireOfferedFilesAsync(Gate gate, string workspacePath, CancellationToken cancellationToken)
-    {
-        var currency = await WhatCurrency.ObserveAsync(_specifications, workspacePath, gate.What!.Artifacts, cancellationToken).ConfigureAwait(false);
-
-        if (currency.IsCurrent)
-            return;
-
-        if (currency.Status == WhatCurrencyStatus.Unavailable)
-        {
-            throw new GateRefusedException(
-                GateRefusal.WorkspaceUnavailable,
-                $"The specification files could not be read ({currency.Describe()}), so WHAT proposal {gate.Id} cannot be approved. Nothing was recorded.");
-        }
-
-        throw new GateRefusedException(
-            GateRefusal.WhatChanged,
-            $"The project files no longer say what WHAT proposal {gate.Id} offered ({currency.Describe()}), so it was not approved. Nothing was recorded. "
-            + "Restore the files to approve it, or request changes so that the WHAT is proposed again.");
-    }
-
-    private async Task RequirePreservedFilesAsync(TaskId taskId, Gate gate, CancellationToken cancellationToken)
-    {
-        try
-        {
-            foreach (var artifact in gate.What!.Artifacts.Artifacts)
-                await _snapshots.ReadAsync(taskId, artifact.BytesDigest, cancellationToken).ConfigureAwait(false);
-        }
-        catch (WhatSnapshotUnavailableException e)
-        {
-            throw new GateRefusedException(
-                GateRefusal.WhatSnapshotUnavailable,
-                $"The preserved copy of what WHAT proposal {gate.Id} offered cannot be read ({e.Message}), so it was not approved. Nothing was recorded; "
-                + "request changes so that the WHAT is proposed again.");
-        }
     }
 
     private static Gate RequireApprovable(WorkflowTask task, GateId gateId)

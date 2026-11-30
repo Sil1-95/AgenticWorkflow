@@ -11,6 +11,7 @@ global using AgenticWorkflow.Core.Revisions;
 global using AgenticWorkflow.Core.Roles;
 global using AgenticWorkflow.Persistence.Sqlite;
 global using AgenticWorkflow.Core.Verification;
+using AgenticWorkflow.Core.Tests;
 using Microsoft.Data.Sqlite;
 
 namespace AgenticWorkflow.Persistence.Sqlite.Tests;
@@ -206,7 +207,7 @@ internal static class Fixture
 
         // new evidence reclassifies the task to the HOW (M6, an additive escalation): the HOW is approved, then the work is implemented and verified again
         stream.Reclassify(new ReclassificationId(new Guid(77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), ReclassificationStage.How, "A \"hidden\" constraint — ünïcode & <angle>.", "The importer cannot keep its shape.", 2, "session-é", new ImplementationFingerprint("tree:edited"), true, Local(12));
-        stream.OpenHowGate(new GateId(new Guid(78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), new HowProposal("Wrap the importer.", "A wrapper decides.", null, null, "One more class.", null, "Two shapes are plausible.", 3), Local(12));
+        stream.OpenHowGate(new GateId(new Guid(78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), HowTestData.OfferOn(stream, "Wrap the \"importer\" — ünïcode & <angle>?", turn: 3), Local(12));
         stream.ApproveHow(stream.State.PendingGate!.Id, Local(12));
         stream.DelegateExecution("Wrap the \"importer\" — ünïcode & <angle>.", DelegationReasonCategory.ContextIsolation, "Keep the \"vendor\" code apart — ünïcode.", 4, "session-é", Local(12));
         stream.ReturnExecution("The wrapper needs a <decision> — ünïcode.", 1, "worker-session-é", Local(12));

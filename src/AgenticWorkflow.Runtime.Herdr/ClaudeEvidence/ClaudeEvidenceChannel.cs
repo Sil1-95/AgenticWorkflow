@@ -448,7 +448,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
             fromTicks,
             beforeTicks,
             record => record is { Kind: ClaudeEvidenceFormat.KindWhat, What: { } what }
-                ? new AgentWhatSignal(what.BaseSpecs, what.Summary, [.. what.Decisions.Select(d => new AgentWhatDecision(d.Decision, d.Artifact, d.Section))])
+                ? new AgentWhatSignal(what.BaseSpecs, what.Summary, SurfaceDecisions(what.Decisions))
                 : null);
 
     /// <summary>
@@ -460,8 +460,11 @@ public sealed class ClaudeEvidenceChannel : IDisposable
             fromTicks,
             beforeTicks,
             record => record is { Kind: ClaudeEvidenceFormat.KindHow, How: { } how }
-                ? new AgentHowSignal(how.Strategy, how.Components, how.DataAndControlFlow, how.Compatibility, how.RisksAndTradeoffs, how.VerificationApproach, how.Rationale)
+                ? new AgentHowSignal(how.BaseDesigns, how.Summary, SurfaceDecisions(how.Decisions))
                 : null);
+
+    private static IReadOnlyList<AgentSurfaceDecision> SurfaceDecisions(IReadOnlyList<RawSurfaceDecision> recorded)
+        => [.. recorded.Select(d => new AgentSurfaceDecision(d.Decision, d.Artifact, d.Section))];
 
     /// <summary>
     /// The reclassification reports the agent of THIS session made with the reclassification tool, between <paramref name="fromTicks"/> (inclusive) and

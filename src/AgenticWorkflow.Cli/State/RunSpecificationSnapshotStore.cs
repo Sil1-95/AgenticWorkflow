@@ -9,7 +9,7 @@ namespace AgenticWorkflow.Cli.State;
 /// those bytes. A copy is written beside its final name and moved into place, so a name never holds part of a file; one already there and intact is left alone.
 /// A copy nothing refers to (an offer that was never recorded) is harmless and is never taken as anything.
 /// </summary>
-internal sealed class RunWhatSnapshotStore(RunStore store) : IWhatSnapshotStore
+internal sealed class RunSpecificationSnapshotStore(RunStore store) : ISpecificationSnapshotStore
 {
     public const string DirectoryName = "approved-artifacts";
 
@@ -60,12 +60,12 @@ internal sealed class RunWhatSnapshotStore(RunStore store) : IWhatSnapshotStore
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new WhatSnapshotUnavailableException($"the preserved copy of {bytesDigest} is missing or cannot be read", e);
+            throw new SpecificationSnapshotUnavailableException($"the preserved copy of {bytesDigest} is missing or cannot be read", e);
         }
 
         return Names(bytesDigest, content)
             ? content
-            : throw new WhatSnapshotUnavailableException($"the preserved copy of {bytesDigest} no longer holds what that digest names");
+            : throw new SpecificationSnapshotUnavailableException($"the preserved copy of {bytesDigest} no longer holds what that digest names");
     }
 
     private string DirectoryOf(TaskId taskId) => Path.Combine(store.RunDirectory(taskId), DirectoryName);

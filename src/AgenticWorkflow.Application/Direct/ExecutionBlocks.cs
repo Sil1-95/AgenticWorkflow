@@ -107,7 +107,7 @@ public static class WhatStageBlock
 
 /// <summary>
 /// The BLOCKED recorded when an agent changed specification files that are the controller's while it was implementing: current specifications, or the files of an
-/// approved WHAT. Nothing is absorbed or reverted. Like <see cref="WhatStageBlock"/> it is not recoverable work.
+/// approved WHAT or HOW. Nothing is absorbed or reverted. Like <see cref="WhatStageBlock"/> it is not recoverable work.
 /// </summary>
 public static class SpecificationBlock
 {

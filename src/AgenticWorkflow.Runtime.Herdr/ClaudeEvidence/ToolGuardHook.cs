@@ -43,9 +43,8 @@ public static class ToolGuardHook
     private static string Writable(WriteAuthority permitted)
     {
         var layout = permitted.Authoring!;
-        var files = permitted.Frozen is null ? "proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md" : "design.md and tasks.md";
 
-        return $"your file tools may write only the specification artifacts of the change '{layout.ActiveChange}' ({files} under {layout.Root}/changes/{layout.ActiveChange}/).";
+        return $"your file tools may write only the specification artifacts of the change '{layout.ActiveChange}' ({permitted.Approved.WritableChangeFiles()} under {layout.Root}/changes/{layout.ActiveChange}/).";
     }
 
     private static string FenceRefusal(WriteAuthority permitted)
@@ -53,9 +52,14 @@ public static class ToolGuardHook
             ? $"AgenticWorkflow: implementation is not permitted in this turn, so this file tool was refused and nothing was changed. In this turn {Writable(permitted)}"
             : "AgenticWorkflow: you may not change files in this turn, so this tool was refused and nothing was changed.";
 
-    private const string ControllerOwnedRefusal =
-        "AgenticWorkflow: current specifications and the approved WHAT are controller-owned, so this file tool was refused and nothing was changed. If the requirement "
-        + "itself must change, report it with " + AgentReclassificationSignal.ToolName + " (stage \"what\").";
+    private static string ControllerOwnedRefusal(ApprovedSpecification approved)
+    {
+        var report = approved.HasFlag(ApprovedSpecification.How)
+            ? $"If the design must change, report it with {AgentReclassificationSignal.ToolName} (stage \"how\"); if the requirement itself must change, with stage \"what\"."
+            : $"If the requirement itself must change, report it with {AgentReclassificationSignal.ToolName} (stage \"what\").";
+
+        return $"AgenticWorkflow: {approved.ControllerOwnedFiles()} are controller-owned, so this file tool was refused and nothing was changed. {report}";
+    }
 
     private const string HumanControlRefusal =
         "AgenticWorkflow: its control operations (accept, approve, answer, request changes, bind, abort, project configuration) are a person's, so an agent may not "
@@ -176,7 +180,7 @@ public static class ToolGuardHook
             var cwd = Text(root, "cwd");
 
             if (held.IsImplementation)
-                return LockedFileWrite.WritesControllerOwned(held, tool, input, cwd, channel.Workspace) ? ControllerOwnedRefusal : null;
+                return LockedFileWrite.WritesControllerOwned(held, tool, input, cwd, channel.Workspace) ? ControllerOwnedRefusal(held.Approved) : null;
 
             if (held.Authoring is not null && LockedFileWrite.IsAllowed(held, tool, input, cwd, channel.Workspace))
                 return null;
@@ -229,7 +233,7 @@ internal static class ImplementationLock
             layout?.Root,
             layout?.ActiveChange,
             authority.ProtectedPaths,
-            authority.Authoring is not null && authority.Frozen is not null);
+            authority.Approved);
 
         File.WriteAllText(PathIn(channelDirectory), JsonSerializer.Serialize(recorded, ClaudeEvidenceFormat.Json));
     }
@@ -245,12 +249,16 @@ internal static class ImplementationLock
             if (JsonSerializer.Deserialize<Recorded>(File.ReadAllText(PathIn(channelDirectory)), ClaudeEvidenceFormat.Json) is not { } recorded)
                 return WriteAuthority.None;
 
+            // A record that does not say what is approved, in terms known here, permits nothing: it is never read as "nothing is approved".
+            if (recorded.Approved is not { } approved || !approved.IsKnown())
+                return WriteAuthority.None;
+
             var layout = recorded.Root is null ? null : new SpecificationLayout(recorded.Root, recorded.ActiveChange);
 
             if (recorded.Implementation)
-                return layout is null ? WriteAuthority.None : WriteAuthority.ImplementationKeepingSpecification(layout);
+                return layout is null ? WriteAuthority.None : WriteAuthority.ImplementationKeepingSpecification(layout, approved);
 
-            var authority = layout is null ? WriteAuthority.None : WriteAuthority.SpecificationAuthoring(layout, recorded.ProtectedPaths, recorded.KeepsApprovedWhat);
+            var authority = layout is null ? WriteAuthority.None : WriteAuthority.SpecificationAuthoring(layout, recorded.ProtectedPaths, approved);
 
             return recorded.RestrictsCommands ? authority : authority.AllowingCommands();
         }
@@ -266,5 +274,5 @@ internal static class ImplementationLock
         string? Root,
         string? ActiveChange,
         IReadOnlyList<string> ProtectedPaths,
-        bool KeepsApprovedWhat);
+        ApprovedSpecification? Approved);
 }

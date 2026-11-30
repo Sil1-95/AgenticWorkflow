@@ -199,23 +199,24 @@ public static class ClaudeClarificationServer
         var execution = new ExecutionCalls(latestTurnStart);
 
         long? whatAcceptedAt = null;
+        long? howAcceptedAt = null;
 
         while (await stdin.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            // The controller may find that the files do not make a WHAT and ask again, in a later turn of this conversation.
-            if (whatAcceptedAt is { } accepted && latestTurnStart?.Invoke() is { } started && started > accepted)
-            {
-                proposed = false;
-                whatAcceptedAt = null;
-            }
+            // The controller may find that the files do not make a WHAT or a HOW and ask again, in a later turn of this conversation.
+            AllowAgainInLaterTurn(ref proposed, ref whatAcceptedAt, latestTurnStart);
+            AllowAgainInLaterTurn(ref proposedHow, ref howAcceptedAt, latestTurnStart);
 
             var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening);
 
             if (proposed)
                 whatAcceptedAt ??= DateTime.UtcNow.Ticks;
+
+            if (proposedHow)
+                howAcceptedAt ??= DateTime.UtcNow.Ticks;
 
             if (reply is not null)
             {
@@ -225,6 +226,15 @@ public static class ClaudeClarificationServer
         }
 
         return 0;
+    }
+
+    private static void AllowAgainInLaterTurn(ref bool proposed, ref long? acceptedAt, Func<long?>? latestTurnStart)
+    {
+        if (acceptedAt is { } accepted && latestTurnStart?.Invoke() is { } started && started > accepted)
+        {
+            proposed = false;
+            acceptedAt = null;
+        }
     }
 
     /// <summary>The answer of a server that offers the clarification tool only (the original contract) to one JSON-RPC line, or null for a notification.</summary>
@@ -471,7 +481,7 @@ public static class ClaudeClarificationServer
             return Text($"The HOW was not sent: {problem}. Correct it and call the tool again.", isError: true);
 
         if (proposed)
-            return Text("A HOW was already proposed in this session; propose only one and wait for the decision.", isError: true);
+            return Text("A HOW was already proposed in this turn; propose only one and wait for the decision.", isError: true);
 
         proposed = true;
 
@@ -1222,67 +1232,105 @@ public static class ClaudeClarificationServer
         return true;
     }
 
-    private static readonly string[] WhatFields = ["base_specs", "summary", "decisions"];
+    private static readonly string[] WhatFields = [WhatBasesField, "summary", "decisions"];
 
-    private static readonly string[] WhatDecisionFields = ["decision", "artifact", "section"];
+    private static readonly string[] HowFields = [HowBasesField, "summary", "decisions"];
+
+    private static readonly string[] DecisionFields = ["decision", "artifact", "section"];
+
+    private const string WhatBasesField = "base_specs";
+
+    private const string HowBasesField = "base_designs";
 
     /// <summary>
     /// The structured proposal of a well-formed WHAT call, or the reason it is not one: which current specifications the change is relative to, and the bounded
     /// decision surface a person is asked about. The WHAT itself is in the project's files, which the controller reads; no file content is accepted here. The
-    /// surface's bounds are Core's own (<see cref="WhatDecisionSurface"/>). Shared with the hook.
+    /// surface's bounds are Core's own (<see cref="DecisionSurface"/>). Shared with the hook.
     /// </summary>
     internal static bool TryReadWhat(JsonElement input, out AgentWhatSignal signal, out string problem)
     {
-        signal = new AgentWhatSignal([], null, []);
+        var read = TryReadProposal(
+            input, WhatFields, WhatBasesField, WhatArtifactSet.MaxArtifacts, "current specification paths (empty for a new capability)",
+            out var bases, out var summary, out var decisions, out problem);
 
-        if (!IsObjectOf(input, WhatFields, "the tool input", out problem))
+        signal = new AgentWhatSignal(bases, summary, decisions);
+        return read;
+    }
+
+    /// <summary>
+    /// The structured proposal of a well-formed HOW call, or the reason it is not one, exactly as for the WHAT (<see cref="TryReadWhat"/>): which further current
+    /// designs the change's design builds on, and the decision surface. The design itself is in the project's files; no design text is accepted here.
+    /// </summary>
+    internal static bool TryReadHow(JsonElement input, out AgentHowSignal signal, out string problem)
+    {
+        var read = TryReadProposal(
+            input, HowFields, HowBasesField, HowArtifactSet.MaxArtifacts, "current design paths (empty when there is no other)",
+            out var bases, out var summary, out var decisions, out problem);
+
+        signal = new AgentHowSignal(bases, summary, decisions);
+        return read;
+    }
+
+    /// <summary>The closed shape both proposals share. What is read is only meaningful when this returns true.</summary>
+    private static bool TryReadProposal(
+        JsonElement input,
+        string[] fields,
+        string basesField,
+        int maxBases,
+        string basesMeaning,
+        out List<string> bases,
+        out string? summary,
+        out List<AgentSurfaceDecision> decisions,
+        out string problem)
+    {
+        bases = [];
+        summary = null;
+        decisions = [];
+
+        if (!IsObjectOf(input, fields, "the tool input", out problem))
             return false;
 
-        if (!input.TryGetProperty("base_specs", out var bases) || bases.ValueKind != JsonValueKind.Array || bases.GetArrayLength() > WhatArtifactSet.MaxArtifacts)
+        if (!input.TryGetProperty(basesField, out var declared) || declared.ValueKind != JsonValueKind.Array || declared.GetArrayLength() > maxBases)
         {
-            problem = $"'base_specs' is required and must be a list of at most {WhatArtifactSet.MaxArtifacts} current specification paths (empty for a new capability)";
+            problem = $"'{basesField}' is required and must be a list of at most {maxBases} {basesMeaning}";
             return false;
         }
 
-        var baseSpecs = new List<string>();
-
-        foreach (var element in bases.EnumerateArray())
+        foreach (var element in declared.EnumerateArray())
         {
             if (element.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(element.GetString()) || element.GetString()!.Length > SpecificationPaths.MaxLength)
             {
-                problem = $"every entry of 'base_specs' must be a file path of at most {SpecificationPaths.MaxLength} characters";
+                problem = $"every entry of '{basesField}' must be a file path of at most {SpecificationPaths.MaxLength} characters";
                 return false;
             }
 
-            baseSpecs.Add(element.GetString()!.Trim());
+            bases.Add(element.GetString()!.Trim());
         }
 
-        if (!TryOptionalText(input, "summary", out var summary, out problem))
+        if (!TryOptionalText(input, "summary", out summary, out problem))
             return false;
 
-        if (!input.TryGetProperty("decisions", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() is 0 or > WhatDecisionSurface.MaxDecisions)
+        if (!input.TryGetProperty("decisions", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() is 0 or > DecisionSurface.MaxDecisions)
         {
-            problem = $"'decisions' is required and must list between 1 and {WhatDecisionSurface.MaxDecisions} decisions";
+            problem = $"'decisions' is required and must list between 1 and {DecisionSurface.MaxDecisions} decisions";
             return false;
         }
-
-        var decisions = new List<AgentWhatDecision>();
 
         foreach (var element in list.EnumerateArray())
         {
-            if (!IsObjectOf(element, WhatDecisionFields, "every decision", out problem)
-                || !TryField(element, "decision", WhatDecisionSurface.MaxChoiceLength, out var choice, out problem)
+            if (!IsObjectOf(element, DecisionFields, "every decision", out problem)
+                || !TryField(element, "decision", DecisionSurface.MaxChoiceLength, out var choice, out problem)
                 || !TryField(element, "artifact", SpecificationPaths.MaxLength, out var artifact, out problem)
                 || !TryOptionalText(element, "section", out var section, out problem))
                 return false;
 
-            decisions.Add(new AgentWhatDecision(choice, artifact, section));
+            decisions.Add(new AgentSurfaceDecision(choice, artifact, section));
         }
 
         try
         {
             // Core's own constructors are the one place the bounds live: lengths, total size, control characters, plain paths.
-            _ = new WhatDecisionSurface(summary, decisions.Select(d => new WhatDecision(d.Decision, WhatSets.Normalize(d.Artifact), d.Section)).ToList());
+            _ = new DecisionSurface(summary, decisions.Select(d => new SurfaceDecision(d.Decision, WhatSets.Normalize(d.Artifact), d.Section)).ToList());
         }
         catch (ArgumentException e)
         {
@@ -1290,7 +1338,6 @@ public static class ClaudeClarificationServer
             return false;
         }
 
-        signal = new AgentWhatSignal(baseSpecs, summary, decisions);
         return true;
     }
 
@@ -1325,49 +1372,6 @@ public static class ClaudeClarificationServer
 
         var text = element.GetString()!.Trim();
         value = text.Length == 0 ? null : text;
-        return true;
-    }
-
-    private static readonly string[] HowFields = ["strategy", "components", "data_and_control_flow", "compatibility", "risks_and_tradeoffs", "verification_approach", "rationale"];
-
-    /// <summary>
-    /// The bounded proposal of a well-formed HOW call, or the reason it is not one. As for the WHAT, the bounds are Core's own (<see cref="HowProposal"/>), so a
-    /// proposal that is recorded can always be opened as a gate. Shared with the hook.
-    /// </summary>
-    internal static bool TryReadHow(JsonElement input, out AgentHowSignal signal, out string problem)
-    {
-        signal = new AgentHowSignal(string.Empty, string.Empty, null, null, string.Empty, null, string.Empty);
-
-        if (!TryReadSections(input, HowFields, ["data_and_control_flow", "compatibility", "verification_approach"], "HOW", out var values, out problem))
-            return false;
-
-        try
-        {
-            _ = new HowProposal(
-                values["strategy"]!,
-                values["components"]!,
-                values["data_and_control_flow"],
-                values["compatibility"],
-                values["risks_and_tradeoffs"]!,
-                values["verification_approach"],
-                values["rationale"]!,
-                turn: 1);
-        }
-        catch (ArgumentException e)
-        {
-            problem = e.Message.Split(" (Parameter", 2)[0];
-            return false;
-        }
-
-        signal = new AgentHowSignal(
-            values["strategy"]!,
-            values["components"]!,
-            values["data_and_control_flow"],
-            values["compatibility"],
-            values["risks_and_tradeoffs"]!,
-            values["verification_approach"],
-            values["rationale"]!);
-
         return true;
     }
 
@@ -1432,51 +1436,63 @@ public static class ClaudeClarificationServer
     }
 
     private static JsonObject WhatToolDefinition()
+        => ProposalToolDefinition(
+            AgentWhatSignal.ToolName,
+            "Put the WHAT of this task in front of the person who owns it for approval, before anything is implemented. First write it as the project files you were told about "
+            + "(the change's proposal and specification files); then call this to say they are complete. Send no specification text: the controller reads the files. The person approves "
+            + "those files together with the decisions you name. " + ProposalContract,
+            WhatBasesField,
+            "The existing current specification files the change is relative to, as paths from the project root. Empty for a new capability.",
+            WhatArtifactSet.MaxArtifacts,
+            "The file of your change, or the declared current specification, that states it.");
+
+    private const string ProposalContract =
+        "A proposal is a contract a person approves, not a question: if a decision only the person can make is still open, ask it first with the " + AgentClarificationSignal.ToolName
+        + " tool. After calling it, stop and wait, and change no file until the proposal is decided.";
+
+    /// <summary>The WHAT and HOW proposals take the same shape: the further current files built on, a summary and the decisions that are the person's.</summary>
+    private static JsonObject ProposalToolDefinition(string name, string description, string basesField, string basesDescription, int maxBases, string artifactDescription)
     {
-        JsonObject Text(string description, int maxLength) => new() { ["type"] = "string", ["description"] = description, ["maxLength"] = maxLength };
+        JsonObject Text(string meaning, int maxLength) => new() { ["type"] = "string", ["description"] = meaning, ["maxLength"] = maxLength };
 
         return new JsonObject
         {
-            ["name"] = AgentWhatSignal.ToolName,
-            ["description"] =
-                "Put the WHAT of this task in front of the person who owns it for approval, before anything is implemented. First write it as the project files you were told about "
-                + "(the change's proposal and specification files); then call this to say they are complete. Send no specification text: the controller reads the files. The person approves "
-                + "those files together with the decisions you name. A proposal is a contract a person approves, not a question: if a decision only the person can make is still open, "
-                + "ask it first with the " + AgentClarificationSignal.ToolName + " tool. After calling it, stop and wait, and change no file until the proposal is decided.",
+            ["name"] = name,
+            ["description"] = description,
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
                 ["properties"] = new JsonObject
                 {
-                    ["base_specs"] = new JsonObject
+                    [basesField] = new JsonObject
                     {
                         ["type"] = "array",
-                        ["description"] = "The existing current specification files the change is relative to, as paths from the project root. Empty for a new capability.",
-                        ["maxItems"] = WhatArtifactSet.MaxArtifacts,
+                        ["description"] = basesDescription,
+                        ["maxItems"] = maxBases,
                         ["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = SpecificationPaths.MaxLength },
                     },
-                    ["summary"] = Text("Optional. What the change is about, in a few sentences.", WhatDecisionSurface.MaxSummaryLength),
+                    ["summary"] = Text("Optional. What the change is about, in a few sentences.", DecisionSurface.MaxSummaryLength),
                     ["decisions"] = new JsonObject
                     {
                         ["type"] = "array",
-                        ["description"] = $"The material choices that are the person's to make, kept short: at most {WhatDecisionSurface.MaxTotalLength} characters in total with the summary.",
+                        ["description"] = $"The material choices that are the person's to make, kept short: at most {DecisionSurface.MaxTotalLength} characters in total with the summary.",
                         ["minItems"] = 1,
-                        ["maxItems"] = WhatDecisionSurface.MaxDecisions,
+                        ["maxItems"] = DecisionSurface.MaxDecisions,
                         ["items"] = new JsonObject
                         {
                             ["type"] = "object",
                             ["properties"] = new JsonObject
                             {
-                                ["decision"] = Text("The choice, stated so that a person can answer it.", WhatDecisionSurface.MaxChoiceLength),
-                                ["artifact"] = Text("The file of your change, or the declared current specification, that states it.", SpecificationPaths.MaxLength),
-                                ["section"] = Text("Optional. The heading or section of that file.", WhatDecisionSurface.MaxSectionLength),
+                                ["decision"] = Text("The choice, stated so that a person can answer it.", DecisionSurface.MaxChoiceLength),
+                                ["artifact"] = Text(artifactDescription, SpecificationPaths.MaxLength),
+                                ["section"] = Text("Optional. The heading or section of that file.", DecisionSurface.MaxSectionLength),
                             },
                             ["required"] = new JsonArray("decision", "artifact"),
                             ["additionalProperties"] = false,
                         },
                     },
                 },
-                ["required"] = new JsonArray("base_specs", "decisions"),
+                ["required"] = new JsonArray(basesField, "decisions"),
                 ["additionalProperties"] = false,
             },
         };
@@ -1634,35 +1650,16 @@ public static class ClaudeClarificationServer
     }
 
     private static JsonObject HowToolDefinition()
-    {
-        JsonObject Field(string description, int maxLength) => new() { ["type"] = "string", ["description"] = description, ["maxLength"] = maxLength };
-
-        return new JsonObject
-        {
-            ["name"] = AgentHowSignal.ToolName,
-            ["description"] =
-                "Put the implementation strategy of this task in front of the person who owns it for approval, before you implement anything, when the strategy is consequential: "
-                + "state the approach, the components and their responsibilities and the tradeoffs, never source code, a file-by-file plan or a task checklist. It is a contract the person approves, "
-                + "not a question: never leave open in it a decision only the person can make; if one is open, ask it first with the " + AgentClarificationSignal.ToolName + " tool. After calling it, "
-                + "stop and wait, and change no file until the proposal is approved.",
-            ["inputSchema"] = new JsonObject
-            {
-                ["type"] = "object",
-                ["properties"] = new JsonObject
-                {
-                    ["strategy"] = Field("The chosen approach, in one coherent statement, and the architectural shape it gives the change.", HowProposal.MaxSectionLength),
-                    ["components"] = Field("The components or interfaces involved and what each is responsible for.", HowProposal.MaxSectionLength),
-                    ["data_and_control_flow"] = Field("Optional. The important data or control flow, where it is part of the design.", HowProposal.MaxSectionLength),
-                    ["compatibility"] = Field("Optional. The persistence, migration or compatibility strategy, when it applies.", HowProposal.MaxSectionLength),
-                    ["risks_and_tradeoffs"] = Field("The main risks and the tradeoffs made, including the principal alternative you did not choose and why.", HowProposal.MaxSectionLength),
-                    ["verification_approach"] = Field("Optional. How the strategy will be verified, where that is part of the design.", HowProposal.MaxSectionLength),
-                    ["rationale"] = Field("Why a human decision on this strategy is warranted (for example, which approaches are plausible and differ materially).", HowProposal.MaxRationaleLength),
-                },
-                ["required"] = new JsonArray("strategy", "components", "risks_and_tradeoffs", "rationale"),
-                ["additionalProperties"] = false,
-            },
-        };
-    }
+        => ProposalToolDefinition(
+            AgentHowSignal.ToolName,
+            "Put the HOW (design) of this task in front of the person who owns it for approval, before anything is implemented and, where the task has a WHAT, after that is approved. First write it as the "
+            + "project file you were told about (the change's design.md); then call this to say it is complete. Send no design text: the controller reads the files. The person approves "
+            + "those files together with the technical decisions you name. " + ProposalContract,
+            HowBasesField,
+            "Further existing current design files yours builds on, as paths from the project root; the one beside each current specification of an approved WHAT takes part without "
+            + "being named. Empty when there is no other.",
+            HowArtifactSet.MaxArtifacts,
+            "The design file, your change's or a current one, that states it.");
 
     private static JsonNode ToolDefinition() => new JsonObject
     {
