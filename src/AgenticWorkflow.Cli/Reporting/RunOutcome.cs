@@ -71,6 +71,12 @@ internal enum RunOutcome
     /// <summary>The proof still failed or was inconclusive after the last permitted agent turn.</summary>
     ProofUnresolved,
 
+    /// <summary>The proof could not establish a claim and nothing meaningful remains for the working agent to change: evidence is required. BLOCKED; <c>aw continue</c> re-proves.</summary>
+    ProofInconclusive,
+
+    /// <summary>The proof was inconclusive and the turn limit came before the working agent's one opportunity to make the claim establishable. BLOCKED; <c>aw continue</c> gives it that opportunity.</summary>
+    ProofInconclusivePending,
+
     /// <summary>PROVE is required and no Proof Contract was bound before implementation: none was submitted after the one reminder, or the project was changed before one existed. The workspace is preserved.</summary>
     ProofContractMissing,
 
@@ -197,6 +203,9 @@ internal static class ExitCodes
     /// <summary>An agent changed current specifications or the files of an approved WHAT or HOW: the run is BLOCKED and nothing was recorded as implemented for that turn.</summary>
     public const int SpecificationViolation = 38;
 
+    /// <summary>The proof is inconclusive and blocked: either nothing meaningful remains to change (evidence or an external condition is required; <c>aw continue</c> runs a fresh prover over the same candidate) or the working agent's one opportunity is still pending (<c>aw continue</c> gives it).</summary>
+    public const int ProofInconclusive = 39;
+
     /// <summary>The conventional "terminated by Ctrl+C" code.</summary>
     public const int Cancelled = 130;
 
@@ -222,6 +231,7 @@ internal static class ExitCodes
         RunOutcome.ProverUnbound => ProverUnbound,
         RunOutcome.ProverModifiedWorkspace => ProverModifiedWorkspace,
         RunOutcome.ProofUnresolved => ProofUnresolved,
+        RunOutcome.ProofInconclusive or RunOutcome.ProofInconclusivePending => ProofInconclusive,
         RunOutcome.ProofContractMissing => ProofContractMissing,
         RunOutcome.UnchangedWithoutConclusion => NoProjectChangeObserved,
         RunOutcome.ExecutionStrategyViolation => ExecutionStrategyViolation,
@@ -273,6 +283,8 @@ internal static class RunOutcomeClassifier
             DirectRunStatus.ProverUnbound => RunOutcome.ProverUnbound,
             DirectRunStatus.ProverModifiedWorkspace => RunOutcome.ProverModifiedWorkspace,
             DirectRunStatus.ProofUnresolved => RunOutcome.ProofUnresolved,
+            DirectRunStatus.ProofInconclusive => RunOutcome.ProofInconclusive,
+            DirectRunStatus.ProofInconclusiveRepairPending => RunOutcome.ProofInconclusivePending,
             DirectRunStatus.ProofContractMissing => RunOutcome.ProofContractMissing,
             DirectRunStatus.UnchangedWithoutConclusion => RunOutcome.UnchangedWithoutConclusion,
             DirectRunStatus.ExecutionStrategyViolation => RunOutcome.ExecutionStrategyViolation,

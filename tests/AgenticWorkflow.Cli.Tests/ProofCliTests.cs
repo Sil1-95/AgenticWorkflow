@@ -341,6 +341,160 @@ public sealed class ProofCliTests
         Assert.Equal(ProofStatus.Failed, task.ProofStatus);
     }
 
+    // ---- a proof that does not pass over a candidate nobody changes --------------------------------------------------------------------
+
+    private static AgentProofSubmission Inconclusive()
+        => new("The observation is not possible here.", [new AgentProofClaimResult("c1", "inconclusive", ["verification:symbol_present"], "The staging service the claim observes is unreachable.")]);
+
+    private static async Task<(CliHarness Harness, TaskId RunId)> BlockedInconclusiveAsync()
+    {
+        var harness = NewHarness(maxTurns: 4);
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Inconclusive();
+
+        var exit = await harness.RunAsync("run", "task", "--require", "prove");
+
+        Assert.Equal(39, exit);
+
+        return (harness, harness.PrintedRunId());
+    }
+
+    [Fact]
+    public async Task An_inconclusive_proof_on_an_unchanged_candidate_exits_39_blocked_and_says_so_without_calling_it_a_failure()
+    {
+        var (harness, runId) = await BlockedInconclusiveAsync();
+        using var _ = harness;
+
+        var output = harness.Out.ToString();
+        Assert.Contains("BLOCKED - PROOF INCONCLUSIVE - EVIDENCE REQUIRED", output);
+        Assert.DoesNotContain("PROOF STILL FAILING", output);
+        Assert.Contains("Proof round 1: INCONCLUSIVE", output);
+        Assert.Contains("aw continue", output);
+        Assert.Contains("staging service the claim observes is unreachable", output);               // the per-claim reason is shown
+        Assert.Single(harness.Factory.Runtime.ProverPrompts);
+
+        var task = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
+        var status = harness.Out.ToString();
+        Assert.Contains("INCONCLUSIVE (evidence required", status);
+        Assert.DoesNotContain("PROOF STILL FAILING", status);
+        Assert.Contains("aw continue", status);
+    }
+
+    [Fact]
+    public async Task The_turn_limit_before_the_inconclusive_opportunity_says_the_repair_is_pending_not_that_evidence_is_required()
+    {
+        var harness = NewHarness(maxTurns: 1);
+        using var _ = harness;
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Inconclusive();
+
+        var exit = await harness.RunAsync("run", "task", "--require", "prove");
+
+        var output = harness.Out.ToString();
+        Assert.Equal(39, exit);
+        Assert.Contains("BLOCKED - PROOF INCONCLUSIVE - REPAIR OPPORTUNITY PENDING", output);
+        Assert.DoesNotContain("EVIDENCE REQUIRED", output);
+        Assert.DoesNotContain("PROOF STILL FAILING", output);
+        Assert.Single(harness.Factory.Runtime.ProverPrompts);
+
+        var runId = harness.PrintedRunId();
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
+        var status = harness.Out.ToString();
+        Assert.Contains("one opportunity", status);
+        Assert.DoesNotContain("INCONCLUSIVE (evidence required", status);                            // the evidence-required state is a different one
+    }
+
+    [Fact]
+    public async Task continue_after_an_inconclusive_block_runs_a_fresh_prover_over_the_same_candidate_and_completes_on_a_pass()
+    {
+        var (harness, runId) = await BlockedInconclusiveAsync();
+        using var _ = harness;
+        var blocked = await LoadAsync(harness, runId);
+        var workingPrompts = harness.Factory.Runtime.Prompts.Count;
+        harness.Factory.Signals!.ProofByCall[2] = Pass();
+        harness.ResetOutput();
+
+        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+
+        var task = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+        Assert.Equal([ProofVerdict.Inconclusive, ProofVerdict.Pass], task.Proofs.Select(p => p.Verdict).ToArray());
+        Assert.Equal(blocked.ImplementationRevisions.Length, task.ImplementationRevisions.Length);
+        Assert.Equal(task.Proofs[0].ImplementationRevisionId, task.Proofs[1].ImplementationRevisionId);
+        Assert.Equal(2, harness.Factory.Runtime.ProverPrompts.Count);
+        Assert.Equal(workingPrompts, harness.Factory.Runtime.Prompts.Count);                           // the working agent was not prompted again: no repair turn
+        Assert.Contains("fresh independent prover re-proves the same candidate", harness.Out.ToString());
+    }
+
+    [Fact]
+    public async Task continue_after_an_inconclusive_block_refuses_a_candidate_that_changed_and_never_re_baselines()
+    {
+        var (harness, runId) = await BlockedInconclusiveAsync();
+        using var _ = harness;
+        var feature = Path.Combine(harness.Workspace, "src", "Feature.txt");
+        var verified = File.ReadAllText(feature);
+        File.WriteAllText(feature, verified + "changed while blocked\n");
+        harness.Factory.Signals!.ProofByCall[2] = Pass();
+        harness.ResetOutput();
+
+        var exit = await harness.RunAsync("continue", runId.ToString());
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("the workspace is not the verified candidate", harness.Out.ToString() + harness.Error.ToString());
+        var refused = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.Blocked, refused.WorkflowState);
+        Assert.Single(refused.Proofs);
+        Assert.Single(harness.Factory.Runtime.ProverPrompts);
+
+        File.WriteAllText(feature, verified);
+        harness.ResetOutput();
+
+        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+        Assert.Equal(WorkflowState.Completed, (await LoadAsync(harness, runId)).WorkflowState);
+    }
+
+    [Fact]
+    public async Task A_fail_that_a_fresh_prover_confirms_after_an_unchanged_dispute_exits_29_after_exactly_two_proofs()
+    {
+        var harness = NewHarness(maxTurns: 5);
+        using var _ = harness;
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Fail();
+        harness.Factory.Signals.ProofByCall[2] = Fail();
+
+        var exit = await harness.RunAsync("run", "task", "--require", "prove");
+
+        var output = harness.Out.ToString();
+        Assert.Equal(29, exit);
+        Assert.Contains("INCOMPLETE - PROOF STILL FAILING", output);
+        Assert.DoesNotContain("INCONCLUSIVE", output);
+        Assert.Equal(2, harness.Factory.Runtime.ProverPrompts.Count);
+        var task = await LoadAsync(harness, harness.PrintedRunId());
+        Assert.Equal(2, task.Proofs.Length);
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+    }
+
+    [Fact]
+    public async Task A_fail_disputed_on_an_unchanged_candidate_and_then_passed_completes_the_run()
+    {
+        var harness = NewHarness(maxTurns: 5);
+        using var _ = harness;
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Fail();
+        harness.Factory.Signals.ProofByCall[2] = Pass();
+
+        Assert.Equal(0, await harness.RunAsync("run", "task", "--require", "prove"));
+
+        var task = await LoadAsync(harness, harness.PrintedRunId());
+        Assert.Equal([ProofVerdict.Fail, ProofVerdict.Pass], task.Proofs.Select(p => p.Verdict).ToArray());
+        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+    }
+
     // ---- an agent-requested proof ---------------------------------------------------------------------------------------------------
 
     [Fact]

@@ -563,6 +563,12 @@ public enum BlockKind
     /// <summary>The formal proof was not established after the last permitted turn.</summary>
     ProofUnresolved,
 
+    /// <summary>The formal proof could not establish a claim and nothing meaningful remains for the working agent to change: evidence is required, and <c>aw continue</c> re-proves.</summary>
+    ProofInconclusive,
+
+    /// <summary>The formal proof was inconclusive and the working agent's one opportunity to make the claim establishable is still pending (the turn limit came first): <c>aw continue</c> resumes the working agent.</summary>
+    ProofInconclusivePending,
+
     /// <summary>The agent needed a person in its own interface and its session ended before anyone answered.</summary>
     NativeInteractionUnavailable,
 

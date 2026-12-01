@@ -90,10 +90,17 @@ internal static class ProofPrompts
         text.AppendLine($"Formal PROVE did not establish every claim of your Proof Contract ({ProofReport.VerdictName(proof.Verdict).ToUpperInvariant()}):");
         text.AppendLine(ContextRenderer.Results(proof, onlyNotPassed: true));
         text.AppendLine();
+
+        if (proof.Verdict == ProofVerdict.Inconclusive)
+        {
+            text.Append("The proof could not establish a claim; that is not by itself a defect in the implementation. This is your one opportunity to make the claim establishable. Change the project only if there is a legitimate change that does so (for example a test, or observability that lets the claim be observed). If there is no justified implementation change - the evidence or condition the proof needs is outside the project - do not invent one: leave the workspace unchanged and finish, and the run will wait for that evidence to be provided. The Proof Contract is fixed for this semantic revision and cannot be edited; if a claim is itself wrong because the approved WHAT/HOW is no longer valid, use the existing reclassification mechanism rather than silently changing semantics. You cannot mark a claim proved.");
+            return text.ToString();
+        }
+
         text.Append("Address what is not established against the current authoritative semantics and repository. The Proof Contract is fixed for this semantic revision and cannot be edited; if a claim is itself wrong because the approved WHAT/HOW is no longer valid, use the existing reclassification mechanism rather than silently changing semantics.");
         text.AppendLine();
         text.AppendLine();
-        text.Append("If, after inspecting the repository, you conclude a verdict is mistaken, leave the workspace unchanged for it and finish; a fresh independent prover will decide. You cannot mark a claim proved.");
+        text.Append("If, after inspecting the repository, you conclude the verdict is mistaken, leave the workspace unchanged for it and finish: one fresh independent prover will re-check the unchanged candidate once, and if it still fails the findings stand. You cannot mark a claim proved.");
 
         return text.ToString();
     }

@@ -112,7 +112,8 @@ public static class RecoverableContinuation
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        if (task.WorkflowState != WorkflowState.Blocked || !task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal))
+        if (task.WorkflowState != WorkflowState.Blocked
+            || !(task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal) || ProofInconclusiveBlock.IsBlockedBy(task)))
             return null;
 
         var input = PendingHumanInput.Find(task)
@@ -213,7 +214,9 @@ public sealed class ContinuationRecoveryService
             return await _tasks.ChangeWorkflowStateAsync(
                 snapshot,
                 WorkflowState.Running,
-                $"Continuing the {DescribeKind(pending.Kind)} of semantic revision {pending.Revision.Ordinal} with 'aw continue' after the runtime failure; no new decision, review or semantic revision was recorded.",
+                ProofInconclusiveBlock.AwaitsEvidence(snapshot.Task)
+                    ? $"Continuing with 'aw continue': the evidence or condition the inconclusive proof needed is now said to be available; a fresh prover re-proves the same candidate and Proof Contract (semantic revision {pending.Revision.Ordinal}); no new decision, review or semantic revision was recorded."
+                    : $"Continuing the {DescribeKind(pending.Kind)} of semantic revision {pending.Revision.Ordinal} with 'aw continue' after the runtime failure; no new decision, review or semantic revision was recorded.",
                 cancellationToken).ConfigureAwait(false);
         }
         catch (StaleWorkflowStateException e)

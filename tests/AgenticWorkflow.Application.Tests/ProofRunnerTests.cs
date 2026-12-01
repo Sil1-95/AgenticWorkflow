@@ -936,6 +936,277 @@ public sealed class ProofRunnerTests
         Assert.True(ProofUnresolvedBlock.IsBlockedBy(task));
     }
 
+    // ---- a proof that does not pass, over a candidate nobody changes -----------------------------------------------------------------
+
+    private static AgentProofSubmission Inconclusive(string reason = "The required observation is not possible in this environment.")
+        => new("Cannot establish it.", [Result("c1", "inconclusive", reason, "verification:tests")]);
+
+    private static readonly AgentSessionId WorkingAgentSession = new("session-1");
+
+    /// <summary>A task whose first proof is <paramref name="first"/> (and second, <paramref name="second"/>), with the working agent's later turns given by <paramref name="afterFirstProver"/>.</summary>
+    private static async Task<Rig> NewDisputeRigAsync(AgentProofSubmission first, AgentProofSubmission? second, Func<Rig, TurnScript[]> afterFirstProver)
+    {
+        var rig = await NewRigAsync();
+        var scripts = new List<TurnScript> { DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing() };
+        scripts.AddRange(afterFirstProver(rig));
+        rig.H.Runtime.Enqueue([.. scripts]);
+        rig.Signals.RaiseProveRequest(1, Contract());
+        rig.Signals.RaiseProof(1, first);
+
+        if (second is not null)
+            rig.Signals.RaiseProof(2, second);
+
+        return rig;
+    }
+
+    private static TurnScript Changes(Rig rig) => new(() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// a real change");
+
+    [Fact]
+    public async Task An_inconclusive_proof_gives_the_working_agent_one_opportunity_and_an_unchanged_candidate_blocks_for_evidence_without_another_prover()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), null, _ => [DirectHarness.DoesNothing()]);
+
+        var result = await rig.RunAsync(maxTurns: 5);
+
+        Assert.Equal(DirectRunStatus.ProofInconclusive, result.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProofInconclusiveBlock.IsBlockedBy(task));
+        Assert.False(ProofUnresolvedBlock.IsBlockedBy(task));
+        Assert.Contains("evidence", task.StateReason, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(task.Proofs);
+        Assert.Equal(ProofVerdict.Inconclusive, task.LatestProof!.Verdict);
+        Assert.Single(rig.ProverStarts);                                                              // no second prover on the same candidate
+        Assert.Equal(3, rig.PromptsOf(WorkingAgentSession).Count());                                  // the task, the go-ahead, the ONE repair opportunity
+        Assert.Single(task.ImplementationRevisions);                                                  // nothing was invented
+        Assert.Contains("The required observation is not possible", Assert.Single(task.Proofs[0].Report.Claims).Summary);   // the reasons stay durable
+        Assert.NotNull(RecoverableContinuation.Find(task));
+    }
+
+    [Fact]
+    public async Task The_inconclusive_repair_prompt_allows_a_legitimate_change_and_forbids_inventing_one()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), null, _ => [DirectHarness.DoesNothing()]);
+
+        await rig.RunAsync(maxTurns: 5);
+
+        var repair = rig.PromptsOf(WorkingAgentSession).Last();
+        Assert.Contains("INCONCLUSIVE", repair);
+        Assert.Contains("one opportunity", repair);
+        Assert.Contains("test, or observability", repair);
+        Assert.Contains("do not invent one", repair);
+        Assert.DoesNotContain("a fresh independent prover will decide", repair);
+    }
+
+    [Fact]
+    public async Task An_inconclusive_proof_answered_by_a_real_change_is_verified_and_proved_by_a_fresh_prover()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), Pass(), r => [Changes(r), DirectHarness.DoesNothing()]);
+
+        var result = await rig.RunAsync(maxTurns: 5);
+
+        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal([ProofVerdict.Inconclusive, ProofVerdict.Pass], task.Proofs.Select(p => p.Verdict).ToArray());
+        Assert.Equal(2, task.ImplementationRevisions.Length);
+        Assert.Equal(2, rig.ProverStarts.Count());
+    }
+
+    [Fact]
+    public async Task Continue_after_an_inconclusive_block_runs_a_fresh_prover_over_the_same_candidate_without_a_repair_turn()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), Pass(), _ => [DirectHarness.DoesNothing()]);
+        await rig.RunAsync(maxTurns: 5);
+        var blocked = await rig.LoadAsync();
+        Assert.Equal(HumanInputKind.ProvePending, RecoverableContinuation.Find(blocked)!.Kind);       // a prover is due, not a repair
+        var prompts = rig.PromptsOf(WorkingAgentSession).Count();
+
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), await rig.H.CaptureAsync(), reproveInconclusive: true);   // what 'aw continue' of this block passes
+
+        Assert.Equal(DirectRunStatus.Completed, recovered.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal(2, task.Proofs.Length);
+        Assert.Equal(task.Proofs[0].ContractHash, task.Proofs[1].ContractHash);
+        Assert.Equal(task.Proofs[0].ImplementationRevisionId, task.Proofs[1].ImplementationRevisionId);   // the same candidate
+        Assert.Equal(blocked.ImplementationRevisions.Length, task.ImplementationRevisions.Length);
+        Assert.Equal(prompts, rig.PromptsOf(WorkingAgentSession).Count());                            // the working agent was not asked again
+        Assert.Equal(2, rig.ProverStarts.Count());
+        Assert.NotEqual(task.Proofs[0].ProverSession, task.Proofs[1].ProverSession);
+    }
+
+    // ---- the two INCONCLUSIVE recovery situations: the opportunity still pending, and the opportunity spent ---------------------------
+
+    /// <summary>The prover is INCONCLUSIVE on the last permitted turn: the working agent never had its one opportunity.</summary>
+    private static async Task<Rig> NewTurnLimitedRigAsync()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), Pass(), _ => [DirectHarness.DoesNothing()]);
+        var result = await rig.RunAsync(maxTurns: 1);
+
+        Assert.Equal(DirectRunStatus.ProofInconclusiveRepairPending, result.Status);
+
+        return rig;
+    }
+
+    [Fact]
+    public async Task The_turn_limit_before_the_inconclusive_opportunity_blocks_as_a_pending_repair_and_never_claims_evidence_is_required()
+    {
+        var rig = await NewTurnLimitedRigAsync();
+
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProofInconclusiveBlock.IsBlockedBy(task));
+        Assert.False(ProofInconclusiveBlock.AwaitsEvidence(task));
+        Assert.DoesNotContain("Evidence or an external condition is required", task.StateReason);
+        Assert.Contains("not yet had its one opportunity", task.StateReason);
+        Assert.Equal(HumanInputKind.ProofFindings, RecoverableContinuation.Find(task)!.Kind);       // the working agent is what is pending, not a prover
+        Assert.Single(task.Proofs);
+        Assert.Single(rig.ProverStarts);
+        Assert.Equal(2, rig.PromptsOf(WorkingAgentSession).Count());                                  // no repair turn happened
+    }
+
+    [Fact]
+    public async Task Continue_from_a_pending_inconclusive_opportunity_resumes_the_working_agent_and_an_unchanged_answer_becomes_the_evidence_required_block()
+    {
+        var rig = await NewTurnLimitedRigAsync();
+        var sent = rig.H.Runtime.Sends.Count;
+
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var resumedTask = await rig.LoadAsync();
+        Assert.DoesNotContain("evidence or condition the inconclusive proof needed", resumedTask.StateReason);   // continue does not say the condition holds
+        var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), await rig.H.CaptureAsync());
+
+        Assert.Equal(DirectRunStatus.ProofInconclusive, recovered.Status);                            // only now: the opportunity was given and left unchanged
+        Assert.Equal(sent + 1, rig.H.Runtime.Sends.Count);                                            // exactly one prompt, and it went to the Primary
+        Assert.Contains("one opportunity", rig.H.Runtime.Sends[^1].Prompt);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProofInconclusiveBlock.AwaitsEvidence(task));
+        Assert.Contains("Evidence or an external condition is required", task.StateReason);
+        Assert.Single(task.Proofs);
+        Assert.Single(rig.ProverStarts);                                                              // still no second prover
+        Assert.Equal(HumanInputKind.ProvePending, RecoverableContinuation.Find(task)!.Kind);
+
+        // and from the evidence-required block, an explicit continue starts a Prover directly, without asking the Primary again
+        var afterBlock = rig.H.Runtime.Sends.Count;
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var reproved = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), await rig.H.CaptureAsync(), reproveInconclusive: true);
+
+        Assert.Equal(DirectRunStatus.Completed, reproved.Status);
+        Assert.Equal(2, rig.ProverStarts.Count());
+        Assert.DoesNotContain(rig.H.Runtime.Sends.Skip(afterBlock), x => x.Prompt.Contains("one opportunity"));   // the Primary was not asked again
+    }
+
+    [Fact]
+    public async Task A_crash_after_the_unchanged_repair_is_verified_does_not_start_another_prover_and_recovery_records_the_evidence_required_block_from_history()
+    {
+        var rig = await NewDisputeRigAsync(Inconclusive(), Pass(), _ => [DirectHarness.DoesNothing()]);
+        await rig.RunAsync(maxTurns: 5);
+
+        // The state of the crash window: the unchanged repair is verified and a prover is due, but the block was never recorded (the run is still RUNNING).
+        var snapshot = await rig.H.Service.LoadAsync(Fixture.TaskOne);
+        Assert.True(ProofInconclusiveBlock.AwaitsEvidence(snapshot.Task));
+        await rig.H.Service.ChangeWorkflowStateAsync(snapshot, WorkflowState.Running, "the process died before the block was recorded");
+        var stranded = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Running, stranded.WorkflowState);
+        Assert.Equal(HumanInputKind.ProvePending, PendingHumanInput.Find(stranded)!.Kind);
+        Assert.Single(rig.ProverStarts);
+
+        var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), await rig.H.CaptureAsync());      // ordinary recovery: not an evidence continue
+
+        Assert.Equal(DirectRunStatus.ProofInconclusive, recovered.Status);
+        Assert.Single(rig.ProverStarts);                                                              // no extra prover
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProofInconclusiveBlock.AwaitsEvidence(task));                                    // the block was reconstructed from the history alone
+        Assert.Single(task.Proofs);
+    }
+
+    [Fact]
+    public async Task A_fail_disputed_on_an_unchanged_candidate_gets_exactly_one_fresh_prover_and_a_pass_lets_the_run_proceed()
+    {
+        var rig = await NewDisputeRigAsync(Fail(), Pass(), _ => [DirectHarness.DoesNothing(), DirectHarness.DoesNothing()]);
+
+        var result = await rig.RunAsync(maxTurns: 5);
+
+        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal([ProofVerdict.Fail, ProofVerdict.Pass], task.Proofs.Select(p => p.Verdict).ToArray());
+        Assert.Single(task.ImplementationRevisions);
+        Assert.Equal(2, rig.ProverStarts.Count());
+    }
+
+    [Fact]
+    public async Task A_fail_that_the_one_dispute_re_check_confirms_blocks_with_the_findings_and_never_repeats()
+    {
+        var rig = await NewDisputeRigAsync(Fail(), Fail("Still failing."), _ => [DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing()]);
+
+        var result = await rig.RunAsync(maxTurns: 5);
+
+        Assert.Equal(DirectRunStatus.ProofUnresolved, result.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal(2, task.Proofs.Length);
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProofUnresolvedBlock.IsBlockedBy(task));
+        Assert.False(ProofInconclusiveBlock.IsBlockedBy(task));
+        Assert.Equal(2, rig.ProverStarts.Count());                                                    // not one more
+        Assert.Equal(3, rig.PromptsOf(WorkingAgentSession).Count());                                  // and no second repair turn
+        Assert.True(ProofAdjudication.FailureStands(task));
+        Assert.Contains("src/Other.cs", task.Proofs[0].Report.Claims[0].Summary);                     // the findings stay readable
+    }
+
+    [Fact]
+    public async Task A_fail_repaired_for_real_is_verified_and_proved_again_and_the_dispute_state_starts_over_for_the_new_candidate()
+    {
+        var rig = await NewDisputeRigAsync(Fail(), Fail("Another caller."), r => [Changes(r), DirectHarness.DoesNothing(), DirectHarness.DoesNothing()]);
+        rig.Signals.RaiseProof(3, Pass());
+
+        var result = await rig.RunAsync(maxTurns: 6);
+
+        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        var task = await rig.LoadAsync();
+        Assert.Equal([ProofVerdict.Fail, ProofVerdict.Fail, ProofVerdict.Pass], task.Proofs.Select(p => p.Verdict).ToArray());
+        Assert.Equal(2, task.ImplementationRevisions.Length);
+        Assert.NotEqual(task.Proofs[0].ImplementationRevisionId, task.Proofs[1].ImplementationRevisionId);    // the repair is a new candidate...
+        Assert.Equal(task.Proofs[1].ImplementationRevisionId, task.Proofs[2].ImplementationRevisionId);       // ...whose own FAIL then got its own one dispute
+        Assert.Equal(task.Proofs[0].WorkingAgentSession, task.Proofs[1].WorkingAgentSession);
+    }
+
+    [Fact]
+    public async Task The_one_dispute_survives_a_restart_in_the_middle_of_it()
+    {
+        var rig = await NewDisputeRigAsync(Fail(), Fail("Still failing."), _ => [DirectHarness.DoesNothing(), DirectHarness.DoesNothing(), DirectHarness.DoesNothing()]);
+        var crashed = 0;
+        rig.H.Runtime.OnWait = _ =>
+        {
+            if (rig.H.Runtime.Starts.Count == 3 && crashed++ == 0)
+                throw new InvalidOperationException("the prover pane crashed");
+
+            return Task.CompletedTask;
+        };
+
+        var first = await rig.RunAsync(maxTurns: 5);
+
+        Assert.NotEqual(DirectRunStatus.Completed, first.Status);
+        var stranded = await rig.LoadAsync();
+        Assert.Single(stranded.Proofs);
+        Assert.Equal(HumanInputKind.ProvePending, RecoverableContinuation.Find(stranded)!.Kind);
+        Assert.Equal(ProofGate.Prove, ProofAdjudication.GateBeforeProving(stranded));                // the dispute is still ahead
+
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), await rig.H.CaptureAsync());   // a new runner: nothing in memory
+
+        var task = await rig.LoadAsync();
+        Assert.Equal(DirectRunStatus.ProofUnresolved, recovered.Status);                             // the dispute was that prover; its FAIL stands
+        Assert.Equal(2, task.Proofs.Length);
+        Assert.True(ProofAdjudication.FailureStands(task));
+        Assert.Equal(ProofGate.FailedAfterDispute, ProofAdjudication.GateBeforeProving(task));
+        Assert.Equal(3, rig.PromptsOf(WorkingAgentSession).Count());                                 // no second repair turn
+    }
+
     // ---- review + prove ------------------------------------------------------------------------------------------------------------
 
     [Fact]

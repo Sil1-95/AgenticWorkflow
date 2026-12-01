@@ -177,7 +177,9 @@ public static partial class TaskReadModelProjector
         if (task.WorkflowState != WorkflowState.Blocked)
             return null;
 
-        var kind = RecoverableContinuation.Find(task) is not null ? BlockKind.RecoverableContinuation
+        var kind = ProofInconclusiveBlock.AwaitsEvidence(task) ? BlockKind.ProofInconclusive
+            : ProofInconclusiveBlock.IsBlockedBy(task) ? BlockKind.ProofInconclusivePending
+            : RecoverableContinuation.Find(task) is not null ? BlockKind.RecoverableContinuation
             : RuntimeFailureBlock.IsBlockedBy(task) ? BlockKind.RuntimeFailure
             : UnresolvedVerificationBlock.IsBlockedBy(task) ? BlockKind.UnresolvedVerification
             : WhatStageBlock.IsBlockedBy(task) ? BlockKind.WhatStageViolated

@@ -35,6 +35,12 @@ The stages after CLARIFY are not a fixed pipeline. A stage becomes **required** 
 Rigor is only ever added. A stage that became required stays required for that task; nothing de-escalates automatically. Requiring one stage does not require another: a WHAT and a
 [HOW](#the-how-as-project-files) are separate stages, and where a task has both, the WHAT comes first.
 
+## When a proof does not pass
+
+* **FAIL** means the prover found concrete evidence that a claim does not hold. The Primary repairs it in its original conversation, the change is verified, and a fresh prover proves the result. If the Primary leaves the candidate unchanged it disputes the verdict: exactly one fresh prover re-checks the unchanged candidate. A PASS then continues the run; a second FAIL ends it with the findings (exit 29), not another round.
+* **INCONCLUSIVE** means the claim could not be established, which is not by itself a defect. The Primary gets one opportunity to make it establishable (for example a test or observability), and is told to leave the project unchanged if no justified change exists. If it changes the candidate, verification and a fresh prover follow as usual. If the turn limit comes before that opportunity, the run is BLOCKED as **PROOF INCONCLUSIVE - REPAIR OPPORTUNITY PENDING** (also exit 39), evidence is not yet claimed to be required, and `aw continue` gives the Primary the opportunity. If the Primary leaves the candidate unchanged, the run is BLOCKED as **PROOF INCONCLUSIVE - EVIDENCE REQUIRED** (exit 39) with the per-claim reasons kept in the proof. Once the evidence or condition is available, `aw continue` runs a fresh prover over the same candidate and Proof Contract; it is refused if the workspace is no longer that candidate. Only that explicit continue means the evidence is available; recovering an interrupted run never does, and re-derives the block from the recorded history instead.
+* Neither is ever treated as a pass, and both rules are read from the recorded proofs, so a restart or `aw continue` does not reset them.
+
 ## Proof Contract first
 
 While a task requires PROVE and has no Proof Contract for its current semantic revision, nothing is implemented:

@@ -179,6 +179,8 @@ internal static class RunReportRenderer
         RunOutcome.ProverUnbound => "BLOCKED - PROVER NOT BOUND",
         RunOutcome.ProverModifiedWorkspace => "BLOCKED - PROVER MODIFIED THE WORKSPACE",
         RunOutcome.ProofUnresolved => "INCOMPLETE - PROOF STILL FAILING",
+        RunOutcome.ProofInconclusive => "BLOCKED - PROOF INCONCLUSIVE - EVIDENCE REQUIRED",
+        RunOutcome.ProofInconclusivePending => "BLOCKED - PROOF INCONCLUSIVE - REPAIR OPPORTUNITY PENDING",
         RunOutcome.ProofContractMissing => "BLOCKED - PROOF CONTRACT MISSING",
         RunOutcome.UnchangedWithoutConclusion => "BLOCKED - NO PROJECT CHANGE OBSERVED",
         RunOutcome.ExecutionStrategyViolation => "BLOCKED - EXECUTION STRATEGY VIOLATED",
@@ -309,8 +311,20 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ProofUnresolved:
-                text.AppendLine("The proof still fails or is inconclusive and the working agent has no turn left to answer it. The workflow remains incomplete.");
+                text.AppendLine("The proof found the work failing and the findings stand: either the working agent had no turn left to answer them, or it disputed them, a fresh independent prover re-checked the unchanged candidate and failed it again. The workflow remains incomplete.");
                 text.AppendLine("The working tree keeps the agent's last attempt: inspect the proof below, fix it by hand, or start a new, narrower run.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.ProofInconclusive:
+                text.AppendLine("The independent proof could not establish a claim, and that is not a finding that the implementation is wrong: the evidence or external condition it needs is not available (the reasons are in the proof below).");
+                text.AppendLine("Nothing was invented to get past it and the proof was not counted as passed. Make the evidence or condition available, then 'aw continue <run-id>' runs a fresh independent prover over the same candidate and Proof Contract (refused if the workspace is no longer that candidate); or abort the run.");
+                text.AppendLine();
+                break;
+
+            case RunOutcome.ProofInconclusivePending:
+                text.AppendLine("The independent proof could not establish a claim, which is not by itself a finding that the implementation is wrong. The turn limit was reached before the working agent had its one opportunity to make the claim establishable, so it is not yet known whether anything can be changed: evidence is NOT yet said to be required.");
+                text.AppendLine("'aw continue <run-id>' gives the working agent that opportunity; if it leaves the candidate unchanged the run then blocks as evidence required. The proof was not counted as passed (the reasons are in the proof below).");
                 text.AppendLine();
                 break;
 

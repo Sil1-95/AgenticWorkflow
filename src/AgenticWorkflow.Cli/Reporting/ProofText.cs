@@ -1,4 +1,5 @@
 using System.Text;
+using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Proofs;
@@ -21,8 +22,14 @@ internal static class ProofText
     /// <summary>True when there is anything to say about PROVE for this task.</summary>
     public static bool Applies(WorkflowTask task) => task.IsProveRequired || !task.ProofContracts.IsEmpty || !task.Proofs.IsEmpty;
 
+    /// <summary>True while the run is blocked because the last proof was inconclusive and nothing meaningful remains to change (<see cref="ProofInconclusiveBlock"/>).</summary>
+    private static bool AwaitsEvidence(WorkflowTask task) => ProofInconclusiveBlock.AwaitsEvidence(task) && task.LatestProof is { Verdict: ProofVerdict.Inconclusive };
+
+    /// <summary>True while the run is blocked on an inconclusive proof whose one repair opportunity has not been given yet.</summary>
+    private static bool OpportunityPending(WorkflowTask task) => ProofInconclusiveBlock.IsBlockedBy(task) && !ProofInconclusiveBlock.AwaitsEvidence(task);
+
     /// <summary>The one-line state: <c>PASS (current)</c>, <c>PASS (STALE)</c>, <c>FAIL</c>, <c>INCONCLUSIVE</c>, <c>none yet</c>.</summary>
-    public static string State(WorkflowTask task) => task.ProofStatus switch
+    public static string State(WorkflowTask task) => OpportunityPending(task) ? "INCONCLUSIVE (the working agent's one opportunity to make it establishable is still pending: 'aw continue' gives it; evidence is not yet said to be required)" : AwaitsEvidence(task) ? "INCONCLUSIVE (evidence required; not a failure and not a pass: 'aw continue' runs a fresh prover once it is available)" : task.ProofStatus switch
     {
         ProofStatus.PassedCurrent => "PASS (current)",
         ProofStatus.PassedStale => "PASS (STALE: the task changed since; historical, it cannot complete the run)",
@@ -140,6 +147,12 @@ internal static class ProofText
 
         if (task.IsProofContractMissing && task.ProofStatus is ProofStatus.None or ProofStatus.PassedStale or ProofStatus.NotPassedStale)
             return "the working agent submits a Proof Contract for the current semantics before anything more is implemented (one reminder, then the run blocks), then verification runs" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + " and a fresh prover proves it";
+
+        if (OpportunityPending(task))
+            return "'aw continue' gives the working agent its one opportunity to make the claim establishable; if it leaves the candidate unchanged the run blocks as evidence required";
+
+        if (AwaitsEvidence(task))
+            return "evidence or an external condition is required; once it is available 'aw continue' runs a fresh independent prover over the same candidate and contract";
 
         return task.ProofStatus switch
         {

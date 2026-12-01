@@ -127,7 +127,7 @@ internal sealed class ContinueCommand(CliServices services)
             Describe(banner, runId, pending, baseline, current);
 
             return new PreparedStretch(
-                new RunExecution(runId, settings, settings.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, RunStretch.RecoveredContinuation, timing),
+                new RunExecution(runId, settings, settings.ToDefinition(snapshot.Task), tasks, store, baseline, request.Presence, ReprovesInconclusive(interrupted, pending) ? RunStretch.ReprovedInconclusive : RunStretch.RecoveredContinuation, timing),
                 liveLock);
         }
         catch
@@ -137,6 +137,12 @@ internal sealed class ContinueCommand(CliServices services)
             throw;
         }
     }
+
+    /// <summary>Only an explicit continue of the evidence-required block says its condition is now available; an interrupted run's recovery never does.</summary>
+    private static bool ReprovesInconclusive(bool interrupted, PendingContinuation pending)
+        => !interrupted
+           && pending.Kind == HumanInputKind.ProvePending
+           && pending.BlockedReason.StartsWith(ProofInconclusiveBlock.BlockedReasonPrefix, StringComparison.Ordinal);
 
     private static void Describe(TextWriter banner, TaskId runId, PendingContinuation pending, ImplementationState baseline, ImplementationState current)
     {
@@ -174,8 +180,15 @@ internal sealed class ContinueCommand(CliServices services)
                         ? "the HOW was approved"
                         : howChanges ? "changes to the HOW were requested" : "the changes were requested";
 
+        var inconclusive = provePending && pending.BlockedReason.StartsWith(ProofInconclusiveBlock.BlockedReasonPrefix, StringComparison.Ordinal);
+        var inconclusivePending = proofFindings && pending.BlockedReason.StartsWith(ProofInconclusiveBlock.BlockedReasonPrefix, StringComparison.Ordinal);
+
         banner.WriteLine(originalTask
             ? $"Continuing the task as given (semantic revision {pending.Revision.Ordinal}): the earlier attempt could not be carried out; no decision or revision is recorded."
+            : inconclusive
+            ? $"Continuing after the inconclusive proof (semantic revision {pending.Revision.Ordinal}): the evidence or condition it needed is taken to be available, so a fresh independent prover re-proves the same candidate and Proof Contract. The working agent is not asked to change anything first."
+            : inconclusivePending
+            ? $"Continuing after the inconclusive proof (semantic revision {pending.Revision.Ordinal}): the working agent now gets its one opportunity to make the claim establishable, or to leave the candidate unchanged; the proof stands and is not repeated."
             : provePending
             ? $"Continuing: the work is due its formal proof (semantic revision {pending.Revision.Ordinal}); a fresh prover is started and no decision, contract, report or revision is repeated."
             : proofFindings

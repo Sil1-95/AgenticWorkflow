@@ -217,20 +217,22 @@ public sealed partial class DirectPathRunner
         TaskId taskId,
         DirectTaskDefinition definition,
         ImplementationState baseline,
-        CancellationToken cancellationToken = default)
-        => RunCoreAsync(taskId, definition, Stretch.Recovery, baseline ?? throw new ArgumentNullException(nameof(baseline)), cancellationToken);
+        CancellationToken cancellationToken = default,
+        bool reproveInconclusive = false)
+        => RunCoreAsync(taskId, definition, Stretch.Recovery, baseline ?? throw new ArgumentNullException(nameof(baseline)), cancellationToken, reproveInconclusive);
 
     private async Task<DirectRunResult> RunCoreAsync(
         TaskId taskId,
         DirectTaskDefinition definition,
         Stretch stretch,
         ImplementationState? baseline,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool reproveInconclusive = false)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
         // A recovery was only possible because the state its work started from was kept.
-        var run = new RunState(taskId, _interactions) { OriginalWorkKept = stretch == Stretch.Recovery };
+        var run = new RunState(taskId, _interactions) { OriginalWorkKept = stretch == Stretch.Recovery, ReproveInconclusive = reproveInconclusive };
         DirectRunResult result;
 
         try
@@ -314,6 +316,10 @@ public sealed partial class DirectPathRunner
         else if (result.Status == DirectRunStatus.ProverModifiedWorkspace)
         {
             result = result with { Task = await TryBlockProverWorkspaceAsync(run, result).ConfigureAwait(false) ?? result.Task };
+        }
+        else if (result.Status is DirectRunStatus.ProofInconclusive or DirectRunStatus.ProofInconclusiveRepairPending)
+        {
+            result = result with { Task = await TryBlockInconclusiveProofAsync(run, result, result.Status == DirectRunStatus.ProofInconclusive).ConfigureAwait(false) ?? result.Task };
         }
         else if (result.Status is DirectRunStatus.ProofUnresolved or DirectRunStatus.ProofContractMissing)
         {
@@ -463,7 +469,7 @@ public sealed partial class DirectPathRunner
         // the same for a recovered proof (the prover died, or the contract was durable but the proof never began), and for a review recovered on a task that also requires one.
         if (humanInput is { Kind: HumanInputKind.ReviewPending or HumanInputKind.ProvePending })
         {
-            var recovered = await RunRequiredStagesAsync(run, definition, null, baseline, turn: 1, ct).ConfigureAwait(false);
+            var recovered = await RunRequiredStagesAsync(run, definition, null, baseline, turn: 1, ct, run.ReproveInconclusive).ConfigureAwait(false);
 
             if (recovered.Stop is { } recoveredStop)
                 return recoveredStop;
@@ -2136,6 +2142,9 @@ public sealed partial class DirectPathRunner
 
         /// <summary>True when the state the original task started from is kept, so its failed first attempt can be recovered.</summary>
         public bool OriginalWorkKept { get; set; }
+
+        /// <summary>The caller continued the evidence-required block of an inconclusive proof: its fresh prover is to run.</summary>
+        public bool ReproveInconclusive { get; set; }
 
         /// <summary>The semantic revisions for which the contract writer was reminded, in this run, that PROVE is required and has no Proof Contract: that one reminder is spent.</summary>
         public HashSet<SemanticRevisionId> ContractReminded { get; } = [];

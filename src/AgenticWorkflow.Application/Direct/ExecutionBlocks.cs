@@ -302,6 +302,36 @@ public static class ProofUnresolvedBlock
 }
 
 /// <summary>
+/// The BLOCKED recorded when the formal proof could not establish a claim. Unlike <see cref="ProofUnresolvedBlock"/> it is recoverable with <c>aw continue</c>, and what continue
+/// does is read from the history, never from the reason text: <see cref="AwaitsEvidence"/> when the working agent already had its one opportunity and left the candidate
+/// unchanged (a fresh prover is due: continue says the condition now holds and re-proves the same candidate and contract), otherwise the opportunity is still pending (the turn limit
+/// came first) and continue resumes the working agent. The reason text is part of the persisted history.
+/// </summary>
+public static class ProofInconclusiveBlock
+{
+    public const string BlockedReasonPrefix = "Proof inconclusive";
+
+    private const int CauseLimit = 240;
+
+    public static string BlockedReason(string cause, bool evidenceRequired)
+        => $"{BlockedReasonPrefix}: {BoundedText.Line(cause, CauseLimit)} "
+           + (evidenceRequired
+               ? "Evidence or an external condition is required, and the claim reasons are in the proof. Once it is available, 'aw continue' runs a fresh independent prover over the same candidate and Proof Contract."
+               : "The working agent has not yet had its one opportunity to make the claim establishable; 'aw continue' gives it that opportunity.");
+
+    /// <summary>True when the block is the evidence-required one: the working agent's one opportunity is spent over this candidate and a fresh prover is due, so that is what continue starts.</summary>
+    public static bool AwaitsEvidence(WorkflowTask task)
+        => IsBlockedBy(task) && PendingHumanInput.Find(task)?.Kind == HumanInputKind.ProvePending;
+
+    public static bool IsBlockedBy(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.StateReason.StartsWith(BlockedReasonPrefix, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
 /// The BLOCKED recorded when an agent needed a person in its own interface and its session ended before anyone could answer. Its reason text is part of the
 /// persisted history; the prefix lets a later process tell this block from the other BLOCKED reasons.
 /// </summary>

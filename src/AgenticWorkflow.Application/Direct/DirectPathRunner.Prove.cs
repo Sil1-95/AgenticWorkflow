@@ -41,7 +41,8 @@ public sealed partial class DirectPathRunner
     /// independent PROVE (when required). Each leaves the work either satisfied, stopped or for the working agent to repair; a repair is verified again and every later stage is
     /// judged afresh by a NEW independent conversation. <paramref name="session"/> is the working agent's live session, or null when a recovered stage runs without one.
     /// </summary>
-    private async Task<StageResult> RunRequiredStagesAsync(RunState run, DirectTaskDefinition definition, AgentSessionId? session, ImplementationState baseline, int turn, CancellationToken ct)
+    /// <param name="reproveInconclusive">True only when a person explicitly continued the evidence-required block (<see cref="ProofInconclusiveBlock"/>): a fresh prover is then started over the candidate whose last proof was inconclusive, because the missing condition is now said to hold. Ordinary crash recovery never carries that meaning.</param>
+    private async Task<StageResult> RunRequiredStagesAsync(RunState run, DirectTaskDefinition definition, AgentSessionId? session, ImplementationState baseline, int turn, CancellationToken ct, bool reproveInconclusive = false)
     {
         var task = run.Snapshot!.Task;
 
@@ -70,19 +71,52 @@ public sealed partial class DirectPathRunner
             if (await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeProof)
                 return StageResult.ReopenedStage(beforeProof);
 
+            // A candidate the working agent left unchanged is not proved again just because it was asked: see ProofAdjudication.
+            var gate = ProofAdjudication.GateBeforeProving(run.Snapshot!.Task);
+
+            if (gate == ProofGate.InconclusiveEvidenceRequired && !reproveInconclusive)
+                return StageResult.Stopped(Build(run, DirectRunStatus.ProofInconclusive, InconclusiveReason(run.Snapshot.Task), run.Snapshot));
+
+            if (gate == ProofGate.FailedAfterDispute)
+                return StageResult.Stopped(Build(run, DirectRunStatus.ProofUnresolved, FailureStandsReason(run.Snapshot.Task), run.Snapshot));
+
             var workingAgentIdentity = await WorkingAgentIdentityAsync(run, session, ct).ConfigureAwait(false);
             var proved = await RunIndependentProofAsync(run, definition, workingAgentIdentity, baseline, ct).ConfigureAwait(false);
 
             if (proved.Stop is { } proofStop)
                 return StageResult.Stopped(proofStop);
 
+            var proof = run.Snapshot!.Task.CurrentProof!;
+
             if (!run.Snapshot!.Task.HasCurrentProofPass)
-                return StageResult.Repair(ProofPrompts.Findings(run.Snapshot.Task.CurrentProof!), DirectRunStatus.ProofUnresolved, "the formal proof did not pass");
+            {
+                // The dispute of an unchanged candidate ends here: a FAIL that a fresh prover just confirmed is a finding, not another round of repair.
+                if (ProofAdjudication.FailureStands(run.Snapshot.Task))
+                    return StageResult.Stopped(Build(run, DirectRunStatus.ProofUnresolved, FailureStandsReason(run.Snapshot.Task), run.Snapshot));
+
+                return StageResult.Repair(
+                    ProofPrompts.Findings(proof),
+                    proof.Verdict == ProofVerdict.Inconclusive ? DirectRunStatus.ProofInconclusiveRepairPending : DirectRunStatus.ProofUnresolved,
+                    proof.Verdict == ProofVerdict.Inconclusive ? "the formal proof was inconclusive" : "the formal proof did not pass");
+            }
         }
 
         return await TryReopenDriftedAsync(run, definition, baseline, turn, ct).ConfigureAwait(false) is { } beforeCompletion
             ? StageResult.ReopenedStage(beforeCompletion)
             : StageResult.Passed;
+    }
+
+    private static string InconclusiveReason(WorkflowTask task)
+        => $"proof_inconclusive: the independent proof could not establish {NotEstablished(task.Proofs[^1])}; the working agent was asked once to make it establishable and left the candidate unchanged, so nothing more is asked of it";
+
+    private static string FailureStandsReason(WorkflowTask task)
+        => $"proof_failed_after_dispute: the independent proof found {NotEstablished(task.Proofs[^1])}; the working agent left the candidate unchanged, a fresh independent prover re-checked it once and the finding stands";
+
+    private static string NotEstablished(Proof proof)
+    {
+        var claims = proof.Report.Claims.Where(c => c.Verdict != ProofVerdict.Pass).Select(c => c.ClaimId).ToList();
+
+        return claims.Count == 0 ? "the contract" : $"claim(s) {string.Join(", ", claims)}";
     }
 
     private static string ContractMissingReason(RunState run)
@@ -434,6 +468,14 @@ public sealed partial class DirectPathRunner
             task => task.WorkflowState == WorkflowState.Running,
             ProverWorkspaceBlock.BlockedReason(result.Reason),
             "after the prover changed the workspace");
+
+    /// <summary>Records RUNNING to BLOCKED for a proof that could not establish a claim: evidence is required (the working agent had its one opportunity), or that opportunity is still pending. Recoverable with <c>aw continue</c>.</summary>
+    private Task<TaskSnapshot?> TryBlockInconclusiveProofAsync(RunState run, DirectRunResult result, bool evidenceRequired)
+        => TryBlockRunningAsync(
+            run,
+            task => task.WorkflowState == WorkflowState.Running,
+            ProofInconclusiveBlock.BlockedReason(result.Reason, evidenceRequired),
+            "after the formal proof stayed inconclusive");
 
     /// <summary>Records RUNNING to BLOCKED for a proof that was not established after the last permitted turn, or for a Proof Contract never submitted. A verdict, not recoverable work.</summary>
     private Task<TaskSnapshot?> TryBlockUnresolvedProofAsync(RunState run, DirectRunResult result)

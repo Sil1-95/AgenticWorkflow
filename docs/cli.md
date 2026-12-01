@@ -124,7 +124,8 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 21 / 23 | WHAT / HOW stage violated (workspace changed before approval, or never proposed); blocked. |
 | 24 / 27 | REVIEW / PROVE required but no reviewer / prover profile is bound. Bind one with `aw bind`, then `aw continue`. |
 | 25 / 28 | The reviewer / prover modified the workspace; blocked. |
-| 26 / 29 | Review / proof still failing after the last permitted turn. |
+| 26 / 29 | Review / proof still failing after the last permitted turn (for a proof, also after a fresh prover re-checked an unchanged candidate and failed it again). |
+| 39 | The proof is inconclusive; blocked, in one of two states the headline tells apart. `EVIDENCE REQUIRED`: the working agent had its one opportunity and left the candidate unchanged, so make the evidence or condition available, then `aw continue` runs a fresh prover over the same candidate (refused if the workspace changed). `REPAIR OPPORTUNITY PENDING`: the turn limit came before that opportunity, so evidence is not yet said to be required and `aw continue` gives the working agent the opportunity first. |
 | 30 | PROVE required but no valid Proof Contract was submitted, or the project was changed before it was bound; blocked. |
 | 31 / 32 | `aw ctl`: no healthy controller could be reached or started / incompatible protocol (client and controller speak different versions; stop the controller with the `aw` that started it). |
 | 33 | `aw doctor`: at least one check failed. |

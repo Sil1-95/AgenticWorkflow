@@ -21,6 +21,9 @@ internal enum RunStretch
     Initial,
     AfterHumanInput,
     RecoveredContinuation,
+
+    /// <summary>A retry of the evidence-required block of an inconclusive proof: the condition it needed is said to be available, so a fresh prover re-proves the same candidate.</summary>
+    ReprovedInconclusive,
 }
 
 /// <summary>
@@ -102,6 +105,7 @@ internal sealed class RunExecutor(CliServices services)
             {
                 RunStretch.Initial => await runner.RunAsync(execution.RunId, execution.Definition, cancellationToken).ConfigureAwait(false),
                 RunStretch.AfterHumanInput => await runner.ContinueAfterHumanInputAsync(execution.RunId, execution.Definition, execution.Baseline, cancellationToken).ConfigureAwait(false),
+                RunStretch.ReprovedInconclusive => await runner.RecoverHumanInputAsync(execution.RunId, execution.Definition, execution.Baseline, cancellationToken, reproveInconclusive: true).ConfigureAwait(false),
                 _ => await runner.RecoverHumanInputAsync(execution.RunId, execution.Definition, execution.Baseline, cancellationToken).ConfigureAwait(false),
             };
         }

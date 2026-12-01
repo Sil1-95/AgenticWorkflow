@@ -150,6 +150,12 @@ public enum DirectRunStatus
     /// <summary>The formal proof did not pass after the last permitted agent turn, so the working agent had no turn left to address it. The task stays non-terminal.</summary>
     ProofUnresolved,
 
+    /// <summary>The formal proof could not establish a claim and nothing meaningful remains for the working agent to change: evidence or an external condition is required. BLOCKED and recoverable with <c>aw continue</c> (a fresh prover over the same candidate).</summary>
+    ProofInconclusive,
+
+    /// <summary>The proof was inconclusive but the turn limit came before the working agent's one opportunity to make the claim establishable: BLOCKED, and 'aw continue' gives it that opportunity.</summary>
+    ProofInconclusiveRepairPending,
+
     /// <summary>
     /// PROVE is required and the working agent did not bind a Proof Contract before implementation: it was reminded once and still submitted none, or the project
     /// was changed before one existed. The task is BLOCKED and the workspace preserved.
