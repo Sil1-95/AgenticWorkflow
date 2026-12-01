@@ -244,8 +244,8 @@ public sealed class ClaudeEvidenceChannel : IDisposable
     /// <summary>The file the session's harness is launched with: Claude Code's settings file, or Pi's extension.</summary>
     public string SettingsPath => _settingsPath;
 
-    /// <summary>True when the harness's own tool executions are observed here, so a check it ran can stand in for a controller run.</summary>
-    public bool ObservesExecutions => _harness.ObservesExecutions;
+    /// <summary>True when this session's tool executions are observed here (<see cref="IEvidenceChannelHarness.ObservesExecutions"/>).</summary>
+    public bool ObservesExecutions => _harness.ObservesExecutions(_offers);
 
     /// <summary>A problem when the launched session did not start as it was asked to (the harness's own report disagrees with the request), null otherwise.</summary>
     public Task<string?> VerifyStartedAsync(CancellationToken cancellationToken) => _harness.VerifyStartedAsync(_directory, _sessionId, _offers, cancellationToken);

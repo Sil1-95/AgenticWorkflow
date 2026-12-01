@@ -2152,9 +2152,6 @@ public sealed partial class DirectPathRunner
         /// <summary>Why the last Proof Contract the agent submitted was not recorded (bounded display text), or null; told to the working agent in the one reminder.</summary>
         public string? ContractProblem { get; set; }
 
-        /// <summary>The reviewer or prover session this run already stopped itself (after an unanswerable native interaction), so it is not stopped twice.</summary>
-        public AgentSessionId? StageSessionStopped { get; set; }
-
         /// <summary>The bounded description of the last native interaction observed, for the BLOCKED reason.</summary>
         public string InteractionSummary { get; set; } = "unspecified";
 

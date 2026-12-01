@@ -144,10 +144,13 @@ public sealed partial class DirectPathRunner
 
         var task = run.Snapshot!.Task;
         var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+        if (RefuseUnverifiedCandidate(run, before) is { } unverified)
+            return new ReviewStep(unverified);
+
         var changed = WorkspaceChanges.Between(runBaseline, before);
         RequireTaskContext(run, reviewerProfile, AgentSessionPurpose.Review);
-        var judge = JudgeFor(reviewerProfile, AgentSessionPurpose.Review, changed);
-        var context = ContextProjection.Complete(task, definition, judge, changed);
+        var reader = JudgeFor(reviewerProfile, AgentSessionPurpose.Review, changed);
+        var context = ContextProjection.Complete(task, definition, reader, changed);
         var prompt = ReviewPrompts.Reviewer(task, definition, context);
 
         var request = new AgentSessionRequest(reviewerProfile, definition.WorkspacePath, $"review {run.TaskId} round {task.Reviews.Length + 1}")
@@ -156,10 +159,14 @@ public sealed partial class DirectPathRunner
             ObservableChecks = _evidence is null ? [] : definition.Checks,
         };
 
+        await KeepCandidateBaselineAsync(run, before, ct).ConfigureAwait(false);
+
         var startup = Stopwatch.StartNew();
         var reviewer = await _runtime.StartSessionAsync(Attended(run, request), ct).ConfigureAwait(false);
 
-        try
+        return await JudgeCandidateAsync(run, definition, Judge.Reviewer, reviewer, before, TurnsAsync, ct).ConfigureAwait(false);
+
+        async Task<Judgement> TurnsAsync()
         {
             run.Notes.Add($"independent reviewer started in {startup.ElapsedMilliseconds} ms (round {task.Reviews.Length + 1}, profile '{reviewerProfile}')");
 
@@ -170,24 +177,11 @@ public sealed partial class DirectPathRunner
             await BeginEvidenceWindowAsync(reviewer, run, ct).ConfigureAwait(false);
 
             var active = Stopwatch.StartNew();
-            var submission = await CollectSubmissionAsync(run, support, definition, before, judge, reviewer, prompt, ct).ConfigureAwait(false);
+            var submission = await CollectSubmissionAsync(run, support, definition, before, reader, reviewer, prompt, ct).ConfigureAwait(false);
             if (submission.Stop is { } stopped)
-                return new ReviewStep(stopped);
+                return Judgement.Stopped(stopped);
 
             active.Stop();
-
-            // Read-only is checked, never assumed: the workspace must be exactly what it was when the reviewer started.
-            var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
-            if (WorkspaceChanges.Any(before, after))
-            {
-                var paths = WorkspaceChanges.Between(before, after);
-
-                return new ReviewStep(Build(
-                    run,
-                    DirectRunStatus.ReviewerModifiedWorkspace,
-                    $"reviewer_modified_workspace: the reviewer changed the workspace ({(paths.Count == 0 ? "the workspace fingerprint moved" : string.Join(", ", paths.Take(5)) + (paths.Count > 5 ? $", and {paths.Count - 5} more" : string.Empty))}); its report was not recorded and nothing was reverted",
-                    run.Snapshot));
-            }
 
             ReviewReport report;
             try
@@ -196,7 +190,7 @@ public sealed partial class DirectPathRunner
             }
             catch (Exception e) when (e is ArgumentException or DomainException)
             {
-                return new ReviewStep(Build(run, DirectRunStatus.ExecutionFailure, $"review_report_invalid: {e.Message} The review was not recorded.", run.Snapshot));
+                return Judgement.Stopped(Build(run, DirectRunStatus.ExecutionFailure, $"review_report_invalid: {e.Message} The review was not recorded.", run.Snapshot));
             }
 
             var observed = await CollectEvidenceAsync(reviewer, run, ct).ConfigureAwait(false);
@@ -210,31 +204,28 @@ public sealed partial class DirectPathRunner
             var rerun = commands.Any(c => definition.Checks.Any(check => CommandForm.Matches(check.Executable, check.Arguments, c)));
             var recorded = commands.Take(MaxRecordedReviewerCommands).Select(c => Bound(c, Review.MaxCommandLength)).ToList();
 
-            run.Phase = Phases.RecordingReview;
-            run.Snapshot = await CommitAsync(
-                run,
-                () => _tasks.RecordReviewAsync(run.Snapshot!, report, reviewerProfile, reviewerIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, ct)).ConfigureAwait(false);
-
-            var review = run.Snapshot.Task.Reviews[^1];
-
-            if (review.Verdict == ReviewVerdict.ChangesRequired)
+            return Judgement.Recorded(async () =>
             {
-                // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
-                try
-                {
-                    await support.Baselines.SaveAsync(run.TaskId, new GateId(review.Id.Value), after, ct).ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    run.Notes.Add($"the workspace baseline of the review's findings could not be kept ({e.GetType().Name}: {e.Message}); a recovered repair would be judged against the workspace at recovery");
-                }
-            }
+                run.Phase = Phases.RecordingReview;
+                run.Snapshot = await CommitAsync(
+                    run,
+                    () => _tasks.RecordReviewAsync(run.Snapshot!, report, reviewerProfile, reviewerIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, ct)).ConfigureAwait(false);
 
-            return new ReviewStep(null);
-        }
-        finally
-        {
-            await StopStageSessionAsync(run, reviewer).ConfigureAwait(false);
+                var review = run.Snapshot.Task.Reviews[^1];
+
+                if (review.Verdict == ReviewVerdict.ChangesRequired)
+                {
+                    // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
+                    try
+                    {
+                        await support.Baselines.SaveAsync(run.TaskId, new GateId(review.Id.Value), before, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        run.Notes.Add($"the workspace baseline of the review's findings could not be kept ({e.GetType().Name}: {e.Message}); a recovered repair would be judged against the workspace at recovery");
+                    }
+                }
+            });
         }
     }
 
@@ -249,7 +240,7 @@ public sealed partial class DirectPathRunner
         AgentClarificationSupport support,
         DirectTaskDefinition definition,
         ImplementationState before,
-        ContextReader judge,
+        ContextReader reader,
         AgentSessionId reviewer,
         string firstPrompt,
         CancellationToken ct)
@@ -260,7 +251,7 @@ public sealed partial class DirectPathRunner
         {
             await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
 
-            var turnNumber = await SendAsync(run, definition, reviewer, judge, prompt, ct).ConfigureAwait(false);
+            var turnNumber = await SendAsync(run, definition, reviewer, reader, prompt, ct).ConfigureAwait(false);
 
             run.Phase = Phases.WaitingForReviewer;
             var outcome = await _runtime.WaitForTurnAsync(reviewer, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);
@@ -268,12 +259,11 @@ public sealed partial class DirectPathRunner
             var followed = await FollowNativeInteractionsAsync(run, turnNumber, reviewer, outcome, ct).ConfigureAwait(false);
             if (followed.Stop is { } nativeStop)
             {
-                // The wait could not be answered and nobody is there: the reviewer session is about to be stopped, so the wait is closed the same way a working agent's is.
-                return new Submission(await EndStageWaitAsync(run, reviewer, nativeStop).ConfigureAwait(false), null);
+                // The wait could not be answered and nobody is there: the reviewer's session ends, and the wait is closed the same way a working agent's is.
+                return new Submission(nativeStop, null);
             }
 
             outcome = followed.Outcome;
-            await SettleEndedReadOnlyTurnAsync(run, definition, before, outcome, ct).ConfigureAwait(false);
 
             if (outcome.Status != AgentTurnStatus.Done)
             {
@@ -294,7 +284,7 @@ public sealed partial class DirectPathRunner
             if (submissions.Count == 1)
                 return new Submission(null, submissions[0]);
 
-            prompt = FollowUp(run, definition, judge, ReviewPrompts.NotSubmitted());
+            prompt = FollowUp(run, definition, reader, ReviewPrompts.NotSubmitted());
         }
 
         return new Submission(
@@ -348,31 +338,6 @@ public sealed partial class DirectPathRunner
 
         run.Snapshot = await CommitAsync(run, () => _tasks.BindRoleAsync(run.Snapshot!, DirectPathRoles.Reviewer, reviewer.Profile, reviewer.Execution)).ConfigureAwait(false);
         return (reviewer.Profile.Id, null);
-    }
-
-    /// <summary>
-    /// A reviewer's native interaction that nobody could answer. The reviewer session is stopped here (the run only stops its own working agent session), and the wait that
-    /// was recorded as AWAITING_HUMAN becomes BLOCKED once it is confirmed gone, exactly as for a working agent.
-    /// </summary>
-    private async Task<DirectRunResult> EndStageWaitAsync(RunState run, AgentSessionId reviewer, DirectRunResult stop)
-    {
-        if (stop.Status == DirectRunStatus.NativeInteractionUnavailable && await StopSessionAsync(reviewer, run).ConfigureAwait(false))
-        {
-            run.StageSessionStopped = reviewer;
-
-            if (await TryBlockAfterSessionEndedAsync(run, reviewer).ConfigureAwait(false) is { } blocked)
-                return stop with { Task = blocked };
-        }
-
-        return stop;
-    }
-
-    private async Task StopStageSessionAsync(RunState run, AgentSessionId reviewer)
-    {
-        if (run.StageSessionStopped == reviewer)
-            return;
-
-        await StopSessionAsync(reviewer, run).ConfigureAwait(false);
     }
 
     /// <summary>Records RUNNING to BLOCKED for a reviewer that changed the workspace, with the same guards as the other blocks. Not recoverable: the workspace is preserved for a person.</summary>

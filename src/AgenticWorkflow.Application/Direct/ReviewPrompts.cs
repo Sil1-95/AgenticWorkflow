@@ -44,11 +44,12 @@ internal static class ReviewPrompts
         var text = new StringBuilder();
 
         text.AppendLine("== How to review ==");
-        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
+        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It holds the candidate you judge: you may read it and run commands in it, and you must not change it.");
         text.AppendLine("This is a judgment of the work, not another verification. Decide whether the implementation correctly and completely does what the task as it now stands (as first given, with every later change recorded in the task context) and any approved WHAT or HOW require, and whether it introduces a real defect.");
         text.AppendLine("Block only on a concrete, evidenced problem: wrong or missing behaviour against the requirement, a real bug, a regression, an unsafe or incorrect edge case that matters here, or a gap the controller's verification does not cover and that you can show.");
         text.AppendLine("Do NOT block on style, naming, formatting, harmless refactors, speculation, or because you would have designed it differently. Do not reopen the approved WHAT or HOW: judge the work against them. If the evidence shows an approved stage is itself wrong, or something only the human can decide is unsettled, say so as a finding and the working agent will route it; do not decide it yourself.");
-        text.AppendLine("Read the code and, where useful, run read-only git commands or a narrow targeted check. You have no capability to edit, commit or change anything, and the controller verifies that the workspace is exactly as you found it.");
+        text.AppendLine("Inspect the code and the changes. Where a concrete question needs it, run a targeted command (a check, a build, a test, the program itself); there is no need to repeat the whole verification.");
+        text.AppendLine(ContextRenderer.CandidateRule("review"));
         text.AppendLine();
         text.AppendLine("== How to answer ==");
         text.AppendLine($"When you have decided, call the `{AgentReviewSubmissionTool}` tool exactly once. That is the only way your review is recorded; text you write in the conversation is not read.");

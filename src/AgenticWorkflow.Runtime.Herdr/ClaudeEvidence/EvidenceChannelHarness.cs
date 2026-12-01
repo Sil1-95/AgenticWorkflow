@@ -45,8 +45,11 @@ public interface IEvidenceChannelHarness
     /// <summary>True when a session of this harness cannot be launched safely without its channel (the channel is also how the launch is verified), so a channel that cannot be set up stops the launch instead of running without it.</summary>
     bool RequiresChannel { get; }
 
-    /// <summary>True when the harness's own tool executions are observed and can stand in for a controller run of a configured check. False means the controller runs every check.</summary>
-    bool ObservesExecutions { get; }
+    /// <summary>
+    /// True when the tool executions of a session given <paramref name="offers"/> are observed: its commands can be cited as evidence, and a configured check it ran can
+    /// stand in for a controller run. False means nothing it runs is recorded, and the controller runs every check.
+    /// </summary>
+    bool ObservesExecutions(ChannelOffers offers);
 
     /// <summary>Writes whatever the harness needs into <paramref name="directory"/> (outside the workspace) and says which files it is launched with.</summary>
     ChannelLaunchFiles Prepare(string hookExecutable, string directory, ChannelOffers offers);
@@ -74,7 +77,7 @@ public sealed class ClaudeChannelHarness(TimeSpan? hooksTimeout = null) : IEvide
 
     public bool RequiresChannel => false;
 
-    public bool ObservesExecutions => true;
+    public bool ObservesExecutions(ChannelOffers offers) => true;
 
     public ChannelLaunchFiles Prepare(string hookExecutable, string directory, ChannelOffers offers)
     {

@@ -48,7 +48,15 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
 
     public bool RequiresChannel => true;
 
-    public bool ObservesExecutions => false;
+    /// <summary>
+    /// A reviewer's or a prover's shell commands are observed, so that what it ran can be cited as evidence. No other Pi session's are: the controller runs every check.
+    /// </summary>
+    public bool ObservesExecutions(ChannelOffers offers)
+    {
+        ArgumentNullException.ThrowIfNull(offers);
+
+        return offers.Review || offers.Prove;
+    }
 
     public ChannelLaunchFiles Prepare(string hookExecutable, string directory, ChannelOffers offers)
     {
@@ -65,6 +73,9 @@ public sealed class PiChannelHarness : IEvidenceChannelHarness
                 hook = Path.GetFullPath(hookExecutable),
                 channel = directory,
                 mcp = offers.Any,
+
+                // Every shell command the session runs is handed to the hook as it ends, and again at the end of its turn as one batch.
+                observe = ObservesExecutions(offers),
 
                 // The hook is asked before every shell command, and, in a session that can be locked, before every tool while the lock file exists.
                 guard = new { arguments = new[] { ToolGuardHook.ModeArgument }.Concat(offers.AlsoProhibited), lockFile = offers.Guard ? ImplementationLock.PathIn(directory) : null },
@@ -184,17 +195,26 @@ public enum PiToolSet
 
     /// <summary>Reading and searching only: no file can be edited and no command can be run.</summary>
     ReadOnly,
+
+    /// <summary>
+    /// Reading, searching and running commands, and no tool that writes a file: an independent reviewer or prover, which may execute whatever shows it what it needs and
+    /// may not change what it judges. The controller compares the workspace after its session.
+    /// </summary>
+    ReadAndRunCommands,
 }
 
 public static class PiLaunch
 {
     public const string AppName = "pi";
 
-    /// <summary>The built-in tools an independent reviewer or prover has: reading and searching only. No file can be edited and no command can be run.</summary>
+    /// <summary>The built-in tools of <see cref="PiToolSet.ReadOnly"/>.</summary>
     public static IReadOnlyList<string> ReadOnlyTools { get; } = ["read", "grep", "find", "ls"];
 
     /// <summary>The built-in tools of <see cref="PiToolSet.ReadAndWriteFiles"/>.</summary>
     public static IReadOnlyList<string> FileTools { get; } = [.. ReadOnlyTools, "write", "edit"];
+
+    /// <summary>The built-in tools of <see cref="PiToolSet.ReadAndRunCommands"/>.</summary>
+    public static IReadOnlyList<string> CommandTools { get; } = [.. ReadOnlyTools, "bash"];
 
     /// <summary>
     /// The tool list entry for every tool of the workflow's own MCP server. Pi declares an MCP tool to the model only when an entry of its allowlist names or matches
@@ -204,7 +224,8 @@ public static class PiLaunch
 
     /// <summary>
     /// A native, interactive Pi session: the program, the profile's model and reasoning as separate arguments (exactly what was asked for, or nothing), and for a restricted session the
-    /// allowlist of its tool set: read-only for a reviewer or prover, files without commands for a Primary that must delegate, and with either the workflow's own tools. Pi has no
+    /// allowlist of its tool set (<see cref="PiToolSet"/>: commands without file writes for a reviewer or prover; reading, with or without file writes, for a Primary that must
+    /// delegate), which always includes the workflow's own tools. Pi has no
     /// permission prompts to configure and none is bypassed; no prompt is passed (the session starts idle and every task arrives as a turn).
     /// </summary>
     /// <param name="program">The executable and any script it runs (<c>node</c> and Pi's <c>cli.js</c>), resolved by the caller, never a shell shim.</param>
@@ -242,7 +263,7 @@ public static class PiLaunch
         if (tools != PiToolSet.All)
         {
             argv.Add("--tools");
-            argv.Add(string.Join(',', (tools == PiToolSet.ReadOnly ? ReadOnlyTools : FileTools).Append(WorkflowTools)));
+            argv.Add(string.Join(',', BuiltInToolsOf(tools).Append(WorkflowTools)));
         }
 
         var harness = new PiChannelHarness(program.Count, model, reasoning);
@@ -250,6 +271,14 @@ public static class PiLaunch
         return new AgentLaunchProfile(profile, argv, AppName, evidence with { Harness = harness }, new PiConversationLaunch(program.Count), purpose);
     }
 
+
+    private static IReadOnlyList<string> BuiltInToolsOf(PiToolSet tools) => tools switch
+    {
+        PiToolSet.ReadOnly => ReadOnlyTools,
+        PiToolSet.ReadAndWriteFiles => FileTools,
+        PiToolSet.ReadAndRunCommands => CommandTools,
+        _ => throw new ArgumentOutOfRangeException(nameof(tools), tools, "This tool set has no tool list."),
+    };
 
     /// <summary>A model or reasoning value is data for one argument, never a flag and never more than one argument.</summary>
     private static string LaunchValue(string value, string name)

@@ -293,7 +293,7 @@ internal sealed class HerdrAgentRuntimeFactory(
                 throw new ConfigurationException($"The run's '{binding.Role}' role is bound to profile '{binding.Profile}' (harness 'pi'), and Pi cannot be launched here: {PiLaunchProblem()}. Nothing was started.");
 
             // The same workflow profile may back several roles; launch configurations are keyed by (profile, purpose). A reviewer or prover bound to the Primary's own profile is still
-            // a separate, read-only session with its own capability. A task whose specification files are in force may need another configuration of the same session.
+            // a separate session with its own capability, which edits nothing. A task whose specification files are in force may need another configuration of the same session.
             var launch = LaunchOf(binding, SessionOf(settings, binding.Role, strategy))
                 .WithSpecificationVariant(LaunchOf(binding, SessionOf(settings, binding.Role, strategy, keepsSpecification: true)));
 
@@ -345,10 +345,10 @@ internal sealed class HerdrAgentRuntimeFactory(
     private (ClaudeCodeToolPolicy Policy, ClaudeEvidenceOptions Evidence, AgentSessionPurpose Purpose, PiToolSet PiTools) RoleSessionOf(RunSettings settings, RoleId role, ExecutionStrategy strategy, bool keepsSpecification)
     {
         if (role == DirectPathRoles.ReviewerRoleId)
-            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferReview = true }, AgentSessionPurpose.Review, PiToolSet.ReadOnly);
+            return (settings.ToolPolicy.ForReviewer(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferReview = true }, AgentSessionPurpose.Review, PiToolSet.ReadAndRunCommands);
 
         if (role == DirectPathRoles.ProverRoleId)
-            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferProve = true }, AgentSessionPurpose.Prove, PiToolSet.ReadOnly);
+            return (settings.ToolPolicy.ForProver(), new ClaudeEvidenceOptions { HookExecutable = HookPath, OfferTaskContext = true, OfferProve = true }, AgentSessionPurpose.Prove, PiToolSet.ReadAndRunCommands);
 
         // A Worker performs what was delegated: it can ask, report evidence that returns the work to the Primary, recommend an independent review (which approves nothing)
         // and hand the work back. It is never offered the Proof Contract: adding formal proof is the Primary's. Where the task has specification files in force, its

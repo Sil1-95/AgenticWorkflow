@@ -78,7 +78,7 @@ public sealed class AgentLaunchProfile
 
     /// <summary>
     /// What sessions launched with this configuration are for. The same workflow profile may have one configuration per purpose: an explicit reviewer binding to the
-    /// working agent's own profile still launches the reviewer with its own, read-only configuration and review-only capability.
+    /// working agent's own profile still launches the reviewer with its own, non-editing configuration and review-only capability.
     /// </summary>
     public AgentSessionPurpose Purpose { get; }
 
@@ -173,9 +173,9 @@ public sealed record ClaudeCodeToolPolicy
     public static IReadOnlyList<string> ReviewerDeniedTools { get; } = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
     /// <summary>
-    /// The policy of an independent reviewer derived from the working agent's: the same read-only inspection and toolchain commands (so a narrow targeted check is
-    /// possible), every file-editing tool denied on top of the baseline denials, and never the edit-accepting mode (it would also approve file-changing shell commands without
-    /// asking). This is one layer of three: the instructions and the controller's before/after workspace fingerprint are the others.
+    /// The policy of an independent reviewer derived from the working agent's: the same pre-approved Git inspection and toolchain commands, any other command asked for
+    /// natively, every file-editing tool denied on top of the baseline denials, and never the edit-accepting mode (it would also approve file-changing shell commands without
+    /// asking). Nothing here predicts what a command changes: the controller's workspace comparison after the session is what holds the reviewer to leaving the candidate alone.
     /// </summary>
     public ClaudeCodeToolPolicy ForReviewer() => this with
     {
@@ -184,14 +184,12 @@ public sealed record ClaudeCodeToolPolicy
     };
 
     /// <summary>
-    /// The policy of an independent prover: exactly the reviewer's read-only policy. A prover reads and may make a narrow targeted observation with the same toolchain
-    /// commands the working agent has, but every file-editing tool is denied and the edit-accepting mode is never used. As for the reviewer this is one layer of three: the
-    /// instructions and the controller's before/after workspace fingerprint are the others.
+    /// The policy of an independent prover: exactly the reviewer's. It may run what a claim needs, edits no file, and is held to that by the same workspace comparison.
     /// </summary>
     public ClaudeCodeToolPolicy ForProver() => ForReviewer();
 
     /// <summary>
-    /// The policy of a Primary whose task requires delegated execution and has no specification files for it to write: the read-only policy, because it understands
+    /// The policy of a Primary whose task requires delegated execution and has no specification files for it to write: the reviewer's non-editing policy, because it understands
     /// and plans the work and a Worker performs it. The instructions and the controller's workspace fingerprint are the other two layers.
     /// </summary>
     public ClaudeCodeToolPolicy ForDelegatingPrimary() => ForReviewer();

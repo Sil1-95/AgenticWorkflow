@@ -342,6 +342,7 @@ internal static class WorkflowRefusals
     private static string Code(ContinuationRefusal reason) => reason switch
     {
         ContinuationRefusal.StateMoved => ControllerErrorCodes.StateMoved,
+        ContinuationRefusal.CandidateChanged => ControllerErrorCodes.WorkspaceChanged,
         ContinuationRefusal.BaselineUnavailable or ContinuationRefusal.SessionNotStopped => ControllerErrorCodes.PreconditionFailed,
         _ => ControllerErrorCodes.IllegalState,
     };

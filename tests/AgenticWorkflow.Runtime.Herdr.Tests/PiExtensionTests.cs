@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Roles;
@@ -55,6 +56,10 @@ public sealed class PiExtensionTests : IDisposable
         const readResult = await handlers.tool_call[0]({ toolName: "read", input: { command: "git commit" } }, context(sc.session));
         for (const r of sc.results) {
           await handlers.tool_result[0]({ toolName: r.tool, isError: !!r.isError, toolCallId: r.id, input: r.input }, context(r.session ?? sc.session));
+        }
+        if (sc.issued) {
+          const content = sc.issued.map((id) => ({ type: "toolCall", id }));
+          await handlers.turn_end[0]({ message: { content } }, context(sc.session));
         }
         const refusals = [];
         for (const call of sc.calls ?? []) {
@@ -317,7 +322,112 @@ public sealed class PiExtensionTests : IDisposable
         Assert.Equal("aw", server.GetProperty("name").GetString());
         Assert.Equal(Path.GetFullPath(Hook()!), config.GetProperty("command").GetString());
         Assert.Equal(["--mcp", channel.Directory], config.GetProperty("args").EnumerateArray().Select(a => a.GetString()!).ToArray());
-        Assert.Equal(["session_start", "tool_call", "tool_result"], result.RootElement.GetProperty("handlers").EnumerateArray().Select(h => h.GetString()!).ToArray());
+        Assert.Equal(["session_start", "tool_call", "tool_result", "turn_end"], result.RootElement.GetProperty("handlers").EnumerateArray().Select(h => h.GetString()!).ToArray());
+    }
+
+    // ---- what a reviewer or prover ran ------------------------------------------------------------------------------------------
+
+    private ClaudeEvidenceChannel ProverChannel()
+    {
+        var options = new ClaudeEvidenceOptions { HookExecutable = Hook()!, EvidenceRoot = Path.Combine(_root, "evidence"), OfferProve = true, Harness = new PiChannelHarness(1, Model, "low") };
+        var channel = ClaudeEvidenceChannel.TryCreate(options, Path.Combine(_root, "workspace"), [], sessionId: null, new ChannelOffers(Prove: true), out var failure)
+            ?? throw new InvalidOperationException(failure);
+
+        channel.MarkTurnStart();
+
+        return channel;
+    }
+
+    private static object Turn(ClaudeEvidenceChannel channel, object[] results, string[]? issued)
+        => new
+        {
+            session = channel.SessionId,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = Array.Empty<string>(),
+            results,
+            issued,
+        };
+
+    private static object Shell(string id, string command, bool isError = false, string tool = "bash")
+        => new { tool, id, input = new { command }, isError };
+
+    [NodeFact]
+    public async Task The_commands_a_prover_ran_are_observed_in_the_order_it_issued_them_whatever_order_they_ended_in()
+    {
+        using var channel = ProverChannel();
+
+        using var _ = await RunAsync(channel, Turn(
+            channel,
+            [Shell("second", "node verify.js", isError: true), Shell("first", "dotnet test"), Shell("first", "dotnet test"), Shell("third", "Get-Date", tool: "powershell")],
+            issued: ["first", "second", "third"]));
+        var evidence = channel.Collect();
+
+        Assert.True(evidence.IsTrustworthy, string.Join("; ", evidence.Problems));
+        Assert.All(evidence.Activities, activity => Assert.Equal(ObservedActivityKind.Command, activity.Kind));
+        Assert.Equal(["dotnet test", "node verify.js", "Get-Date"], evidence.Activities.Select(a => a.Command!).ToArray());
+        Assert.Equal([true, false, false], evidence.Activities.Select(a => a.Succeeded).ToArray());
+    }
+
+    [NodeFact]
+    public async Task A_command_whose_turn_never_ended_makes_the_record_untrustworthy_rather_than_being_lost()
+    {
+        using var channel = ProverChannel();
+
+        using var _ = await RunAsync(channel, Turn(channel, [Shell("only", "dotnet test")], issued: null));
+        var evidence = channel.Collect();
+
+        Assert.False(evidence.IsTrustworthy);
+        Assert.Contains(evidence.Problems, problem => problem.StartsWith("tool_event_without_batch", StringComparison.Ordinal));
+    }
+
+    [NodeFact]
+    public async Task A_command_that_was_refused_before_it_ran_is_not_one_the_prover_ran()
+    {
+        using var channel = ProverChannel();
+
+        // A blocked call gets no tool_result from Pi: only the turn ends.
+        using var result = await RunAsync(channel, new
+        {
+            session = channel.SessionId,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = new[] { "git commit -m x" },
+            results = Array.Empty<object>(),
+            issued = new[] { "refused" },
+        });
+
+        Assert.True(Assert.Single(result.RootElement.GetProperty("blocked").EnumerateArray()).GetBoolean());
+        Assert.Empty(channel.Collect().Activities);
+        Assert.Empty(Directory.EnumerateFiles(channel.Directory, "e-*.json"));
+    }
+
+    [NodeFact]
+    public async Task A_session_that_is_not_a_reviewer_s_or_a_prover_s_records_no_command()
+    {
+        using var channel = Channel();
+
+        using var _ = await RunAsync(channel, Turn(channel, [Shell("only", "dotnet test")], issued: ["only"]));
+
+        Assert.Empty(Directory.EnumerateFiles(channel.Directory, "e-*.json"));
+    }
+
+    [NodeFact]
+    public async Task An_unlocked_pi_session_is_asked_about_its_PowerShell_commands_as_about_its_bash_ones()
+    {
+        using var channel = Channel();
+
+        using var result = await RunAsync(channel, new
+        {
+            session = channel.SessionId,
+            thinking = "low",
+            model = new { provider = "llama", id = "Qwen3.8-27B" },
+            commands = Array.Empty<string>(),
+            results = Array.Empty<object>(),
+            calls = new[] { "git commit -m x", "aw accept 1", "git status" }.Select(command => new { tool = "powershell", input = new { command } }).ToArray(),
+        });
+
+        Assert.Equal([true, true, false], Refused(result));
     }
 
     [NodeFact]

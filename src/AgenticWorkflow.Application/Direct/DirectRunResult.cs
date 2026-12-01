@@ -126,7 +126,7 @@ public enum DirectRunStatus
     ReviewerUnbound,
 
     /// <summary>
-    /// The independent reviewer changed the workspace it was only to read. The report was not recorded, no implementation revision was created and nothing was
+    /// The independent reviewer changed the workspace it was only to judge. The report was not recorded, no implementation revision was created and nothing was
     /// reverted: the workflow is BLOCKED (<c>ReviewerWorkspaceBlock</c>) and the working tree is preserved exactly as the reviewer left it.
     /// </summary>
     ReviewerModifiedWorkspace,
@@ -142,7 +142,7 @@ public enum DirectRunStatus
     ProverUnbound,
 
     /// <summary>
-    /// The independent prover changed the workspace it was only to read. The proof was not recorded, no implementation revision was created and nothing was reverted:
+    /// The independent prover changed the workspace it was only to judge. The proof was not recorded, no implementation revision was created and nothing was reverted:
     /// the workflow is BLOCKED (<c>ProverWorkspaceBlock</c>) and the working tree is preserved exactly as the prover left it.
     /// </summary>
     ProverModifiedWorkspace,

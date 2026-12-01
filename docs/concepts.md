@@ -14,12 +14,16 @@ A task moves through some or all of these stages. Only IMPLEMENT and VERIFY alwa
 | **HOW** | The Primary writes the technical design as [a file in your project](#the-how-as-project-files) and proposes it, with the technical decisions that are yours to take. | You approve, request changes, or abort. |
 | **IMPLEMENT** | The Primary, or a Worker it delegated to ([execution strategy](#execution-strategy)), changes the workspace in its native session, within the task's [scope](#verification-and-evidence). | The agent, within its tool policy. VERIFY judges the changes against the scope. |
 | **VERIFY** | The controller runs the configured checks (build, tests, …) against the working tree. A failure sends the agent a repair turn, up to `maxTurns`. A project left [unchanged](#when-nothing-changes) needs the agent's explicit conclusion first. | The controller. The agent's own claim of success is never evidence. |
-| **REVIEW** | A *fresh*, read-only reviewer session reads the implementation and submits one structured report: pass, or changes required with findings. | A reviewer bound to its own profile. |
-| **PROVE** | The Primary writes a *Proof Contract* (1–8 claims, each tied to evidence: a verification check, a current review pass, or a stated observation). A fresh read-only prover judges every claim. | A prover bound to its own profile. |
+| **REVIEW** | A *fresh* reviewer session inspects the implementation and submits one structured report: pass, or changes required with findings. | A reviewer bound to its own profile. |
+| **PROVE** | The Primary writes a *Proof Contract* (1–8 claims, each tied to evidence: a verification check, a current review pass, or a stated observation). A fresh prover judges every claim, running what the claim needs. | A prover bound to its own profile. |
 | **ACCEPT** | The result waits for your decision. Without this stage the controller completes work that passed verification itself. | You accept, request changes, or abort. |
 
-A reviewer or prover is given authoritative state and the diff-relevant facts, never a transcript. It is launched with read-only restrictions, and any observed workspace modification
-blocks the task: the change is not absorbed. A review or proof pass is never an ACCEPT.
+A reviewer or prover is given authoritative state and the diff-relevant facts, never a transcript. A review or proof pass is never an ACCEPT.
+
+Reviewer and prover are **non-implementing assurance roles**. They may execute project-native verification (tests, builds, the application and its logs or diagnostics), but may not modify the
+candidate implementation. Their file-editing tools are denied, and AgenticWorkflow verifies the candidate workspace after their session, however it ended: a change to anything Git does not
+ignore blocks the task, and nothing they reported is recorded. A workspace that no longer is the candidate that was verified is neither judged nor taken as a new starting point: restore the
+verified files and continue, or abort.
 
 ## Adaptive composition
 
@@ -220,8 +224,8 @@ and each approval is bound to the revision, and to the exact content hash, it wa
 |---|---|
 | **Primary** (`primary`) | The task's own agent. Its session starts first and receives the task. It understands the task, proposes WHAT and HOW, asks for REVIEW and PROVE and, by default, does the work. |
 | **Worker** (`worker`) | A separate, writable execution agent. It exists only once execution is delegated to it. |
-| **Reviewer** (`reviewer`) | An independent, read-only session that reviews the implementation. |
-| **Prover** (`prover`) | An independent, read-only session that judges the claims of a proof. |
+| **Reviewer** (`reviewer`) | An independent session that reviews the implementation without changing it. |
+| **Prover** (`prover`) | An independent session that judges the claims of a proof without changing the implementation. |
 
 A role is a responsibility; a *profile* names who can carry it: a harness, a model and a reasoning level. Each role a task uses is **explicitly bound** to a profile:
 
@@ -264,7 +268,7 @@ in the cockpit as **Adaptive**, **Primary only** and **Delegate execution**.
   is also given the change recorded last, and where to read on from.
 * **One agent writes at a time.** The Worker implements and repairs its own work (a failed check, review findings, ordinary difficulty). It can ask a question, report new evidence or hand the
   work back. It cannot propose or approve stages.
-* A Worker may **recommend REVIEW**. The recommendation approves nothing: the controller records why REVIEW was added and, after verification, starts a fresh read-only reviewer.
+* A Worker may **recommend REVIEW**. The recommendation approves nothing: the controller records why REVIEW was added and, after verification, starts a fresh reviewer.
 * A Worker never adds PROVE or writes a Proof Contract. When it finds a claim that needs formal proof, it reports new evidence or hands the work back; the Primary binds the contract and may
   delegate again. A contract that already exists applies to the Worker's work.
 * The work returns to the Primary's **original conversation** when the Worker hands it back or the task gets a new semantic revision (an answer, requested changes, new evidence). New evidence

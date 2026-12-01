@@ -119,11 +119,11 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 15 | A native prompt needed a person and nobody was attending; recorded blocked, abort-only. |
 | 16 | Aborted. |
 | 17 | Awaiting your ACCEPT: verified, or not verified because the project defines no check (the output says which). |
-| 18 | A decision was refused (stale, unknown or already decided gate; no open gate; working tree or approved specification files changed; a kept specification copy unreadable; not recoverable; a binding of a role that already started). Nothing was recorded. |
+| 18 | A decision was refused (stale, unknown or already decided gate; no open gate; working tree or approved specification files changed; no longer the candidate a due review or proof verified; a kept specification copy unreadable; not recoverable; a binding of a role that already started). Nothing was recorded. |
 | 19 / 20 / 22 | Awaiting your CLARIFY answer / WHAT approval / HOW approval. |
 | 21 / 23 | WHAT / HOW stage violated (workspace changed before approval, or never proposed); blocked. |
 | 24 / 27 | REVIEW / PROVE required but no reviewer / prover profile is bound. Bind one with `aw bind`, then `aw continue`. |
-| 25 / 28 | The read-only reviewer / prover modified the workspace; blocked. |
+| 25 / 28 | The reviewer / prover modified the workspace; blocked. |
 | 26 / 29 | Review / proof still failing after the last permitted turn. |
 | 30 | PROVE required but no valid Proof Contract was submitted, or the project was changed before it was bound; blocked. |
 | 31 / 32 | `aw ctl`: no healthy controller could be reached or started / incompatible protocol (client and controller speak different versions; stop the controller with the `aw` that started it). |

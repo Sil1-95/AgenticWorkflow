@@ -322,7 +322,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => AssertRefusedAsAPersonsOperation(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "Monitor", "bash", "powershell"], tool => AssertRefusedAsAPersonsOperation(Ask(channel, tool, new { command })));
 
         // A locked session is told the same, not about its lock: unlocking would not allow it.
         using var locked = Channel();
@@ -359,7 +359,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "bash"], tool => Assert.Empty(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "bash", "powershell"], tool => Assert.Empty(Ask(channel, tool, new { command })));
     }
 
     [Fact]
@@ -461,7 +461,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => AssertProhibited(Ask(channel, tool, new { command }), operation));
+        Assert.All(["Bash", "PowerShell", "Monitor", "bash", "powershell"], tool => AssertProhibited(Ask(channel, tool, new { command }), operation));
 
         using var locked = Channel();
         locked.SetWriteAuthority(WriteAuthority.None);
@@ -488,7 +488,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "bash"], tool => Assert.Empty(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "bash", "powershell"], tool => Assert.Empty(Ask(channel, tool, new { command })));
     }
 
     [Theory]
@@ -568,7 +568,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => Assert.Empty(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "Monitor", "bash", "powershell"], tool => Assert.Empty(Ask(channel, tool, new { command })));
 
         using var locked = Channel();
         locked.SetWriteAuthority(WriteAuthority.None);
@@ -583,7 +583,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "bash"], tool => Assert.Empty(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "bash", "powershell"], tool => Assert.Empty(Ask(channel, tool, new { command })));
     }
 
     [Theory]
@@ -648,7 +648,7 @@ public sealed class ToolGuardTests : IDisposable
     {
         using var channel = Channel(guard: false);
 
-        Assert.All(["Bash", "PowerShell", "Monitor", "bash"], tool => AssertUnsupportedGit(Ask(channel, tool, new { command })));
+        Assert.All(["Bash", "PowerShell", "Monitor", "bash", "powershell"], tool => AssertUnsupportedGit(Ask(channel, tool, new { command })));
 
         using var locked = Channel();
         locked.SetWriteAuthority(WriteAuthority.None);

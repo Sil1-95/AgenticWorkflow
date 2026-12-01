@@ -56,7 +56,7 @@ internal enum RunOutcome
     /// <summary>An independent REVIEW is required but the reviewer role has no explicit profile binding, so none could start. The requirement stays recorded.</summary>
     ReviewerUnbound,
 
-    /// <summary>The independent reviewer changed the workspace it was only to read. The run is BLOCKED and the workspace is preserved untouched.</summary>
+    /// <summary>The independent reviewer changed the workspace it was only to judge. The run is BLOCKED and the workspace is preserved untouched.</summary>
     ReviewerModifiedWorkspace,
 
     /// <summary>The independent review still required changes after the last permitted agent turn.</summary>
@@ -65,7 +65,7 @@ internal enum RunOutcome
     /// <summary>Formal PROVE is required but the prover role has no explicit profile binding, so none could start. The requirement stays recorded.</summary>
     ProverUnbound,
 
-    /// <summary>The independent prover changed the workspace it was only to read. The run is BLOCKED and the workspace is preserved untouched.</summary>
+    /// <summary>The independent prover changed the workspace it was only to judge. The run is BLOCKED and the workspace is preserved untouched.</summary>
     ProverModifiedWorkspace,
 
     /// <summary>The proof still failed or was inconclusive after the last permitted agent turn.</summary>

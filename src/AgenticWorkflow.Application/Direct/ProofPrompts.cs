@@ -47,13 +47,14 @@ internal static class ProofPrompts
         var text = new StringBuilder();
 
         text.AppendLine("== How to prove ==");
-        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It is read-only for you: you cannot and must not change it.");
-        text.AppendLine("For each claim decide whether its acceptance criterion is actually established by evidence you can cite. Use the controller's verification where it covers the claim, read the code, and make a targeted observation (a narrow command) only where a claim needs one. Keep every command narrow and purposeful: you are being measured on cost, and rerunning broad test suites is waste.");
+        text.AppendLine($"Workspace: {definition.WorkspacePath} (a Git repository). It holds the candidate you judge: you may read it and run commands in it, and you must not change it.");
+        text.AppendLine("For each claim decide whether its acceptance criterion is actually established by evidence you can cite. Use the controller's verification where it covers the claim, read the code, and establish the rest yourself with whatever project commands the claim reasonably needs (tests, a build, starting the application, reading its logs or diagnostics). A claim about behaviour at run time is established by running it, not by reading the code alone. Keep each command purposeful: you are being measured on cost, and rerunning what the verification already ran is waste.");
         text.AppendLine("- pass: the acceptance criterion is demonstrably met AND every evidence requirement of the claim is satisfied by evidence you cite.");
         text.AppendLine("- fail: you found concrete evidence that the claim does not hold.");
         text.AppendLine("- inconclusive: the claim cannot be established either way (for example a required observation is not possible, or a required review is not current). Never pass a claim you did not establish.");
-        text.AppendLine("A `requires: observation:` line asks for a targeted observation by you: run the narrow command that shows it and cite it. Your shell commands are numbered in the order you run them, starting at 1; cite one as `command:<n>` (for example `command:2`). You may only cite commands you actually ran.");
-        text.AppendLine("Do NOT block on style, naming, formatting or preference, and do not reopen the approved WHAT or HOW. You have no capability to edit, commit or change anything, and the controller verifies that the workspace is exactly as you found it.");
+        text.AppendLine("A `requires: observation:` line asks for a targeted observation by you: run a command that shows it and cite it. Your shell commands are numbered in the order you run them, starting at 1; cite one as `command:<n>` (for example `command:2`). You may only cite commands you actually ran.");
+        text.AppendLine("Do NOT block on style, naming, formatting or preference, and do not reopen the approved WHAT or HOW.");
+        text.AppendLine(ContextRenderer.CandidateRule("proof"));
         text.AppendLine();
         text.AppendLine("== How to answer ==");
         text.AppendLine($"When you have decided, call the `{ProofSubmissionTool}` tool exactly once. That is the only way your proof is recorded; text you write in the conversation is not read.");
@@ -155,6 +156,6 @@ internal static class ProofPrompts
 
         return brief
             ? $"Evidence can cite only: `verification:<check>` ({configured}), `observation:<short description>`; {review}."
-            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, and `observation:<short description>` (a targeted observation the prover must make itself with a narrow command). Every claim needs at least one entry.";
+            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, and `observation:<short description>` (a targeted observation the prover must make itself by running a command). Every claim needs at least one entry.";
     }
 }

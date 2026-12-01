@@ -24,6 +24,9 @@ public enum ContinuationRefusal
 
     /// <summary>The agent host of the interrupted attempt could not be confirmed stopped, so another agent must not be started on the run beside it.</summary>
     SessionNotStopped,
+
+    /// <summary>A due REVIEW or PROVE has no kept baseline and the workspace is no longer the verified candidate, so it is neither judged nor taken as a new starting point.</summary>
+    CandidateChanged,
 }
 
 /// <summary>A continuation was refused; <see cref="Reason"/> says why in a form a caller can act on.</summary>

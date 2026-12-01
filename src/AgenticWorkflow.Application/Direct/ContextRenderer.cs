@@ -218,7 +218,7 @@ internal static class ContextRenderer
 
         return role switch
         {
-            AgentSessionPurpose.Prove => "These results are current and authoritative: cite them (as `verification:<check>`) instead of reproducing them. Do NOT run the configured checks again; they already ran against exactly this state. Run a command yourself only to observe something the results above do not already show.",
+            AgentSessionPurpose.Prove => "These results are current and authoritative: cite them (as `verification:<check>`) instead of reproducing them. Do NOT run the configured checks again; they already ran against exactly this state. Run whatever else a claim needs that the results above do not already show.",
             AgentSessionPurpose.Review => "These results are current and authoritative. Do NOT run the configured checks again: they already ran against exactly this state. Run a command yourself only for a specific, concrete concern the results above do not already answer, and then keep it narrow.",
             _ => null,
         };
@@ -333,7 +333,7 @@ internal static class ContextRenderer
         };
 
     /// <summary>What may be written, in words, from the write authority the controller enforces and from nothing else.</summary>
-    /// <param name="judge">True for a reviewer or prover, which is read-only whatever it runs.</param>
+    /// <param name="judge">True for a reviewer or prover, which may run commands and changes nothing.</param>
     internal static string MayChange(WriteAuthority authority, bool judge)
     {
         if (authority.IsImplementation)
@@ -357,9 +357,14 @@ internal static class ContextRenderer
         }
 
         return judge
-            ? "nothing. You are read-only, and the controller verifies that the workspace is exactly as you found it."
+            ? "nothing. You may run commands, but you do not implement: the controller verifies that the workspace is exactly as you found it."
             : $"nothing: create, edit and delete no file now.{commands}";
     }
+
+    /// <summary>What a reviewer or prover is told about the candidate it judges: what it must leave alone, and what happens to its <paramref name="verdict"/> if it does not.</summary>
+    internal static string CandidateRule(string verdict)
+        => "You do not implement: do not create, edit or delete project files, repair what you find, or commit anything. The controller compares the workspace after your session, and if it changed "
+           + $"your {verdict} is not recorded and the run is blocked. A file a command writes counts unless Git ignores it, so send other output outside the workspace.";
 
     private static string ApprovedFiles(SpecificationLayout layout, ApprovedSpecification approved)
     {

@@ -101,8 +101,9 @@ internal static class ClaudeEvidenceTranslator
 
                 if (matching.Count == 0)
                 {
-                    // The batch says it ran but no outcome was recorded: it did not demonstrably succeed.
-                    activities.Add(CommandActivity(id, batchIndex, calls.Count, call, null, batch, fingerprint));
+                    // A command that ran always leaves an outcome (success, failure or interruption). The batch lists every call, including one
+                    // the guard refused before it started, so a call without an outcome never executed and is no evidence: it gets no activity,
+                    // hence no command number a proof could cite.
                     continue;
                 }
 

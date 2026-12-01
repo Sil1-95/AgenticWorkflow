@@ -132,8 +132,8 @@ internal static class Help
         working conversation's transcript) reads the implementation against the approved task and reports PASS or CHANGES_REQUIRED with structured findings. It needs a reviewer
         profile: --reviewer-profile or 'roles.reviewer' in the project configuration (an explicit binding, never another role's profile by default; the same profile is allowed
         when you write it). Without one the run is refused before anything starts (a review an agent asks for mid-run waits for 'aw bind'). PASS lets the run complete (acceptance none) or open the ACCEPT gate (acceptance human); CHANGES_REQUIRED resumes the ORIGINAL working conversation
-        with the findings, then re-verifies and starts a NEW fresh reviewer. A review is judgment, not verification and not your ACCEPT. The reviewer is read-only: if it changes
-        the workspace the run is BLOCKED and nothing is absorbed. REVIEW is independent of WHAT and HOW (--require what,review, how,review, what,how,review). The agent may also
+        with the findings, then re-verifies and starts a NEW fresh reviewer. A review is judgment, not verification and not your ACCEPT. The reviewer may run commands but implements nothing: if the
+        workspace changed during its session the run is BLOCKED and nothing is absorbed. REVIEW is independent of WHAT and HOW (--require what,review, how,review, what,how,review). The agent may also
         request a review itself; it can never remove the requirement.
 
         --require prove makes formal PROVE mandatory: the working agent must submit a structured Proof Contract (1-8 claims, each with an acceptance criterion and evidence
@@ -142,8 +142,8 @@ internal static class Help
         typed evidence. The overall verdict is derived. It needs a prover profile:
         --prover-profile or 'roles.prover' in the project configuration (an explicit binding; never another role's profile by default). Without one the run
         is refused before anything starts (a proof an agent asks for mid-run waits for 'aw bind'). A pass lets the run complete or open the ACCEPT gate; a fail or
-        inconclusive proof resumes the ORIGINAL working conversation with a bounded delta, then re-verifies (and re-reviews) and starts a NEW fresh prover. The prover is read-only: if it
-        changes the workspace the run is BLOCKED and nothing is absorbed. PROVE is independent of WHAT, HOW and REVIEW, requires none of them and implies none. The agent may also
+        inconclusive proof resumes the ORIGINAL working conversation with a bounded delta, then re-verifies (and re-reviews) and starts a NEW fresh prover. The prover may run commands but implements nothing: if the
+        workspace changed during its session the run is BLOCKED and nothing is absorbed. PROVE is independent of WHAT, HOW and REVIEW, requires none of them and implies none. The agent may also
         request PROVE itself by submitting a contract; it can never remove the requirement.
 
         --require how makes the HOW (design) stage mandatory: the agent writes the design as this run's change file (openspec/changes/aw-<run id>/design.md) and proposes

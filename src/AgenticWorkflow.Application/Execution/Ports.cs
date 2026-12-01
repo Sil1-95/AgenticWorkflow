@@ -127,9 +127,9 @@ public sealed record AgentSessionRequest(ProfileId Profile, string WorkspacePath
     public bool KeepsSpecification { get; init; }
 
     /// <summary>
-    /// What the session is for. A runtime launches a <see cref="AgentSessionPurpose.Review"/> session with the reviewer's own, read-only configuration and offers it
+    /// What the session is for. A runtime launches a <see cref="AgentSessionPurpose.Review"/> session with the reviewer's own, non-editing configuration and offers it
     /// only the review-report capability, even when the reviewer profile is the very profile the Primary or the Worker uses (the binding is explicit; the configuration is not shared).
-    /// A <see cref="AgentSessionPurpose.Prove"/> session is the same for the prover: its own read-only configuration and only the proof-report capability.
+    /// A <see cref="AgentSessionPurpose.Prove"/> session is the same for the prover: its own non-editing configuration and only the proof-report capability.
     /// </summary>
     public AgentSessionPurpose Purpose { get; init; } = AgentSessionPurpose.Primary;
 
@@ -168,10 +168,10 @@ public enum AgentSessionPurpose
     /// </summary>
     Primary,
 
-    /// <summary>The independent reviewer: a fresh conversation that reads the implementation and submits exactly one structured report.</summary>
+    /// <summary>The independent reviewer: a fresh conversation that judges the implementation and submits exactly one structured report.</summary>
     Review,
 
-    /// <summary>The independent prover: a fresh, read-only conversation that judges the Proof Contract claim by claim and submits exactly one structured proof.</summary>
+    /// <summary>The independent prover: a fresh, non-implementing conversation that judges the Proof Contract claim by claim and submits exactly one structured proof.</summary>
     Prove,
 
     /// <summary>A Worker: a separate, resumable session that performs delegated execution. It edits, repairs, asks, reports evidence and may hand the work back.</summary>

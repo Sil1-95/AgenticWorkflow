@@ -280,6 +280,26 @@ public sealed class ProofCliTests
     }
 
     [Fact]
+    public async Task A_prover_whose_commands_write_only_what_Git_ignores_has_its_proof_recorded()
+    {
+        var harness = NewHarness();
+        using var _ = harness;
+        harness.Write(".gitignore", "out/\n");
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Pass();
+        harness.Factory.Runtime.ProverTurn = (_, workspace, _) =>
+        {
+            Directory.CreateDirectory(Path.Combine(workspace, "out"));
+            File.WriteAllText(Path.Combine(workspace, "out", "verify.log"), "ran\n");
+            return Task.FromResult(AgentTurnOutcome.Done);
+        };
+
+        Assert.Equal(0, await harness.RunAsync("run", "task", "--require", "prove"));
+
+        Assert.Single((await LoadAsync(harness, harness.PrintedRunId())).Proofs);
+    }
+
+    [Fact]
     public async Task A_missing_Proof_Contract_exits_30_blocked_after_one_reminder_with_nothing_implemented()
     {
         var harness = NewHarness();
@@ -444,5 +464,48 @@ public sealed class ProofCliTests
         Assert.Equal(stranded.ImplementationRevisions.Length, recovered.ImplementationRevisions.Length);   // nothing re-implemented or duplicated
         Assert.Equal(stranded.Verifications.Length, recovered.Verifications.Length);                       // and nothing re-verified
         Assert.Equal(2, harness.Factory.Runtime.Prompts.Count);                                            // the working agent was not involved again
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task continue_never_takes_a_changed_workspace_as_the_candidate_of_a_due_proof(bool baselineLost)
+    {
+        var harness = NewHarness();
+        using var _ = harness;
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Runtime.ProverTurn = (_, _, _) => throw new InvalidOperationException("the prover pane crashed");
+        await harness.RunAsync("run", "task", "--require", "prove");
+        var runId = harness.PrintedRunId();
+        var stranded = await LoadAsync(harness, runId);
+        var feature = Path.Combine(harness.Workspace, "src", "Feature.txt");
+        var verified = File.ReadAllText(feature);
+        File.WriteAllText(feature, verified + "changed after it was verified\n");
+
+        if (baselineLost)
+            File.Delete(Assert.Single(Directory.EnumerateFiles(harness.Home, ContinuationBaselineStore.FileName, SearchOption.AllDirectories)));
+
+        harness.Factory.Runtime.ProverTurn = (_, _, _) => Task.FromResult(AgentTurnOutcome.Done);
+        harness.Factory.Signals.ProofByCall[1] = Pass();
+        harness.ResetOutput();
+
+        var exit = await harness.RunAsync("continue", runId.ToString());
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains(baselineLost ? "the workspace is not the verified candidate" : "candidate_changed", harness.Out.ToString() + harness.Error.ToString());
+        var refused = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.Blocked, refused.WorkflowState);
+        Assert.Empty(refused.Proofs);
+        Assert.Single(harness.Factory.Runtime.ProverPrompts);
+
+        File.WriteAllText(feature, verified);
+        harness.ResetOutput();
+
+        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+
+        var recovered = await LoadAsync(harness, runId);
+        Assert.Equal(WorkflowState.Completed, recovered.WorkflowState);
+        Assert.Single(recovered.Proofs);
+        Assert.Equal(stranded.Verifications.Length, recovered.Verifications.Length);
     }
 }

@@ -210,7 +210,7 @@ public static class WorkerUnavailableBlock
 }
 
 /// <summary>
-/// The BLOCKED recorded when the independent reviewer changed the workspace it was only to read. Nothing is absorbed, recorded as an implementation revision or
+/// The BLOCKED recorded when the independent reviewer changed the workspace it was only to judge. Nothing is absorbed, recorded as an implementation revision or
 /// reverted, and no report is recorded: the working tree keeps exactly what the reviewer left, for a person to inspect. Not recoverable work: <c>aw continue</c> refuses it.
 /// </summary>
 public static class ReviewerWorkspaceBlock
@@ -256,7 +256,7 @@ public static class ReviewUnresolvedBlock
 }
 
 /// <summary>
-/// The BLOCKED recorded when the independent prover changed the workspace it was only to read. Nothing is absorbed, recorded as an implementation revision or
+/// The BLOCKED recorded when the independent prover changed the workspace it was only to judge. Nothing is absorbed, recorded as an implementation revision or
 /// reverted, and no proof is recorded: the working tree keeps exactly what the prover left, for a person to inspect. Not recoverable work: <c>aw continue</c> refuses it.
 /// </summary>
 public static class ProverWorkspaceBlock

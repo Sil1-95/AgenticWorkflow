@@ -11,7 +11,7 @@ using AgenticWorkflow.Core.Roles;
 namespace AgenticWorkflow.Application.Direct;
 
 // The conditional formal PROVE. The working agent writes a Proof Contract (a typed signal); once the work verified (and, when required, was reviewed and passed), a
-// fresh, read-only prover conversation judges the contract claim by claim and submits one structured proof through a typed capability. The controller records it bound to
+// fresh, non-implementing prover conversation judges the contract claim by claim and submits one structured proof through a typed capability. The controller records it bound to
 // exactly the contract, semantic revision, implementation revision, verification run and review it judged; Core refuses anything stale. The proof is judgment about claims
 // the ordinary checks do not establish alone; it never replaces the controller's verification and never completes the task by itself.
 public sealed partial class DirectPathRunner
@@ -205,10 +205,13 @@ public sealed partial class DirectPathRunner
 
         var task = run.Snapshot!.Task;
         var before = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
+        if (RefuseUnverifiedCandidate(run, before) is { } unverified)
+            return new ReviewStep(unverified);
+
         var changed = WorkspaceChanges.Between(runBaseline, before);
         RequireTaskContext(run, proverProfile, AgentSessionPurpose.Prove);
-        var judge = JudgeFor(proverProfile, AgentSessionPurpose.Prove, changed);
-        var context = ContextProjection.Complete(task, definition, judge, changed);
+        var reader = JudgeFor(proverProfile, AgentSessionPurpose.Prove, changed);
+        var context = ContextProjection.Complete(task, definition, reader, changed);
         var prompt = ProofPrompts.Prover(task, definition, context);
 
         var request = new AgentSessionRequest(proverProfile, definition.WorkspacePath, $"prove {run.TaskId} round {task.Proofs.Length + 1}")
@@ -217,10 +220,14 @@ public sealed partial class DirectPathRunner
             ObservableChecks = _evidence is null ? [] : definition.Checks,
         };
 
+        await KeepCandidateBaselineAsync(run, before, ct).ConfigureAwait(false);
+
         var startup = Stopwatch.StartNew();
         var prover = await _runtime.StartSessionAsync(Attended(run, request), ct).ConfigureAwait(false);
 
-        try
+        return await JudgeCandidateAsync(run, definition, Judge.Prover, prover, before, TurnsAsync, ct).ConfigureAwait(false);
+
+        async Task<Judgement> TurnsAsync()
         {
             run.Notes.Add($"independent prover started in {startup.ElapsedMilliseconds} ms (round {task.Proofs.Length + 1}, profile '{proverProfile}')");
 
@@ -238,9 +245,9 @@ public sealed partial class DirectPathRunner
 
             for (var attempt = 1; attempt <= ProverTurns; attempt++)
             {
-                var submitted = await CollectProofSubmissionAsync(run, support, definition, before, judge, prover, prompt, ct).ConfigureAwait(false);
+                var submitted = await CollectProofSubmissionAsync(run, support, definition, before, reader, prover, prompt, ct).ConfigureAwait(false);
                 if (submitted.Stop is { } stopped)
-                    return new ReviewStep(stopped);
+                    return Judgement.Stopped(stopped);
 
                 if (submitted.Submission is null)
                 {
@@ -251,10 +258,10 @@ public sealed partial class DirectPathRunner
                             ? $"proof_not_submitted: the prover ended {ProverTurns} turn(s) without submitting a proof; nothing was recorded"
                             : $"proof_correction_not_submitted: the prover's proof was refused ({refused}) and it then submitted no corrected proof; nothing was recorded";
 
-                        return new ReviewStep(Build(run, DirectRunStatus.ExecutionFailure, reason, run.Snapshot));
+                        return Judgement.Stopped(Build(run, DirectRunStatus.ExecutionFailure, reason, run.Snapshot));
                     }
 
-                    prompt = FollowUp(run, definition, judge, ProofPrompts.NotSubmitted());
+                    prompt = FollowUp(run, definition, reader, ProofPrompts.NotSubmitted());
                     continue;
                 }
 
@@ -264,7 +271,7 @@ public sealed partial class DirectPathRunner
                 }
                 catch (Exception e) when (e is ArgumentException or DomainException)
                 {
-                    return new ReviewStep(Build(run, DirectRunStatus.ExecutionFailure, $"proof_report_invalid: {e.Message} The proof was not recorded.", run.Snapshot));
+                    return Judgement.Stopped(Build(run, DirectRunStatus.ExecutionFailure, $"proof_report_invalid: {e.Message} The proof was not recorded.", run.Snapshot));
                 }
 
                 var observed = await CollectEvidenceAsync(prover, run, ct).ConfigureAwait(false);
@@ -281,7 +288,7 @@ public sealed partial class DirectPathRunner
 
                 if (attempt == ProverTurns)
                 {
-                    return new ReviewStep(Build(
+                    return Judgement.Stopped(Build(
                         run,
                         DirectRunStatus.ExecutionFailure,
                         $"proof_report_invalid: {Bound(refusal, 300)}. The proof was not recorded.",
@@ -290,23 +297,10 @@ public sealed partial class DirectPathRunner
 
                 report = null;
                 refused = Bound(refusal, 200);
-                prompt = FollowUp(run, definition, judge, ProofPrompts.Refused(Bound(refusal, 300), recordedCount));
+                prompt = FollowUp(run, definition, reader, ProofPrompts.Refused(Bound(refusal, 300), recordedCount));
             }
 
             active.Stop();
-
-            // Read-only is checked, never assumed: the workspace must be exactly what it was when the prover started.
-            var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
-            if (WorkspaceChanges.Any(before, after))
-            {
-                var paths = WorkspaceChanges.Between(before, after);
-
-                return new ReviewStep(Build(
-                    run,
-                    DirectRunStatus.ProverModifiedWorkspace,
-                    $"prover_modified_workspace: the prover changed the workspace ({(paths.Count == 0 ? "the workspace fingerprint moved" : string.Join(", ", paths.Take(5)) + (paths.Count > 5 ? $", and {paths.Count - 5} more" : string.Empty))}); its proof was not recorded and nothing was reverted",
-                    run.Snapshot));
-            }
 
             if (!trustworthy)
                 run.Notes.Add("the prover's own commands could not be observed; none are recorded");
@@ -318,31 +312,28 @@ public sealed partial class DirectPathRunner
                 .Sum(a => a.DurationMilliseconds ?? 0);
             var recorded = commands.Take(Proof.MaxCommands).Select(c => Bound(c, Proof.MaxCommandLength)).ToList();
 
-            run.Phase = Phases.RecordingProof;
-            run.Snapshot = await CommitAsync(
-                run,
-                () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, ct)).ConfigureAwait(false);
-
-            var proof = run.Snapshot.Task.Proofs[^1];
-
-            if (proof.Verdict != ProofVerdict.Pass)
+            return Judgement.Recorded(async () =>
             {
-                // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
-                try
-                {
-                    await support.Baselines.SaveAsync(run.TaskId, new GateId(proof.Id.Value), after, ct).ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    run.Notes.Add($"the workspace baseline of the proof's findings could not be kept ({e.GetType().Name}: {e.Message}); a recovered repair would be judged against the workspace at recovery");
-                }
-            }
+                run.Phase = Phases.RecordingProof;
+                run.Snapshot = await CommitAsync(
+                    run,
+                    () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, ct)).ConfigureAwait(false);
 
-            return new ReviewStep(null);
-        }
-        finally
-        {
-            await StopStageSessionAsync(run, prover).ConfigureAwait(false);
+                var proof = run.Snapshot.Task.Proofs[^1];
+
+                if (proof.Verdict != ProofVerdict.Pass)
+                {
+                    // The state the repair stretch is judged against, kept before the working agent is told: the repair can then be recovered with the scope judged correctly.
+                    try
+                    {
+                        await support.Baselines.SaveAsync(run.TaskId, new GateId(proof.Id.Value), before, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        run.Notes.Add($"the workspace baseline of the proof's findings could not be kept ({e.GetType().Name}: {e.Message}); a recovered repair would be judged against the workspace at recovery");
+                    }
+                }
+            });
         }
     }
 
@@ -358,24 +349,23 @@ public sealed partial class DirectPathRunner
         AgentClarificationSupport support,
         DirectTaskDefinition definition,
         ImplementationState before,
-        ContextReader judge,
+        ContextReader reader,
         AgentSessionId prover,
         string prompt,
         CancellationToken ct)
     {
         await KeepUnjudgedTurnAsync(run, before, ct).ConfigureAwait(false);
 
-        var turnNumber = await SendAsync(run, definition, prover, judge, prompt, ct).ConfigureAwait(false);
+        var turnNumber = await SendAsync(run, definition, prover, reader, prompt, ct).ConfigureAwait(false);
 
         run.Phase = Phases.WaitingForProver;
         var outcome = await _runtime.WaitForTurnAsync(prover, turnNumber, _options.TurnTimeout, ct).ConfigureAwait(false);
 
         var followed = await FollowNativeInteractionsAsync(run, turnNumber, prover, outcome, ct).ConfigureAwait(false);
         if (followed.Stop is { } nativeStop)
-            return new ProofSubmissionResult(await EndStageWaitAsync(run, prover, nativeStop).ConfigureAwait(false), null);
+            return new ProofSubmissionResult(nativeStop, null);
 
         outcome = followed.Outcome;
-        await SettleEndedReadOnlyTurnAsync(run, definition, before, outcome, ct).ConfigureAwait(false);
 
         if (outcome.Status != AgentTurnStatus.Done)
         {

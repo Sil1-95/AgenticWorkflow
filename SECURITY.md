@@ -27,8 +27,9 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
 * **Scope is checked, not sandboxed.** Writable agents are given the task's writable scope and protected paths. The controller compares the workspace with the baseline it recorded: a change
   outside the writable scope or to a protected path is detected and prevents successful completion. AgenticWorkflow may give the working agent a repair turn while turns remain; otherwise
   the task blocks. Nothing stops the write itself, and the check [covers only what Git reports](docs/concepts.md#verification-and-evidence).
-* **Read-only roles.** Reviewers and provers are launched with read-only restrictions, and any observed workspace modification blocks the task. So is the Primary of a task whose execution
-  must be delegated, until the task has a WHAT or a HOW stage; from then on it may write only its [specification files](docs/concepts.md#the-what-as-project-files): its file tools are refused
+* **Assurance roles.** Reviewers and provers are launched without file-editing tools but may run commands, which AgenticWorkflow neither sandboxes nor predicts. The workspace is compared after
+  their session, and any observed modification blocks the task. This detects a change, it does not prevent one, and sees neither files Git ignores nor anything outside the project.
+* **Delegating Primary.** The Primary of a task whose execution must be delegated is launched read-only, and any observed workspace modification blocks the task, until the task has a WHAT or a HOW stage; from then on it may write only its [specification files](docs/concepts.md#the-what-as-project-files): its file tools are refused
   anything else, and any other observed change blocks the task.
 * **Approved requirements and designs.** An approval of a WHAT, or of a HOW, is bound to exact files; each is approved on its own. While a task with a WHAT or a HOW stage is implemented, current
   specifications and the files of whatever was approved are refused to file tools, a turn that changed them blocks the task, also when it was interrupted and is only compared on resumption, and

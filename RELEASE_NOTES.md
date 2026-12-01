@@ -4,7 +4,7 @@ Windows x64. Download `AgenticWorkflow-0.2.0-win-x64.zip`, extract it and run `i
 
 ## Workflow
 
-* **Four roles.** The **Primary** takes part in every task and does the work by default. A **Worker** is a separate execution agent that starts only when work is delegated to it. A **Reviewer** and a **Prover** are fresh, read-only sessions that start when a task requires REVIEW or PROVE.
+* **Four roles.** The **Primary** takes part in every task and does the work by default. A **Worker** is a separate execution agent that starts only when work is delegated to it. A **Reviewer** and a **Prover** are fresh sessions that start when a task requires REVIEW or PROVE; they may run project-native verification but may not modify the implementation they judge.
 * **Execution strategy.** Each task is **Adaptive** (default: the Primary works and may delegate), **Primary only** (no delegation) or **Delegate execution** (a Worker does the work). Set a project default with `executionStrategy`, or choose per task (`aw run --execution`, or the cockpit).
 * **Explicit role bindings.** Every role runs under a profile you select; nothing is substituted. A role that has not yet started in a task can be given another profile (`aw bind`, or the cockpit). The Primary is bound when the task starts and is not rebound. A task that needs an unbound role stops until you bind it.
 * **Proof Contract first.** While a task requires PROVE and has no Proof Contract for its current meaning, the Primary's session is locked: nothing is implemented or delegated until the contract is bound.

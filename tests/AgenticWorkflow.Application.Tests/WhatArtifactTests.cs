@@ -774,7 +774,7 @@ public sealed class WhatArtifactTests
     }
 
     [Fact]
-    public async Task Current_truth_changed_by_a_reviewer_that_died_is_not_absorbed_by_the_retry()
+    public async Task Current_truth_changed_by_a_reviewer_that_died_blocks_the_run_before_any_retry()
     {
         var rig = await ProposedAsync(await NewRigAsync(review: true));
         await rig.ApproveAsync();
@@ -790,16 +790,14 @@ public sealed class WhatArtifactTests
 
             throw new AgentRuntimeException("the reviewer pane crashed");
         };
-        await rig.ContinueAsync();
-        Assert.Equal(WorkflowState.Blocked, (await rig.LoadAsync()).WorkflowState);
-        var sent = rig.H.Runtime.Sends.Count;
-        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var result = await rig.ContinueAsync();
 
-        var result = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), rig.Baselines.Saved[^1].Baseline);
-
-        Assert.True(result.Status == DirectRunStatus.SpecificationViolation, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.ReviewerModifiedWorkspace, result.Reason);
         Assert.Contains(OtherSpec, result.Reason, StringComparison.Ordinal);
-        Assert.Equal(sent, rig.H.Runtime.Sends.Count);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.Null(RecoverableContinuation.Find(task));
+        Assert.Empty(task.Reviews);
     }
 
     /// <summary>

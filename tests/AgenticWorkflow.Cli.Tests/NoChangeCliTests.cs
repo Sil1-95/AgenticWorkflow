@@ -72,7 +72,7 @@ public sealed class NoChangeCliTests
             Assert.Equal(PiToolSet.All, factory.SessionOf(settings, DirectPathRoles.WorkerRoleId, strategy, keeps).PiTools);
             Assert.All(
                 [DirectPathRoles.ReviewerRoleId, DirectPathRoles.ProverRoleId],
-                role => Assert.Equal(PiToolSet.ReadOnly, factory.SessionOf(settings, role, strategy, keeps).PiTools));
+                role => Assert.Equal(PiToolSet.ReadAndRunCommands, factory.SessionOf(settings, role, strategy, keeps).PiTools));
         });
 
         var worker = factory.SessionOf(settings, DirectPathRoles.WorkerRoleId, strategy).Evidence;

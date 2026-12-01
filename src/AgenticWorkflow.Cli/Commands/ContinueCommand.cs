@@ -72,10 +72,20 @@ internal sealed class ContinueCommand(CliServices services)
         // attempt already changed (or anything changed since) and so hide it from the scope rules.
         var (baseline, baselineProblem) = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey));
 
-        // A pending REVIEW has no stored baseline (nothing was changed when it became due, and a reviewer needs none to be judged): the workspace as it is now is the
-        // reference, which is only used to list the changed files for the reviewer. A repair's baseline is stored with its findings and is required as for any continuation.
+        // A due REVIEW or PROVE keeps the verified candidate as its baseline once its judge is about to start. Without one, the workspace as it is now stands for it only
+        // while it still is that candidate: a changed workspace is never adopted. A repair's baseline is stored with its findings and is required as for any continuation.
         if (baseline is null && pending.Kind is HumanInputKind.ReviewPending or HumanInputKind.ProvePending)
+        {
+            if (!WorkspaceChanges.IsAt(current, snapshot.Task.CurrentImplementationRevision!))
+            {
+                throw new ContinuationRefusedException(
+                    ContinuationRefusal.CandidateChanged,
+                    $"The workspace is no longer the verified candidate, so its verification does not apply and nothing was started. Restore the verified files, then 'aw continue {runId}'; "
+                    + $"or 'aw abort {runId}' cancels the run.");
+            }
+
             baseline = current;
+        }
 
         if (baseline is null)
         {

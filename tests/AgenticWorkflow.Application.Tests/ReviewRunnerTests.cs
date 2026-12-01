@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
+using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
@@ -13,7 +14,7 @@ namespace AgenticWorkflow.Application.Tests;
 /// <summary>
 /// M7 at the controller: after the controller's own verification passes, a fresh reviewer conversation judges the verified implementation and submits one structured
 /// report; PASS lets the task complete (or open ACCEPT), CHANGES_REQUIRED resumes the original working agent with the findings only and is followed by a NEW fresh reviewer.
-/// The reviewer is read-only, never the working agent, never silently the working agent's profile, and never receives a transcript.
+/// The reviewer may run commands, may not change the candidate, is never the working agent, never silently the working agent's profile, and never receives a transcript.
 /// </summary>
 public sealed class ReviewRunnerTests
 {
@@ -37,8 +38,10 @@ public sealed class ReviewRunnerTests
 
         public FakeBaselineSink Baselines { get; } = new();
 
+        public IExecutionEvidenceSource? Evidence { get; set; }
+
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, Evidence, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 4, Profile? reviewer = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, reviewer));
@@ -327,7 +330,50 @@ public sealed class ReviewRunnerTests
         Assert.Empty((await rig.LoadAsync()).Reviews);
     }
 
-    // ---- read-only ------------------------------------------------------------------------------------------------------------------
+    // ---- the candidate ----------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_reviewer_that_ran_a_command_and_left_the_candidate_alone_has_its_report_recorded_with_that_command()
+    {
+        const string command = "node verify.js";
+        var rig = await NewRigAsync();
+        rig.Evidence = new ObservedCommands(command);
+        rig.H.Runtime.Enqueue(rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseReview(1, Pass());
+
+        var result = await rig.RunAsync();
+
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        var review = Assert.Single((await rig.LoadAsync()).Reviews);
+        Assert.Equal(ReviewVerdict.Pass, review.Verdict);
+        Assert.Equal([command], review.ReviewerCommands.ToArray());
+    }
+
+    [Theory]
+    [InlineData("no report")]
+    [InlineData("failed turn")]
+    [InlineData("runtime failure")]
+    public async Task A_candidate_the_reviewer_changed_blocks_the_run_however_its_turn_ended_and_is_never_taken_over_by_a_retry(string ending)
+    {
+        var rig = await NewRigAsync();
+        void Mutate() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the reviewer fixed it";
+        rig.H.Runtime.Enqueue(rig.H.Renames(), ending switch
+        {
+            "failed turn" => new TurnScript(Mutate, new AgentTurnOutcome(AgentTurnStatus.Error, "the agent failed")),
+            "runtime failure" => new TurnScript(Mutate, WhileWorking: () => throw new AgentRuntimeException("the reviewer pane crashed")),
+            _ => new TurnScript(Mutate),
+        });
+
+        var result = await rig.RunAsync();
+
+        Assert.True(result.Status == DirectRunStatus.ReviewerModifiedWorkspace, result.Reason);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ReviewerWorkspaceBlock.IsBlockedBy(task));
+        Assert.Null(RecoverableContinuation.Find(task));
+        Assert.Empty(task.Reviews);
+        Assert.Single(task.ImplementationRevisions);
+    }
 
     [Fact]
     public async Task A_reviewer_that_changes_the_workspace_blocks_the_run_and_nothing_is_absorbed_recorded_or_reverted()

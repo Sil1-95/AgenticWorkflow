@@ -54,6 +54,7 @@ internal static class GateCommandErrors
         ContinuationRefusal.BaselineUnavailable => "the request's workspace baseline is unavailable",
         ContinuationRefusal.StateMoved => "run changed meanwhile",
         ContinuationRefusal.SessionNotStopped => "the interrupted attempt's agent session is not confirmed stopped",
+        ContinuationRefusal.CandidateChanged => "the workspace is not the verified candidate",
         _ => reason.ToString(),
     };
 

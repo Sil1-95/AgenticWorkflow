@@ -143,7 +143,7 @@ public sealed class ContextPacketTests(ITestOutputHelper output)
         Assert.Contains($"the approved WHAT (proposal.md, specs/ and .openspec.yaml under `{WhatFixtures.Change}/`)", designing, StringComparison.Ordinal);
 
         var judging = MayChange(WriteAuthority.None, AgentSessionPurpose.Review);
-        Assert.Contains("nothing. You are read-only", judging, StringComparison.Ordinal);
+        Assert.Contains("nothing. You may run commands, but you do not implement", judging, StringComparison.Ordinal);
     }
 
     // ---- shared facts across roles ---------------------------------------------------------------------------------------------

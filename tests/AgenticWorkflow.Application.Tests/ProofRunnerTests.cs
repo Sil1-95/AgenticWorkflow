@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
+using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
@@ -12,9 +13,9 @@ using AgenticWorkflow.Core.Roles;
 namespace AgenticWorkflow.Application.Tests;
 
 /// <summary>
-/// M8 at the controller: once the work verified (and, when required, was reviewed and passed), a fresh read-only prover conversation judges the working agent's Proof Contract
+/// M8 at the controller: once the work verified (and, when required, was reviewed and passed), a fresh non-implementing prover conversation judges the working agent's Proof Contract
 /// claim by claim and submits one structured proof. A current PASS lets the task complete (or open ACCEPT); FAIL or INCONCLUSIVE resume the ORIGINAL working agent with the
-/// delta only, then verification, REVIEW first when required, and a NEW fresh prover. The prover is read-only, never the working agent or the reviewer, never receives a
+/// delta only, then verification, REVIEW first when required, and a NEW fresh prover. The prover may run commands, may not change the candidate, is never the working agent or the reviewer, never receives a
 /// transcript, and a stale proof never completes anything.
 /// </summary>
 public sealed class ProofRunnerTests
@@ -49,8 +50,11 @@ public sealed class ProofRunnerTests
 
         public FakeBaselineSink Baselines { get; } = new();
 
+        /// <summary>What the runtime observes of the agents' commands; null when it observes none.</summary>
+        public IExecutionEvidenceSource? Evidence { get; set; }
+
         public DirectPathRunner Runner()
-            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, evidence: null, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
+            => new(H.Service, H.Runtime, H.Workspace, H.Verifier, options: null, Evidence, new AgentConversationSupport(Conversations, Store), new AgentClarificationSupport(Signals, Baselines, H.Snapshots, H.UnjudgedTurns), guard: H.Runtime, taskContext: H.TaskContext);
 
         public Task<DirectRunResult> RunAsync(int maxTurns = 5, Profile? prover = null)
             => Runner().RunAsync(Fixture.TaskOne, Definition(maxTurns, prover));
@@ -503,7 +507,7 @@ public sealed class ProofRunnerTests
         Assert.Contains("Do NOT run the configured checks again", packet);
         Assert.Contains("src/Greeting.cs", packet);                         // the files changed
         Assert.Contains(AgentProofSubmission.ToolName, packet);
-        Assert.Contains("read-only", packet);
+        Assert.Contains("you must not change it", packet);
         Assert.DoesNotContain("Your assignment now: implement", packet);     // the working agent's own working prompt
         Assert.DoesNotContain(workingAgentPrompt, packet);
         Assert.DoesNotContain("Done.", packet);
@@ -652,7 +656,152 @@ public sealed class ProofRunnerTests
         Assert.Empty((await rig.LoadAsync()).Proofs);
     }
 
-    // ---- read-only -----------------------------------------------------------------------------------------------------------------
+    // ---- the candidate ---------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Observes the same commands of every session it is asked about, and nothing of what they changed.</summary>
+    [Fact]
+    public async Task A_prover_that_ran_a_command_and_left_the_candidate_alone_has_its_observation_recorded_with_that_command()
+    {
+        const string command = "node verify.js";
+        var rig = await NewRigAsync();
+        rig.Evidence = new ObservedCommands(command);
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "The program greets.", [new AgentProofEvidenceRequirement("observation", "the program's greeting")], "Running it prints the greeting.")));
+        rig.Signals.RaiseProof(1, Pass(results: Result("c1", "pass", "It printed the greeting.", "command:1")));
+
+        var result = await rig.RunAsync();
+
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        var proof = Assert.Single((await rig.LoadAsync()).Proofs);
+        Assert.Equal(ProofVerdict.Pass, proof.Verdict);
+        Assert.Equal([command], proof.ProverCommands.ToArray());
+    }
+
+    [Fact]
+    public async Task A_proof_cannot_pass_by_citing_a_command_that_was_never_observed()
+    {
+        var rig = await NewRigAsync();
+        rig.Evidence = new ObservedCommands();
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "The program greets.", [new AgentProofEvidenceRequirement("observation", "the program's greeting")], "Running it prints the greeting.")));
+        rig.Signals.RaiseProof(1, Pass(results: Result("c1", "pass", "It printed the greeting.", "command:1")));
+
+        var result = await rig.RunAsync();
+
+        Assert.NotEqual(DirectRunStatus.Completed, result.Status);
+        Assert.Empty((await rig.LoadAsync()).Proofs);
+    }
+
+    [Theory]
+    [InlineData("no proof")]
+    [InlineData("invalid report")]
+    [InlineData("failed turn")]
+    [InlineData("runtime failure")]
+    [InlineData("unanswerable wait")]
+    [InlineData("written while stopping")]
+    public async Task A_candidate_the_prover_changed_blocks_the_run_however_its_turn_ended_and_is_never_taken_over_by_a_retry(string ending)
+    {
+        var rig = await NewRigAsync();
+        void Mutate() => rig.H.Workspace.Files["src/Greeting.cs"] += "\n// the prover fixed it";
+        var prover = ending switch
+        {
+            "failed turn" => new TurnScript(Mutate, new AgentTurnOutcome(AgentTurnStatus.Error, "the agent failed")),
+            "runtime failure" => new TurnScript(Mutate, WhileWorking: () => throw new AgentRuntimeException("the prover pane crashed")),
+            "unanswerable wait" => new TurnScript(Observed: [AgentTurnOutcome.AwaitingHuman(new AgentInteraction(AgentInteractionKind.Permission, "approve a command", new NativeAttachTarget("host-session", "terminal-1")))]),
+            "written while stopping" => new TurnScript(),
+            _ => new TurnScript(Mutate),
+        };
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), prover);
+        rig.Signals.RaiseProveRequest(1, Contract());
+        var proverSession = new AgentSessionId("session-2");
+
+        if (ending == "unanswerable wait")
+        {
+            rig.H.Runtime.OnWait = _ =>
+            {
+                if (rig.H.Runtime.Starts[^1].Purpose == AgentSessionPurpose.Prove)
+                    Mutate();
+
+                return Task.CompletedTask;
+            };
+        }
+
+        if (ending == "invalid report")
+        {
+            var uncited = new AgentProofSubmission("Judged.", [new AgentProofClaimResult("c1", "pass", [], "Looks right.")]);
+            rig.Signals.RaiseProof(1, uncited);
+            rig.Signals.RaiseProof(2, uncited);
+        }
+
+        if (ending == "written while stopping")
+        {
+            rig.Signals.RaiseProof(1, Pass());
+            rig.H.Runtime.OnStop = () =>
+            {
+                if (rig.H.Runtime.Stops[^1] == proverSession)
+                    Mutate();
+
+                return Task.CompletedTask;
+            };
+        }
+
+        var result = await rig.RunAsync();
+
+        Assert.True(result.Status == DirectRunStatus.ProverModifiedWorkspace, result.Reason);
+        var task = await rig.LoadAsync();
+        Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
+        Assert.True(ProverWorkspaceBlock.IsBlockedBy(task));
+        Assert.Null(RecoverableContinuation.Find(task));
+        Assert.Empty(task.Proofs);
+        Assert.Single(task.ImplementationRevisions);
+        Assert.Single(rig.H.Verifier.Ran);
+        Assert.Contains(proverSession, rig.H.Runtime.Stops);
+        Assert.Contains("the prover fixed it", rig.H.Workspace.Files["src/Greeting.cs"]);
+    }
+
+    [Fact]
+    public async Task A_candidate_changed_while_a_proof_is_due_is_neither_judged_nor_adopted_and_is_judged_once_restored()
+    {
+        var rig = await NewRigAsync();
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(1, Contract());
+        var failures = 0;
+        rig.H.Runtime.OnWait = _ =>
+        {
+            if (rig.H.Runtime.Starts.Count == 2 && failures++ == 0)
+                throw new InvalidOperationException("the prover pane crashed");
+
+            return Task.CompletedTask;
+        };
+        await rig.RunAsync();
+        var stranded = await rig.LoadAsync();
+        var pending = RecoverableContinuation.Find(stranded)!;
+        var candidate = rig.Baselines.Saved.Last(s => s.Gate == pending.BaselineKey).Baseline;
+        var verified = rig.H.Workspace.Files["src/Greeting.cs"];
+        rig.H.Workspace.Files["src/Greeting.cs"] = verified + "\n// changed after it was verified";
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+
+        var refused = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), candidate);
+
+        Assert.True(refused.Status == DirectRunStatus.ExecutionFailure, refused.Reason);
+        Assert.StartsWith("candidate_changed", refused.Reason, StringComparison.Ordinal);
+        Assert.Single(rig.ProverStarts);
+        var waiting = await rig.LoadAsync();
+        Assert.Equal(HumanInputKind.ProvePending, RecoverableContinuation.Find(waiting)!.Kind);
+        Assert.Equal(stranded.ImplementationRevisions.Length, waiting.ImplementationRevisions.Length);
+        Assert.Equal(stranded.Verifications.Length, waiting.Verifications.Length);
+        Assert.Empty(waiting.Proofs);
+
+        rig.H.Workspace.Files["src/Greeting.cs"] = verified;
+        rig.Signals.RaiseProof(1, Pass());
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing());
+        await new ContinuationRecoveryService(rig.H.Service).ResumeAsync(Fixture.TaskOne);
+        var recovered = await rig.Runner().RecoverHumanInputAsync(Fixture.TaskOne, rig.Definition(), candidate);
+
+        Assert.True(recovered.Status == DirectRunStatus.Completed, recovered.Reason);
+        Assert.Single(rig.H.Verifier.Ran);
+        Assert.Equal(2, rig.ProverStarts.Count());
+    }
 
     [Fact]
     public async Task A_prover_that_changes_the_workspace_blocks_the_run_and_nothing_is_absorbed_recorded_or_reverted()

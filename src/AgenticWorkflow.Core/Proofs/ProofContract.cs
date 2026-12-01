@@ -15,7 +15,7 @@ public enum ProofEvidenceKind
     /// <summary>The current independent REVIEW, which must have passed. Requiring it never makes REVIEW required: without a current pass the claim cannot pass.</summary>
     Review,
 
-    /// <summary>A bounded description of a claim-specific observation the prover must establish itself, by read-only repository inspection or a targeted command.</summary>
+    /// <summary>A bounded description of a claim-specific observation the prover must establish itself, by inspecting the repository or running a command.</summary>
     Observation,
 }
 

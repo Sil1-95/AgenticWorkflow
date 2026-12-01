@@ -303,7 +303,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ProverModifiedWorkspace:
-                text.AppendLine("The independent prover changed the workspace it was only to read. Its proof was not recorded, nothing was absorbed as an implementation and nothing was reverted:");
+                text.AppendLine("The independent prover changed the workspace it was only to judge. Its proof was not recorded, nothing was absorbed as an implementation and nothing was reverted:");
                 text.AppendLine("the working tree is exactly as the prover left it. Inspect it with git, then restore or accept it by hand; no in-place recovery command is available.");
                 text.AppendLine();
                 break;
@@ -358,7 +358,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.ReviewerModifiedWorkspace:
-                text.AppendLine("The independent reviewer changed the workspace it was only to read. Its review was not recorded, nothing was absorbed as an implementation and nothing was reverted:");
+                text.AppendLine("The independent reviewer changed the workspace it was only to judge. Its review was not recorded, nothing was absorbed as an implementation and nothing was reverted:");
                 text.AppendLine("the working tree is exactly as the reviewer left it. Inspect it with git, then restore or accept it by hand; no in-place recovery command is available.");
                 text.AppendLine();
                 break;

@@ -215,8 +215,14 @@ Two things enforce the authority, the same way for both harnesses:
   guard only under the [Proof Contract lock](concepts.md#proof-contract-first), which allows no change by them. Elsewhere a shell write to a controller-owned file is not prevented, only
   detected after the turn.
 
+**Assurance sessions.** A reviewer or prover may run commands, so it is held to its candidate by comparison alone, never by predicting what a command does. It starts only on the workspace
+that is exactly the verified implementation, which the controller keeps in `continuation.json` as the baseline of a retry. Once its session has ended, and whatever its turns came to (a
+verdict, none, an unusable one, a failed turn or runtime, an unanswerable native wait), the workspace is compared with that candidate. A difference blocks the task, with nothing recorded
+and no recovery. Only an unchanged candidate lets the verdict be recorded or the other outcome stand. A workspace that has moved by the time a due review or proof is retried is refused
+(`candidate_changed`): it is neither judged, adopted nor verified again, and the task goes on once the verified files are restored.
+
 **A turn that is never judged.** With a layout in force, before a turn of any role is sent the controller writes what it starts from to `unjudged-turn.json` in the task's folder: the
-workspace comparison state, the artifacts' paths and digests, and what was controller-owned (nothing of the change, the approved WHAT, the approved design, or both). It is removed once the ended turn has been judged. If the runtime fails,
+workspace comparison state, the artifacts' paths and digests, and what was controller-owned (nothing of the change, the approved WHAT, the approved design, or both). It is removed once the ended turn has been judged (a reviewer's or prover's by the comparison above). If the runtime fails,
 the process dies or the turn does not end, it remains, and the next stretch compares current truth and, where they applied, the approved files with it before anything is taken as a baseline,
 any agent is asked to work or any gate opens. A difference ends the task as a specification violation. A record is used only if it agrees with the task: it must list the task's own
 specification root and change, and say exactly what the task has approved was controller-owned. A record that cannot be read or does not agree stops the stretch and

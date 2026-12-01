@@ -49,21 +49,6 @@ public sealed partial class DirectPathRunner
     }
 
     /// <summary>
-    /// Judges a reviewer's or a prover's turn as soon as it has ended, whatever it reported: if it left the controller-owned files alone it is forgotten, so that
-    /// what changes later is not laid to it. One that did not end, or that changed them, stays on record.
-    /// </summary>
-    private async Task SettleEndedReadOnlyTurnAsync(RunState run, DirectTaskDefinition definition, ImplementationState before, AgentTurnOutcome outcome, CancellationToken ct)
-    {
-        if (before.Specification is null || outcome.Status is not (AgentTurnStatus.Done or AgentTurnStatus.Error))
-            return;
-
-        var after = await ObserveAsync(run, definition, ct).ConfigureAwait(false);
-
-        if (new UnjudgedTurn(before, SpecificationLayout.ApprovedBy(run.Snapshot!.Task)).ControllerOwnedChanges(after).Count == 0)
-            await SettleTurnAsync(run, before, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Before a stretch takes anything as its starting point: whether a turn that was interrupted changed files the controller owns. If it did, the run ends as a
     /// specification violation, as it would had the turn been judged when it was made; nothing is reverted. A kept turn that cannot be read, or that does not agree
     /// with the task, stops the run and stays on record. Null when no turn was left unjudged, or the one that was left those files alone.

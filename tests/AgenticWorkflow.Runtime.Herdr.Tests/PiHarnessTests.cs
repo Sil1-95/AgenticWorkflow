@@ -73,13 +73,22 @@ public sealed class PiHarnessTests : IDisposable
     }
 
     [Fact]
-    public void A_reviewer_or_prover_gets_the_read_only_built_in_tools_and_nothing_that_edits_or_runs_commands()
+    public void A_read_only_session_gets_the_reading_tools_and_nothing_that_edits_or_runs_commands()
     {
         var argv = PiProfile(tools: PiToolSet.ReadOnly).Argv;
 
         Assert.Equal(["--tools", "read,grep,find,ls,mcp__aw__*"], argv.SkipWhile(a => a != "--tools").ToArray());
         Assert.DoesNotContain("bash", string.Join(' ', argv));
         Assert.DoesNotContain("edit", string.Join(' ', argv.SkipWhile(a => a != "--tools")));
+    }
+
+    [Fact]
+    public void A_reviewer_or_prover_can_run_commands_and_has_no_tool_that_writes_a_file()
+    {
+        var argv = PiProfile(tools: PiToolSet.ReadAndRunCommands).Argv;
+
+        Assert.Equal(["--tools", "read,grep,find,ls,bash,mcp__aw__*"], argv.SkipWhile(a => a != "--tools").ToArray());
+        Assert.DoesNotContain(PiLaunch.CommandTools, tool => tool is "write" or "edit");
     }
 
     [Fact]
@@ -94,6 +103,7 @@ public sealed class PiHarnessTests : IDisposable
     [Theory]
     [InlineData(PiToolSet.ReadOnly)]
     [InlineData(PiToolSet.ReadAndWriteFiles)]
+    [InlineData(PiToolSet.ReadAndRunCommands)]
     public void A_restricted_session_names_the_workflow_s_MCP_tools_and_those_of_no_other_server(PiToolSet tools)
     {
         var allowed = PiProfile(tools: tools).Argv.SkipWhile(a => a != "--tools").Skip(1).Single().Split(',');
@@ -101,7 +111,7 @@ public sealed class PiHarnessTests : IDisposable
         // Pi declares an MCP tool only when an entry names it, and once one entry names MCP tools it keeps no other: so this one entry is all of them.
         Assert.Equal(["mcp__aw__*"], allowed.Where(entry => entry.StartsWith("mcp__", StringComparison.Ordinal)));
         Assert.DoesNotContain("*", allowed);
-        Assert.DoesNotContain(allowed, entry => entry is "bash" or "tool_search" or "codemode");
+        Assert.DoesNotContain(allowed, entry => entry is "powershell" or "tool_search" or "codemode");
         Assert.StartsWith(ClaudeEvidenceFormat.ToolPrefix, PiLaunch.WorkflowTools, StringComparison.Ordinal);
     }
 
@@ -204,13 +214,30 @@ public sealed class PiHarnessTests : IDisposable
         Assert.Equal(Path.GetFullPath(_hookExe), bridge.RootElement.GetProperty("hook").GetString());
         Assert.Equal(channel.Directory, bridge.RootElement.GetProperty("channel").GetString());
         Assert.True(bridge.RootElement.GetProperty("mcp").GetBoolean());
-        Assert.Equal(["channel", "guard", "hook", "mcp"], bridge.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.Equal(["channel", "guard", "hook", "mcp", "observe"], bridge.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
         Assert.DoesNotContain("git commit", extension);                                      // what is refused is the guard's to say, not the extension's
         var guard = bridge.RootElement.GetProperty("guard");
         Assert.Equal(["--guard"], guard.GetProperty("arguments").EnumerateArray().Select(a => a.GetString()!).ToArray());   // asked before every shell command
         Assert.Equal(JsonValueKind.Null, guard.GetProperty("lockFile").ValueKind);          // this session cannot be locked
+        Assert.False(bridge.RootElement.GetProperty("observe").GetBoolean());
         Assert.False(channel.ObservesExecutions);
         Assert.Null(channel.McpConfigPath);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, true, false)]
+    public void Only_a_reviewer_s_or_a_prover_s_commands_are_observed(bool review, bool prove, bool worker, bool observed)
+    {
+        var offers = new ChannelOffers(Review: review, Prove: prove, Handback: worker, TaskContext: true);
+
+        using var channel = ClaudeEvidenceChannel.TryCreate(PiProfile().Evidence!, _workspace, [], sessionId: null, offers, out var failure)
+            ?? throw new InvalidOperationException(failure);
+        using var bridge = JsonDocument.Parse(File.ReadAllText(Path.Combine(channel.Directory, PiChannelHarness.BridgeFile)));
+
+        Assert.Equal(observed, channel.ObservesExecutions);
+        Assert.Equal(observed, bridge.RootElement.GetProperty("observe").GetBoolean());
     }
 
     [Fact]

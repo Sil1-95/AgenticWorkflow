@@ -551,13 +551,13 @@ public enum BlockKind
     /// <summary>The HOW stage was broken: work began without an approved HOW.</summary>
     HowStageViolated,
 
-    /// <summary>The independent reviewer changed the workspace it was only to read.</summary>
+    /// <summary>The independent reviewer changed the workspace it was only to judge.</summary>
     ReviewerModifiedWorkspace,
 
     /// <summary>The independent review still required changes after the last permitted turn.</summary>
     ReviewUnresolved,
 
-    /// <summary>The independent prover changed the workspace it was only to read.</summary>
+    /// <summary>The independent prover changed the workspace it was only to judge.</summary>
     ProverModifiedWorkspace,
 
     /// <summary>The formal proof was not established after the last permitted turn.</summary>

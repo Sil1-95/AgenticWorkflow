@@ -7,7 +7,9 @@
 //   4. ask the hook before every shell command (so that none runs the workflow's own command line or a prohibited command) and, while the controller has the session
 //      locked against changes, before every tool, and block whatever it refuses or cannot be asked about. The launch report says whether the hook answered at all.
 //      What is refused is decided by the hook alone, the same for every harness. The extension never allows anything Pi would not, and it never answers a Pi prompt
-//      or approves a permission.
+//      or approves a permission;
+//   5. when the controller asks for it (an independent reviewer or prover), hand the hook every shell command that ran: each as it ends, and all of a turn's again as
+//      one batch when the turn ends, as Claude Code's hooks do. A command that was blocked or never started is not one.
 // It has no network access of its own, writes only the one launch report beside it (outside the workspace) and runs only the hook executable named in pi-bridge.json.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,8 +19,10 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const bridge = JSON.parse(readFileSync(join(here, "pi-bridge.json"), "utf8"));
 const TOOL_PREFIX = "mcp__aw__";
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const HOOK_TIMEOUT_MS = 30000;
 const recorded = new Set();
+const ran = []; // the observed shell commands of the turn under way
 
 // Runs the hook exactly as Claude Code's hook is run: one JSON payload on stdin, the channel directory as the first argument, no shell. Resolves with its stdout and
 // its exit code, null when it could not be run to its end.
@@ -74,6 +78,18 @@ async function askGuard(event, ctx) {
   }
 }
 
+// One shell command that ran, as the hook records it: its outcome now, and its place in the turn's batch later.
+function observeCommand(event, ctx) {
+  const call = { tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId };
+  ran.push(call);
+  return runHook({
+    session_id: ctx.sessionManager.getSessionId(),
+    hook_event_name: event.isError ? "PostToolUseFailure" : "PostToolUse",
+    ...call,
+    cwd: ctx.cwd,
+  });
+}
+
 // The guard is asked, as for a real call, about a command it always refuses: nothing is run.
 async function guardAnswers(ctx) {
   const probe = { toolName: "bash", input: { command: "aw --version" }, toolCallId: "aw-guard-probe" };
@@ -107,16 +123,22 @@ export default function (pi) {
 
   pi.on("tool_call", async (event, ctx) => {
     const locked = bridge.guard.lockFile !== null && existsSync(bridge.guard.lockFile);
-    if (!locked && event.toolName !== "bash") return undefined;
+    if (!locked && !SHELL_TOOLS.has(event.toolName)) return undefined;
     const { refusal } = await askGuard(event, ctx);
     return refusal ? { block: true, reason: refusal } : undefined;
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (!event.toolName.startsWith(TOOL_PREFIX) || event.isError) return;
+    const command = bridge.observe && SHELL_TOOLS.has(event.toolName);
+    if (!command && (!event.toolName.startsWith(TOOL_PREFIX) || event.isError)) return;
     // One observation per tool call, whatever Pi does: the hook is never asked to record the same call twice.
     if (recorded.has(event.toolCallId)) return;
     recorded.add(event.toolCallId);
+
+    if (command) {
+      await observeCommand(event, ctx);
+      return;
+    }
 
     const { output } = await runHook({
       session_id: ctx.sessionManager.getSessionId(),
@@ -128,5 +150,14 @@ export default function (pi) {
     });
 
     if (stopsTurn(output)) ctx.abort();
+  });
+
+  // Pi ends a turn once every call of the assistant message has ended, an aborted turn included. The batch lists the commands in the order the model issued them,
+  // whatever order they finished in. A command recorded without its batch makes the whole record untrustworthy, so nothing is lost silently.
+  pi.on("turn_end", async (event, ctx) => {
+    if (ran.length === 0) return;
+    const issued = (event.message?.content ?? []).filter((part) => part.type === "toolCall").map((part) => part.id);
+    const calls = ran.splice(0).sort((a, b) => issued.indexOf(a.tool_use_id) - issued.indexOf(b.tool_use_id));
+    await runHook({ session_id: ctx.sessionManager.getSessionId(), hook_event_name: "PostToolBatch", tool_calls: calls, cwd: ctx.cwd });
   });
 }

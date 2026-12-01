@@ -93,13 +93,14 @@ Claude Code reports such a wait to Herdr as *blocked*, so the cockpit shows it a
 answer it ([herdr.md](herdr.md#native-prompts)). AgenticWorkflow never answers, allows or denies it, and no permission-bypass flag is ever used. Open the repository in Claude Code once
 and trust it yourself before the first task.
 
-## Read-only sessions
+## Reviewer, prover and delegating Primary sessions
 
-A reviewer or prover is a **fresh** Claude Code session with its own profile, launched with read-only restrictions: every file-editing tool (`Edit`, `Write`, `MultiEdit`,
-`NotebookEdit`) is denied, and the permission mode is `default` instead of `acceptEdits`. It keeps the read-only inspection and toolchain commands. These do not make writing impossible, so
-the controller also compares the workspace: any observed modification blocks the task.
+A reviewer or prover is a **fresh** Claude Code session with its own profile. Every file-editing tool (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) is denied, and the permission mode is
+`default` instead of `acceptEdits`. It may run commands: the toolchain, `allowCommands` and supported Git inspection need no prompt, any other command is a [native
+prompt](#permissions-trust-and-native-prompts), and the [tool guard](#the-tool-guard) refuses what no session runs. Nothing predicts what a command changes, so the controller
+[compares the workspace](concepts.md) after the session: any observed modification blocks the task.
 
-The Primary of a `delegate_execution` task runs under the same restrictions until the task has a [WHAT or HOW stage](concepts.md#the-what-as-project-files). From then on it writes its change's
+The Primary of a `delegate_execution` task runs under the same permissions until the task has a [WHAT or HOW stage](concepts.md#the-what-as-project-files). From then on it writes its change's
 files, so it has an ordinary session's permissions: the [tool guard](#the-tool-guard) refuses its file tools anything else, and the workspace comparison blocks the task if anything else
 changed, a shell command's writes included.
 

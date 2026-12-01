@@ -30,7 +30,7 @@ public static class DirectPathRoles
     public static RoleId ProverRoleId => WellKnownRoles.Prover;
 
     /// <summary>
-    /// The <c>prover</c> role: an independent, read-only judge of the Proof Contract over the verified implementation. It needs only repository tools: it never edits. It is
+    /// The <c>prover</c> role: an independent judge of the Proof Contract over the verified implementation. It may run whatever a claim needs and implements nothing. It is
     /// bound explicitly or it is unbound; it is never implicitly the profile of the Primary, the Worker or the <see cref="Reviewer"/>.
     /// </summary>
     public static Role Prover { get; } = new(

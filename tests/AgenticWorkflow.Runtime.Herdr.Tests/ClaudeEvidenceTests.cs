@@ -359,18 +359,87 @@ public sealed class ClaudeEvidenceTests : IDisposable
         Assert.False(activity.ExitUnproven, "a reported failure is a failure, not an unproven success");
     }
 
+    private static string[] Commands(ClaudeEvidenceChannel channel)
+        => channel.Collect().Activities.Where(a => a.Kind == ObservedActivityKind.Command).Select(a => a.Command!).ToArray();
+
+    /// <summary>The batch lists a call the guard refused, but no tool ever started, so no outcome record exists for it.</summary>
+    private async Task Refuse(ClaudeEvidenceChannel channel, string id, string command, string tool = "Bash")
+    {
+        await Run(channel, BatchPayload(channel.SessionId, _workspace, "prompt-1", (tool, id, command)), new FakeState());
+        await Tick();
+    }
+
     [Fact]
-    public async Task A_command_in_a_batch_without_any_recorded_outcome_did_not_demonstrably_succeed()
+    public async Task A_command_the_guard_refused_never_ran_and_is_not_observed()
     {
         using var channel = Channel();
         channel.MarkTurnStart();
         await Tick();
 
-        await Run(channel, BatchPayload(channel.SessionId, _workspace, "prompt-1", ("Bash", "toolu_1", "dotnet test Fixture.sln")), new FakeState());
+        await Refuse(channel, "toolu_1", "dotnet test Fixture.sln");
+
+        var evidence = channel.Collect();
+        Assert.Empty(evidence.Activities);
+        Assert.True(evidence.IsTrustworthy);
+    }
+
+    [Fact]
+    public async Task A_refused_command_followed_by_an_executed_one_leaves_the_executed_one_as_the_first_command()
+    {
+        using var channel = Channel();
+        channel.MarkTurnStart();
+        await Tick();
+
+        await Refuse(channel, "toolu_1", "git commit -m x");
+        await Observe(channel, "toolu_2", "dotnet test Fixture.sln");
+
+        Assert.Equal(["dotnet test Fixture.sln"], Commands(channel));
+    }
+
+    [Fact]
+    public async Task An_executed_command_followed_by_a_refused_one_counts_only_the_executed_one()
+    {
+        using var channel = Channel();
+        channel.MarkTurnStart();
+        await Tick();
+
+        await Observe(channel, "toolu_1", "dotnet test Fixture.sln");
+        await Refuse(channel, "toolu_2", "git commit -m x");
+
+        Assert.Equal(["dotnet test Fixture.sln"], Commands(channel));
+    }
+
+    [Fact]
+    public async Task An_executed_command_that_failed_still_counts_as_a_command()
+    {
+        using var channel = Channel();
+        channel.MarkTurnStart();
+        await Tick();
+
+        await Refuse(channel, "toolu_1", "git commit -m x");
+        await Observe(channel, "toolu_2", "dotnet test Fixture.sln", outcomeEvent: "PostToolUseFailure");
 
         var activity = Assert.Single(channel.Collect().Activities);
+        Assert.Equal(ObservedActivityKind.Command, activity.Kind);
         Assert.False(activity.Succeeded);
-        Assert.False(activity.ExitUnproven);
+    }
+
+    [Fact]
+    public async Task Bash_and_PowerShell_commands_are_numbered_in_issue_order_skipping_the_refused()
+    {
+        using var channel = Channel();
+        channel.MarkTurnStart();
+        await Tick();
+
+        await Run(channel, Payload(channel.SessionId, "PostToolUse", command: "Get-Date", tool: "PowerShell", id: "toolu_1", cwd: _workspace), new FakeState());
+        await Tick();
+        await Run(channel, BatchPayload(channel.SessionId, _workspace, "prompt-1", ("PowerShell", "toolu_1", "Get-Date")), new FakeState());
+        await Tick();
+        await Refuse(channel, "toolu_2", "git push", tool: "PowerShell");
+        await Observe(channel, "toolu_3", "dotnet --version");
+        await Refuse(channel, "toolu_4", "git reset --hard");
+
+        Assert.Equal(["Get-Date", "dotnet --version"], Commands(channel));
     }
 
     [Fact]

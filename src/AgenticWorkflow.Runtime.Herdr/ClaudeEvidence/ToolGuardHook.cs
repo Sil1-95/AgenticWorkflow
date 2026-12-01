@@ -104,13 +104,13 @@ public static class ToolGuardHook
     private static readonly HashSet<string> FileWriteTools = new(StringComparer.Ordinal) { "Write", "Edit", "MultiEdit", "NotebookEdit", "write", "edit" };
 
     /// <summary>The tools of either harness that run a shell command.</summary>
-    private static readonly HashSet<string> ShellTools = new(StringComparer.Ordinal) { "Bash", "PowerShell", "Monitor", "bash" };
+    private static readonly HashSet<string> ShellTools = new(StringComparer.Ordinal) { "Bash", "PowerShell", "Monitor", "bash", "powershell" };
 
     /// <summary>The names of <see cref="ShellTools"/> Claude Code has, as one hook matcher: all a session that cannot be locked needs to be asked about.</summary>
     internal const string ClaudeShellMatcher = "Bash|PowerShell|Monitor";
 
     /// <summary>The shell tools a locked session may use for a recognised command (a monitor runs on after its turn, so it is not one).</summary>
-    private static readonly HashSet<string> LockedShellTools = new(StringComparer.Ordinal) { "Bash", "PowerShell", "bash" };
+    private static readonly HashSet<string> LockedShellTools = new(StringComparer.Ordinal) { "Bash", "PowerShell", "bash", "powershell" };
 
     /// <param name="alsoProhibited">Commands this session refuses besides the product's own, as the harness was launched to say them on every call.</param>
     /// <returns>Always 0: the answer is the document printed, if any.</returns>

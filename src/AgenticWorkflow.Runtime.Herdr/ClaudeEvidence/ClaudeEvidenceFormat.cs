@@ -125,7 +125,8 @@ internal static class ClaudeEvidenceFormat
     };
 
     /// <summary>The tools whose input is a shell command line the controller may recognise.</summary>
-    public static bool IsCommandTool(string? toolName) => toolName is "Bash" or "PowerShell";
+    /// <summary>True for a tool of either harness whose execution is a command the evidence records: Claude Code's, then Pi's.</summary>
+    public static bool IsCommandTool(string? toolName) => toolName is "Bash" or "PowerShell" or "bash" or "powershell";
 
     public static string EventFileName(long ticks) => $"{EventPrefix}{ticks:D19}-{Guid.NewGuid():N}{Suffix}";
 

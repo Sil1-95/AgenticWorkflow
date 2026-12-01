@@ -243,7 +243,7 @@ public sealed class TaskWorkContextTests(ITestOutputHelper output)
         Assert.NotEmpty(reviewer.Session!.ChangedPaths!);
         var reviewed = WorkText(reviewer);
         Assert.Contains("You are the independent REVIEWER", reviewed, StringComparison.Ordinal);
-        Assert.Contains("You are read-only", reviewed, StringComparison.Ordinal);
+        Assert.Contains("you do not implement", reviewed, StringComparison.Ordinal);
         Assert.Contains(ReviewEvidence, reviewed, StringComparison.Ordinal);
         Assert.DoesNotContain(ClaimStatement, reviewed, StringComparison.Ordinal);
         Assert.DoesNotContain(Brief, reviewed, StringComparison.Ordinal);
