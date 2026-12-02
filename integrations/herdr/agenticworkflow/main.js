@@ -11,7 +11,8 @@ import { exec, writeTextFile, readTextFile, appHome, home, run, notify, props, c
 import { randomUUID } from "crypto";
 
 import { AwClient, explain, KIND } from "./lib/aw.js";
-import { rowOf, sortRows, detailOf } from "./lib/model.js";
+import { rowOf, sortRows, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
+import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
 import { CONTEXT_PARTS, newContext, pageSections, readContextPage, readLabel, staleContext } from "./lib/task-context.js";
@@ -25,8 +26,8 @@ import { belongsTo, displayFor, listedFolder, placeFolder, projectOfSpace, proje
 import { nativeCard, startupHint, attachArgv } from "./lib/native.js";
 import { Poller, PendingCommand } from "./lib/poll.js";
 import { newNotifications, controllerNotice } from "./lib/notify.js";
-import { displayPath, folderName, oneLine, shortId } from "./lib/text.js";
-import { button, chip, heading, para, markdown, card, cardSection, choices, field, notice, pressable, row, toneColor, resetRegistry } from "./ui.js";
+import { displayPath, folderName, oneLine, roleLabel, shortId } from "./lib/text.js";
+import { body, button, chip, heading, para, markdown, card, cardSection, choices, field, notice, pressable, row, toneColor, resetRegistry } from "./ui.js";
 import { applyContext, createNewTaskForm, newTaskRows, newTaskValues } from "./screens/new-task.js";
 import { trustRows } from "./screens/trust.js";
 import { needsTrust } from "./lib/trust.js";
@@ -74,6 +75,11 @@ export default class Cockpit extends View {
     this.specification = null;
     // What has been read of the task context the person opened (lib/task-context.js).
     this.taskContext = null;
+    // Which of Current / Work / History is shown, how much history, and whether the full task text and the technical details are open.
+    this.tab = DEFAULT_TAB;
+    this.historyShown = HISTORY_PAGE;
+    this.fullTask = false;
+    this.diagnostics = false;
     this.catalog = loadingCatalog();
     this.scroll = ScrollHandle.new();
     // The inputs on screen by field key, and the fields of each row of the scroll area: where a failed submit takes the person.
@@ -292,6 +298,7 @@ export default class Cockpit extends View {
     this.profilePicker = null;
     this.specification = null;
     this.taskContext = null;
+    this.resetTaskView();
     this.taskOpenedAt = Date.now();
     this.flash = null;
     this.gateInputKey = null;
@@ -309,11 +316,20 @@ export default class Cockpit extends View {
     this.task = null;
     this.specification = null;
     this.taskContext = null;
+    this.resetTaskView();
     this.poller?.closeTask();
     this.flash = null;
     this.scroll.scroll_to_item(0);
     this.bindProject(cx);
     cx.notify();
+  }
+
+  /** A task opens on Current, with a short history and nothing technical showing. */
+  resetTaskView() {
+    this.tab = DEFAULT_TAB;
+    this.historyShown = HISTORY_PAGE;
+    this.fullTask = false;
+    this.diagnostics = false;
   }
 
   recentProjects() {
@@ -1068,6 +1084,54 @@ export default class Cockpit extends View {
     const task = this.task;
     if (!task) return para(this.controllerError ? explain(this.controllerError) : "Reading the task…", { dim: true });
     const d = detailOf(task);
+    const head = titleOf(task.intent);
+    const attention = attentionOf(task);
+
+    const out = v_flex().w_full().gap(10);
+    out.child(
+      h_flex().gap(10).items_center().flex_wrap().child(button("task-back", "← Tasks", { onClick: () => this.toList(this.cx) })).child(chip(d.status, d.tone)).when(Boolean(d.stage), (el) => el.child(chip(d.stage, "muted"))).child(div().text_size(11.5).text_color(t.dim).child(placeOf(task))),
+    );
+    // A short title; the whole task, which may be long, is open only when asked for.
+    out.child(div().text_size(15).font_semibold().whitespace_normal().child(head.title));
+    if (head.hasMore) {
+      out.child(h_flex().child(button("task-full-toggle", this.fullTask ? "Hide the full task" : "Show the full task", { onClick: () => this.toggle("fullTask") })));
+      if (this.fullTask) out.child(card("task-full", { title: "The task as it was given", children: [markdown("task-full-text", head.full)] }));
+    }
+    out.child(this.renderTabs());
+    if (attention && this.tab !== "current") {
+      out.child(
+        card("attention-pointer", {
+          tone: "attention",
+          title: `Needs you — ${attention.title}`,
+          children: [para(attention.why), h_flex().child(button("attention-go", "Go to Current", { style: "primary", onClick: () => this.showTab("current") }))],
+        }),
+      );
+    }
+    out.child(this.tab === "work" ? this.renderWork(t, task, d) : this.tab === "history" ? this.renderHistory(t, task) : this.renderCurrent(t, task, d, attention));
+    out.child(this.renderDiagnostics(t, task));
+    return out;
+  }
+
+  toggle(key) {
+    this[key] = !this[key];
+    this.cx.notify();
+  }
+
+  showTab(id) {
+    this.tab = id;
+    this.cx.notify();
+  }
+
+  renderTabs() {
+    return h_flex()
+      .gap(6)
+      .children(TABS.map((tab) => button(`tab-${tab.id}`, tab.label, { style: this.tab === tab.id ? "primary" : "secondary", onClick: () => this.showTab(tab.id) })));
+  }
+
+  // ---- Current ---------------------------------------------------------------------------------------------------------------
+
+  /** What a person needs first: a required action, then why the workflow is here and what is authoritative now. */
+  renderCurrent(t, task, d, attention) {
     const panel = decisionPanel(task);
     const recovery = recoveryPanel(task);
     const roles = rolesOf(task, this.shownAgents(task));
@@ -1075,23 +1139,138 @@ export default class Cockpit extends View {
     if (cards.length && d.workspace && this.taskProfiles?.workspace !== d.workspace) this.loadProfiles(d.workspace);
 
     const out = v_flex().w_full().gap(10);
-    out.child(
-      h_flex().gap(10).items_center().child(button("task-back", "← Tasks", { onClick: () => this.toList(this.cx) })).child(chip(d.status, d.tone)).when(Boolean(d.stage), (el) => el.child(chip(d.stage, "muted"))).child(div().text_size(11.5).text_color(t.dim).child(`${d.project} · ${d.lastActivity}`)),
-    );
-    out.child(div().text_size(16).font_semibold().whitespace_normal().child(d.intent));
-    out.child(para(d.stageReason, { dim: true }));
-
-    for (const n of d.notices) out.child(card(`notice-${n.id}`, { tone: n.tone ?? "attention", title: n.title, children: [para(n.text)] }));
     if (d.block && !recovery) out.child(card("block", { tone: "blocked", title: "BLOCKED", children: [para(d.block.text), para(d.block.reason, { dim: true })] }));
-    if (recovery) out.child(this.renderRecovery(t, task, recovery, d, roles.find((r) => r.role === recovery.changeRole)));
+    if (recovery) out.child(this.renderRecovery(t, task, recovery, d, roles.find((r) => r.role === recovery.changeRole), attention));
     for (const c of cards) out.child(this.renderBindingCard(t, task, c));
-    if (panel) out.child(this.renderDecision(t, task, panel));
-    out.child(this.renderRoles(t, task, d, roles, recovery?.changeRole));
-    if (!this.shownAgents(task).length) out.child(this.renderNative(t, task));
-    out.child(this.renderTaskContext(task));
-    for (const s of d.sections) out.child(v_flex().w_full().gap(4).child(heading(s.title)).child(markdown(`sec-${s.id}`, s.markdown)));
+    if (panel) out.child(this.renderDecision(t, task, panel, attention));
+    else if (attention?.kind === "native_agent_interaction") out.child(this.renderNativeAttention(t, task, attention));
+
+    const now = nowLineOf(task);
+    if (now) out.child(div().text_size(13).font_medium().whitespace_normal().child(now));
+    out.child(this.renderWhy(t, task));
+    out.child(this.renderAuthority(t, task, panel));
+    const findings = findingsOf(task);
+    if (findings.length) out.child(this.renderFindings(t, findings));
+    // Assurance results are told once, in "Authoritative now"; what else moved the task back is told here.
+    const covered = new Set(["verification_failed", "verification_unavailable", "review_changes", "proof_not_passed"]);
+    for (const n of movedBackNotices(task).filter((x) => !covered.has(x.id))) out.child(card(`notice-${n.id}`, { tone: n.tone ?? "attention", title: n.title, children: [para(n.text)] }));
     if (d.unavailable.length) out.child(para(`Not available right now: ${d.unavailable.join(", ")}`, { dim: true, size: 11.5 }));
-    out.child(para(`task ${shortId(d.id)} · version ${d.streamVersion}`, { dim: true, size: 11 }));
+    return out;
+  }
+
+  renderWhy(t, task) {
+    const why = whyOf(task);
+    const kids = [para(why.headline)];
+    for (const f of why.facts) {
+      kids.push(h_flex().gap(8).items_start().child(div().w(10).flex_none().text_size(12.5).text_color(toneColor(t, f.tone)).child("●")).child(div().flex_1().min_w(0).text_size(12.5).whitespace_normal().child(f.text)));
+    }
+    return card("why", { title: "Why is the workflow here?", children: kids });
+  }
+
+  /** One labelled status line: its label, a chip with the state, and the detail under it. */
+  statusRow(t, id, s) {
+    const row = v_flex().id(id).w_full().gap(2).child(h_flex().gap(8).items_center().flex_wrap().child(div().w(96).flex_none().text_size(12.5).font_medium().child(s.label)).child(chip(s.text, s.tone)));
+    for (const line of String(s.detail ?? "").split("\n").filter(Boolean)) row.child(div().pl(104).text_size(11.5).text_color(t.dim).whitespace_normal().child(line));
+    return row;
+  }
+
+  /** What is authoritative now: the approved WHAT and HOW, the implementation, and the assurance results. */
+  renderAuthority(t, task, panel) {
+    const kids = [];
+    for (const a of artifactsOf(task)) {
+      const row = v_flex().id(`authority-${a.stage}`).w_full().gap(2).child(h_flex().gap(8).items_center().flex_wrap().child(div().w(96).flex_none().text_size(12.5).font_medium().child(a.name)).child(chip(a.text, a.tone)));
+      if (a.summary) row.child(div().pl(104).text_size(12).whitespace_normal().child(oneLine(a.summary, 200)));
+      for (const f of a.files.slice(0, 3)) row.child(div().pl(104).text_size(11).text_color(t.dim).whitespace_normal().child(`${f.path} — ${f.role}`));
+      if (a.files.length > 3) row.child(div().pl(104).text_size(11).text_color(t.dim).child(`and ${a.files.length - 3} more file${a.files.length - 3 === 1 ? "" : "s"}`));
+      if (a.note) row.child(div().pl(104).child(notice(a.note, "attention")));
+      kids.push(row);
+      // The decision card already offers the files of the proposal it is about.
+      if (a.spec && !(panel?.specifications ?? []).some((s) => s.gateId === a.spec.gateId)) kids.push(...this.renderSpecification(task, a.spec));
+    }
+    kids.push(this.statusRow(t, "authority-implementation", implementationSummary(task)));
+    for (const s of assuranceOf(task)) kids.push(this.statusRow(t, `authority-${s.label.toLowerCase()}`, s));
+    return card("authority", { title: "Authoritative now", children: kids });
+  }
+
+  renderFindings(t, findings) {
+    const kids = findings.map((f, i) =>
+      v_flex()
+        .id(`finding-${i}`)
+        .w_full()
+        .gap(1)
+        .child(div().text_size(12.5).font_medium().whitespace_normal().child(`${f.source}${f.verdict ? ` · ${f.verdict}` : ""}: ${f.title}${f.location ? ` (${f.location})` : ""}`))
+        .when(Boolean(f.detail), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(f.detail))),
+    );
+    return card("findings", { tone: "attention", title: `Open findings (${findings.length})`, children: kids });
+  }
+
+  renderNativeAttention(t, task, attention) {
+    const agent = this.shownAgents(task).find((a) => a.state === "blocked") ?? this.shownAgents(task)[0];
+    const go = agent ? button("attention-agent", "Go to agent", { style: "primary", onClick: () => this.jumpTo(this.cx, agent) }) : button("attention-session", "Open the agent's session", { style: "primary", onClick: () => this.openSession(this.cx) });
+    return card("attention", { tone: "attention", title: `Needs you — ${attention.title}`, children: [para(attention.why), para(`Applies to: ${attention.appliesTo}`, { dim: true, size: 11.5 }), h_flex().child(go)] });
+  }
+
+  // ---- Work ------------------------------------------------------------------------------------------------------------------
+
+  /** Who has the work, what they may change, and the evidence it rests on. */
+  renderWork(t, task, d) {
+    const roles = rolesOf(task, this.shownAgents(task));
+    const now = assignmentOf(task);
+    const kids = [para(now.role ? `${actorLabel(now.role)}: ${now.doing}` : now.doing)];
+    if (now.authority) kids.push(para(`Write authority: ${now.authority}`, { dim: true, size: 11.5 }));
+    const execution = executionLine(task);
+    if (execution) kids.push(body("work-execution", execution));
+
+    const out = v_flex().w_full().gap(10);
+    out.child(card("assignment", { title: "Now", children: kids }));
+    out.child(this.renderRoles(t, task, d, roles, null));
+    if (!this.shownAgents(task).length) out.child(this.renderNative(t, task));
+    for (const s of d.sections) out.child(v_flex().w_full().gap(4).child(heading(s.title)).child(body(`sec-${s.id}`, s.markdown)));
+    return out;
+  }
+
+  // ---- History ---------------------------------------------------------------------------------------------------------------
+
+  /** What changed, newest first, a few entries at a time. */
+  renderHistory(t, task) {
+    const window = historyWindow(historyOf(task), this.historyShown);
+    const kids = window.visible.map((raw) => {
+      const e = stamped(raw);
+      const label = standingText(e.standing);
+      return h_flex()
+        .id(`history-${e.id}`)
+        .w_full()
+        .gap(8)
+        .items_start()
+        .child(div().w(4).h(30).rounded(2).flex_none().bg(toneColor(t, e.tone)))
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(1)
+            .child(h_flex().gap(8).items_center().flex_wrap().child(div().text_size(12.5).font_medium().child(e.title)).when(Boolean(label), (el) => el.child(chip(label, e.standing === "current" ? "good" : e.standing === "pending" ? "attention" : "muted"))).child(div().text_size(11).text_color(t.dim).child(e.when)))
+            .when(Boolean(e.detail), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(e.detail))),
+        );
+    });
+    if (window.more) kids.push(h_flex().child(button("history-more", window.more, { onClick: () => this.showEarlier() })));
+    else if (kids.length) kids.push(para("That is everything recorded.", { dim: true, size: 11.5 }));
+    return card("history", { title: "History", children: kids });
+  }
+
+  showEarlier() {
+    this.historyShown += HISTORY_PAGE;
+    this.cx.notify();
+  }
+
+  // ---- Diagnostics -----------------------------------------------------------------------------------------------------------
+
+  /** Identifiers, hashes and the text the agents read: closed until asked for. */
+  renderDiagnostics(t, task) {
+    const out = v_flex().w_full().gap(10).child(h_flex().child(button("diag-toggle", this.diagnostics ? "Hide diagnostics" : "Show diagnostics", { onClick: () => this.toggle("diagnostics") })));
+    if (!this.diagnostics) return out;
+    const rows = diagnosticsOf(task).map(([label, value]) => h_flex().w_full().gap(8).items_start().child(div().w(150).flex_none().text_size(11).text_color(t.dim).child(label)).child(div().flex_1().min_w(0).text_size(11).whitespace_normal().child(value)));
+    out.child(card("diagnostics", { title: "Diagnostics", children: rows }));
+    out.child(this.renderTaskContext(task));
     return out;
   }
 
@@ -1142,8 +1321,9 @@ export default class Cockpit extends View {
     return button(`change-${r.role}`, open ? "Keep current profile" : `Change ${r.label} profile`, { style, disabled: this.pending.active, onClick: () => this.toggleProfilePicker(r.role, workspace) });
   }
 
-  renderRecovery(t, task, recovery, d, repair) {
+  renderRecovery(t, task, recovery, d, repair, attention) {
     const kids = [para(d.block ? d.block.text : recovery.reason), para(recovery.reason, { dim: true })];
+    if (attention?.appliesTo) kids.push(para(`Applies to: ${attention.appliesTo}`, { dim: true, size: 11.5 }));
     if (repair) {
       kids.push(h_flex().gap(8).items_center().child(this.changeButton(repair, d.workspace, "primary")).child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(repair.profile)));
       if (this.profilePicker === repair.role) kids.push(this.renderProfilePicker(t, task, repair, d.workspace));
@@ -1162,7 +1342,8 @@ export default class Cockpit extends View {
     const note = blockedAgentNote(task, this.shownAgents(task));
     if (note) kids.splice(1, 0, notice(note, "attention"));
     if (recovery.actions.some((a) => a.id === "continue")) kids.push(para(RESUME_HELP, { dim: true, size: 11.5 }));
-    return card("recovery", { tone: "blocked", title: "BLOCKED — recovery", children: kids });
+    const stop = attention && attention.title !== "BLOCKED" ? attention.title : null;
+    return card("recovery", { tone: "blocked", title: stop ? `BLOCKED — ${stop}` : "BLOCKED — recovery", children: kids });
   }
 
   renderBindingCard(t, task, c) {
@@ -1187,9 +1368,11 @@ export default class Cockpit extends View {
     return card(`bind-${c.role}`, { tone: "attention", title: `${c.roleLabel} needs a profile`, children: kids });
   }
 
-  renderDecision(t, task, panel) {
+  renderDecision(t, task, panel, attention) {
     const avail = actionAvailability(task, panel);
     const kids = [];
+    // What is asked, why, and what it is about come before the proposal's own detail and the buttons.
+    if (attention) kids.push(para(`Why: ${attention.why}`), para(`Applies to: ${attention.appliesTo}`, { dim: true, size: 11.5 }));
     if (panel.staleNote) kids.push(notice(panel.staleNote, "attention"));
     panel.content.forEach((c, i) => kids.push(cardSection(`dec-${i}`, c.heading, c.text)));
     for (const specification of panel.specifications) kids.push(...this.renderSpecification(task, specification));
@@ -1216,7 +1399,7 @@ export default class Cockpit extends View {
     const why = panel.actions.map((a) => (avail[a.id].enabled ? null : `${a.label}: ${avail[a.id].reason}`)).filter(Boolean);
     for (const w of why) kids.push(para(w, { dim: true, size: 11.5 }));
     kids.push(para("This is a workflow decision, made with these buttons. Nothing typed elsewhere counts as approval.", { dim: true, size: 11 }));
-    return card("decision", { tone: "attention", title: panel.title, children: kids });
+    return card("decision", { tone: "attention", title: `Needs you — ${panel.title}`, children: kids });
   }
 
   /** The files of a WHAT or HOW, closed until the person asks for them. */
@@ -1255,9 +1438,9 @@ export default class Cockpit extends View {
   /** The durable task context, closed until the person asks for it. */
   renderTaskContext(task) {
     const open = this.taskContext?.taskId === task.taskId;
-    const label = open ? "Hide the task context" : "Read the task context";
+    const label = open ? "Hide the agent context" : "Show the agent context";
     const kids = [
-      para("The task as it was given, what is approved, every later change in the recorded words and the current work. Its agents read the same pages.", { dim: true, size: 11.5 }),
+      para("The text the task's agents are given and read back from the controller. It is written to them, so it holds instructions for an agent; it is shown here as a record, not as guidance for you.", { dim: true, size: 11.5 }),
       h_flex().child(button("context-toggle", label, { style: "secondary", onClick: () => this.toggleTaskContext(task.taskId) })),
     ];
     if (open) {
@@ -1265,7 +1448,7 @@ export default class Cockpit extends View {
       if (stale) kids.push(notice(stale, "attention"));
       for (const part of CONTEXT_PARTS) kids.push(...this.contextPart(this.taskContext, part));
     }
-    return card("context", { title: "Task context", children: kids });
+    return card("context", { title: "Agent context", children: kids });
   }
 
   /** The pages read of one part of the task context, and the way to the next one. */
@@ -1274,7 +1457,7 @@ export default class Cockpit extends View {
     const next = readLabel(context, part);
     const kids = pageSections(context, part).map((s, i) => cardSection(`context-${part.id}-${i}`, s.heading, s.text));
     if (restarted) kids.unshift(notice("The work changed while it was being read, so it was read again from the start.", "attention"));
-    if (reading) kids.push(para("Reading the task context…", { dim: true, size: 11.5 }));
+    if (reading) kids.push(para("Loading…", { dim: true, size: 11.5 }));
     if (error) kids.push(notice(explain(error), "attention"));
     if (next) kids.push(h_flex().child(button(`context-read-${part.id}`, next, { style: "secondary", onClick: () => this.readTaskContext(part.id) })));
     return kids;
@@ -1329,9 +1512,7 @@ export default class Cockpit extends View {
       for (const a of r.agents) line.child(button(`agent-${a.terminal}`, "Go to agent", { style: a.state === "blocked" ? "primary" : "secondary", onClick: () => this.jumpTo(this.cx, a) }));
       if (r.changeable && r.role !== featured) line.child(this.changeButton(r, d.workspace));
       kids.push(line);
-      const session = r.session ? `session ${r.session}` : null;
-      for (const a of r.agents) kids.push(para([a.message ? oneLine(a.message, 120) : places.get(a.tab), session].filter(Boolean).join(" · "), { dim: true, size: 11 }));
-      if (!r.agents.length && session) kids.push(para(session, { dim: true, size: 11 }));
+      for (const a of r.agents) kids.push(para(a.message ? oneLine(a.message, 120) : (places.get(a.tab) ?? ""), { dim: true, size: 11 }));
       if (this.profilePicker === r.role && r.changeable && r.role !== featured) kids.push(this.renderProfilePicker(t, task, r, d.workspace));
     }
     // Terminals labelled with this task whose role the cockpit does not know are still reachable.

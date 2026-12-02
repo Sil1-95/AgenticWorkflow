@@ -3,7 +3,7 @@
 // Nothing here reads a file or reproduces workflow logic. Every fact is taken from the read model as it is (state, stage, currentness, allowed actions); this module only chooses
 // words and groups them. A value a newer controller adds that this code does not know is shown humanized, never hidden and never guessed.
 
-import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, shortFingerprint, shortId, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
+import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
 
 const PENDING_LABEL = {
   clarify_answer: "Answer a question",
@@ -142,7 +142,7 @@ function revisionLines(task) {
 }
 
 /** Who does the work, once that is more than "the Primary": a delegation, a handback, or a delegation the task still requires. */
-function executionLine(task) {
+export function executionLine(task) {
   const delegations = task.delegations ?? [];
   const active = delegations.find((d) => d.isActive);
   if (active) return `Execution: delegated to the Worker (\`${active.workerProfile}\`) — ${oneLine(active.brief, 200)}`;
@@ -165,7 +165,7 @@ function implementationLines(task) {
     lines.push(`Evidence: ${oneLine(noChange.evidence, 600)}`);
     if (noChange.followsChanges && noChange.currency === "current") lines.push(NO_CHANGE_EARLIER_TEXT);
   } else {
-    lines.push(latest ? `Implementation: **${impl.currency}** — revision for semantic ${latest.semanticOrdinal}${latest.targetsCurrentSemantics ? "" : " (older semantics)"}, fingerprint \`${shortFingerprint(latest.fingerprint)}\`` : "Implementation: none yet");
+    lines.push(latest ? `Implementation: **${impl.currency}** — revision for semantic ${latest.semanticOrdinal}${latest.targetsCurrentSemantics ? "" : " (older semantics)"}` : "Implementation: none yet");
   }
   if (impl.hasProvisionalWork) lines.push("There is provisional work in the working tree that is not yet approved.");
   if (v.outcome === "unavailable") lines.push(`Verification: **not verified** (${v.currency}) — no check is defined, so nothing was run`);
@@ -204,7 +204,7 @@ function proofLines(task) {
 }
 
 /** The one sentence under a task's title: what is going on now. */
-function stageSentence(task) {
+export function stageSentence(task) {
   if (task.state === "blocked") return BLOCKED_STAGE_TEXT;
   if (task.stageReason === "awaiting_human_acceptance") {
     if (isUnverified(task)) return "The work is waiting for your ACCEPT. It has not been verified: no check is defined.";

@@ -87,7 +87,12 @@ public static partial class TaskReadModelProjector
     {
         var reasons = new List<GateStaleReason>();
 
-        if (gate.SemanticRevisionId != task.CurrentSemanticRevisionId)
+        // An approved WHAT/HOW is bound to the revision it was proposed under and its own approval advances the revision: it is superseded only by a later amendment or a newer proposal.
+        var superseded = gate.Type is GateType.What or GateType.How && task.DecisionFor(gate.Id) is { Action: GateAction.Approve }
+            ? task.IsApprovalSuperseded(gate)
+            : gate.SemanticRevisionId != task.CurrentSemanticRevisionId;
+
+        if (superseded)
             reasons.Add(GateStaleReason.SemanticRevisionSuperseded);
 
         if (task.InvalidationOf(gate) is not null)

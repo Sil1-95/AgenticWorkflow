@@ -40,7 +40,10 @@ public sealed record GateView
 
     public required GateBindingView Binding { get; init; }
 
-    /// <summary>True when the gate still describes the task. This is the controller's own predicate, not a recomputation.</summary>
+    /// <summary>
+    /// True when the gate still describes the task. This is the controller's own predicate, not a recomputation. For an open gate it means the gate may still be decided; for an
+    /// approved WHAT or HOW it means the approval still stands (not invalidated, replaced or amended), which the approval's own new semantic revision does not change.
+    /// </summary>
     public required bool IsCurrent { get; init; }
 
     /// <summary>Why <see cref="IsCurrent"/> is false. Empty exactly when it is true for an open gate; a decided gate is history and may list reasons too.</summary>

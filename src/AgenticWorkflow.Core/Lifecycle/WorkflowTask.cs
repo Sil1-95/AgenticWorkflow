@@ -614,6 +614,42 @@ public sealed record WorkflowTask
     /// or HOW gate also its immutable proposal). A gate for anything older is stale.
     /// </summary>
     public bool IsCurrent(Gate gate)
+        => IsApproval(gate)
+            ? ApprovalStands(gate)
+            : IsCurrentDecidable(gate);
+
+    /// <summary>
+    /// True when <paramref name="gate"/> is an approved WHAT or HOW. Such a gate is bound to the revision it was proposed under, and its own approval then creates the next
+    /// revision (<see cref="SemanticChangeKind.HumanWhatApproval"/>, <see cref="SemanticChangeKind.HumanHowApproval"/>), so "the current revision" cannot be what keeps it current.
+    /// </summary>
+    private bool IsApproval(Gate gate)
+        => gate.Type is GateType.What or GateType.How && DecisionFor(gate.Id) is { Action: GateAction.Approve };
+
+    /// <summary>
+    /// Whether an approved WHAT or HOW still stands: nothing invalidated it (a reclassification, or a WHAT proposed after the HOW), no newer proposal of its stage replaced it, and no later
+    /// semantic amendment changed what it approved. Its own approval, and the human decisions that follow it, are not amendments.
+    /// </summary>
+    public bool ApprovalStands(Gate gate)
+        => InvalidationOf(gate) is null && !IsApprovalSuperseded(gate);
+
+    /// <summary>
+    /// True when an approved WHAT or HOW was replaced by a newer proposal of its stage, or amended by a requirement change after it (a strategy change also amends a HOW). The
+    /// approval itself is never one: it was the decision that advanced the revision.
+    /// </summary>
+    public bool IsApprovalSuperseded(Gate gate)
+    {
+        if (!IsApproval(gate))
+            return false;
+
+        if (Gates.Last(g => g.Type == gate.Type).Id != gate.Id)
+            return true;
+
+        var proposedUnder = SemanticRevisions.TakeWhile(r => r.Id != gate.SemanticRevisionId).Count();
+
+        return SemanticRevisions.Skip(proposedUnder + 1).Any(r => r.Kind == SemanticChangeKind.RequirementChange || (gate.Type == GateType.How && r.Kind == SemanticChangeKind.StrategyChange));
+    }
+
+    private bool IsCurrentDecidable(Gate gate)
         => gate.SemanticRevisionId == CurrentSemanticRevisionId
            && InvalidationOf(gate) is null
            && (gate.How is null || DecisionFor(gate.Id) is not null || gate.How.Artifacts.Basis == CurrentHowBasis)

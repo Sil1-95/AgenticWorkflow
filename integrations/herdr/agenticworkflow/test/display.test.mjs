@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { decisionPanel } from "../lib/controls.js";
 import { detailOf } from "../lib/model.js";
+import { diagnosticsOf } from "../lib/supervision.js";
 import { rolesOf } from "../lib/roles.js";
 import { displayPath, shortFingerprint } from "../lib/text.js";
 import { acceptTask, binding, blockedTask, task } from "./fixtures.js";
@@ -18,9 +19,12 @@ test("an implementation's fingerprint is shown by its digest, not by the kind wr
   assert.equal(shortFingerprint(null), "");
   const accepted = acceptTask();
   const latest = { ...accepted.implementation.latest, fingerprint: `git-worktree-sha256:${DIGEST}` };
-  const shown = work({ ...accepted, implementation: { ...accepted.implementation, latest } });
-  assert.match(shown, /fingerprint `3f9a0c1d2e4b`/);
-  assert.doesNotMatch(shown, /git-work/);
+  const changed = { ...accepted, implementation: { ...accepted.implementation, latest } };
+  // A fingerprint is technical identity: it is a diagnostic, not part of the work shown by default.
+  assert.doesNotMatch(work(changed), /3f9a0c1d2e4b|fingerprint/);
+  const row = diagnosticsOf(changed).find(([label]) => label === "Implementation revision");
+  assert.match(row[1], /fingerprint 3f9a0c1d2e4b/);
+  assert.doesNotMatch(row[1], /git-work/);
 });
 
 test("verification that has not run is said plainly, and as still to come while the task can run it", () => {

@@ -5,9 +5,9 @@
 import { fenced } from "./specification.js";
 
 export const CONTEXT_PARTS = [
-  { id: "current", title: "Where the task stands", read: "Read where the task stands" },
-  { id: "history", title: "Changes since it was given", read: "Read the changes" },
-  { id: "work", title: "Current work", read: "Read the current work" },
+  { id: "current", title: "Where the task stands", read: "Load where the task stands", more: "Show more" },
+  { id: "history", title: "Changes since it was given", read: "Load the changes", more: "Load older" },
+  { id: "work", title: "Current work", read: "Load the current work", more: "Show more" },
 ];
 
 const newPart = () => ({ pages: [], reading: false, error: null, restarted: false });
@@ -18,11 +18,11 @@ export const newContext = (taskId) => ({ taskId, parts: Object.fromEntries(CONTE
 const nextCursor = (part) => part.pages.at(-1)?.nextCursor ?? null;
 
 /** What asking for the next page of a part would be called, or null when there is none to ask for. */
-export function readLabel(context, { id, read }) {
+export function readLabel(context, { id, read, more }) {
   const part = context.parts[id];
   if (part.reading) return null;
   if (!part.pages.length) return read;
-  return nextCursor(part) ? "Read more" : null;
+  return nextCursor(part) ? more : null;
 }
 
 /**

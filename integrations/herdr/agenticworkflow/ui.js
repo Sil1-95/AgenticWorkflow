@@ -70,6 +70,14 @@ export function markdown(id, text) {
   return TextView.markdown(id, String(text ?? "")).on_link_click(() => {}).selectable(true);
 }
 
+/**
+ * Markdown at the cockpit's body size. A bare `markdown()` is drawn at the text view's own, larger default; anything shown beside cards and paragraphs goes through this, so a
+ * list the model wrote is as large as the sentence next to it.
+ */
+export function body(id, text) {
+  return div().w_full().text_size(12.8).child(markdown(id, text));
+}
+
 /** A part of a card: a heading set below the card's title in prominence, over what the agent or the model wrote, at the card's text size. */
 export function cardSection(id, title, text) {
   const t = theme();
@@ -77,7 +85,7 @@ export function cardSection(id, title, text) {
     .w_full()
     .gap(2)
     .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
-    .child(div().w_full().text_size(12.8).child(markdown(id, text)));
+    .child(body(id, text));
 }
 
 export function card(id, { tone, title, children = [] }) {

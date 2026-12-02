@@ -129,8 +129,8 @@ evidence, in place of an implementation. You accept or send it back like any res
 
 ## A task's roles
 
-A task's **Roles** card names the execution strategy and, for each role, the selected profile and what became of it: for example *Active*, *Resting*, *Not started*, *Not required* or
-*Not used (Primary only)*, with the session and **Go to agent** where there is one. A selected profile with no session has started nothing. The cockpit shows no copy of a conversation: read
+A task's **Roles** card names the execution strategy and, for each role, the selected profile and what became of it: for example *Current*, *Active*, *Resting*, *Not started*, *Not required* or
+*Not used (Primary only)*, with **Go to agent** where there is one (session identifiers are under diagnostics). A selected profile with no session has started nothing. *Current* marks the role the workflow belongs to now, the one *Now* names, and claims no process; *Active* is for a current role whose process is live, or whose agent Herdr shows working. Every other role is resting, not started or not needed. The cockpit shows no copy of a conversation: read
 it in the agent's terminal.
 
 **Change … profile** is offered for a Worker, Reviewer or Prover that never started and that the task can still use, while nobody is working on the task (blocked, or waiting for you with no agent live). It records another profile for that
@@ -157,12 +157,31 @@ while it is open, and keeps a name you set.
 A task never shown, such as one started with `aw run`, runs in an isolated Herdr session of its own. Its card has **Open the agent's session** (the same as `aw attach <run-id>`), and its
 agent ends with the work.
 
-## The task context
+## The task screen
 
-A task's **Task context** card shows, on request, the [durable task context](architecture.md#the-durable-task-context). It opens with where the task stands: the semantic revision, the approved
-WHAT and HOW in force and the task as it was given. The later changes and the current work are read when you ask. Everything comes a page at a time, in the pages the task's agents read, so
-nothing is shortened however long the history is, and the card decides nothing. If the task changes while it is open, the card says so; hide it and read it again. Work that changed while you
-read through it is read again from its start.
+A task opens on a short title (the whole task is under **Show the full task**) and three views: **Current**, **Work** and **History**. Nothing here decides anything; every line is the controller's
+own state, worded for a person, and every action is the button it always was.
+
+* **Current** answers four questions. What needs you comes first: a decision, a recovery or a missing profile, each saying what is asked, why, and what it applies to. **Why is the workflow
+  here?** lists the facts that produced the position (for example *WHAT approved*, *Implementation authorized*, *Verification passed*, *Awaiting your approval for the HOW*), taken from the read
+  model, not written by an agent. **Authoritative now** shows the approved WHAT and HOW with their files and whether each is current, stale (its files changed, or the approval no longer
+  applies) or only proposed, with **Read the specification files** or **Read the design files** to open them, then the implementation and the Verification, Review and Proof summaries.
+  Standing findings follow. On Work and History a waiting decision is pointed at, so it is never buried.
+* **Proof** is told in the controller's three stops: *PROOF STILL FAILING*, *PROOF INCONCLUSIVE — REPAIR OPPORTUNITY PENDING* (resume the workflow to give the agent its one opportunity) and
+  *PROOF INCONCLUSIVE — EVIDENCE REQUIRED* (the opportunity was used; evidence is needed, not code). While the agent is still working on a failed or inconclusive proof it reads *Failed* or
+  *Inconclusive* instead.
+* **Work** shows who has the task now, what they may change, the delegation, the roles (see below) and the evidence: implementation, verification checks, Review rounds and the Proof Contract.
+* **History** lists what changed, newest first: task amendments, WHAT and HOW proposals, approvals and invalidations, implementation revisions, verification runs, reviews, proofs, a block and the
+  final ACCEPT. Each entry is marked *Current*, *Stale* or *Pending* where that applies; older entries carry no mark. It shows a few entries and **Show earlier** adds more.
+
+**Show diagnostics** opens, closed by default, the technical identity: ids, hashes, fingerprints, sessions, configuration and read-model metadata, and the **agent context**.
+
+## The agent context
+
+Under diagnostics, **Agent context** shows on request the [durable task context](architecture.md#the-durable-task-context): the pages the task's agents are given and can read back. They are
+written to the agents, so they hold instructions for an agent; the cockpit shows them as a record and not as guidance for you. The page that says where the task stands loads first;
+**Load the changes** and **Load the current work** load the others, and **Load older** or **Show more** the next page of one. Pages are shown whole, so nothing is shortened however long the
+history is. If the task changes while they are open, the card says so; hide it and load it again. Work that changed while you read through it is loaded again from its start.
 
 ## Native prompts
 

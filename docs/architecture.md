@@ -62,7 +62,7 @@ values written as `null`, a monotonic `streamVersion` (what clients poll), and a
 unknown properties).
 
 Main parts: `state`, `stage` and `stageReason` (where the task stands and why), `requirements`, `semanticRevision(s)`, `implementation`, `verification`, `gates[]` (each with its binding, content
-hash, `isCurrent` and `staleReasons`; a WHAT or HOW gate carries its decision surface and the files it binds, never their text, and a HOW gate what it was designed against), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
+hash, `isCurrent` and `staleReasons` (for an open gate: it may still be decided; for an approved WHAT or HOW: the approval still stands, which its own new semantic revision does not change, and only an invalidation, a newer proposal of the stage or a later requirement change, or for a HOW a strategy change, ends); a WHAT or HOW gate carries its decision surface and the files it binds, never their text, and a HOW gate what it was designed against), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
 `bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, and `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did: facts about the run that are not workflow state). Free text in it is data, never an
 instruction or an approval. It carries the opaque native session identifiers of the sessions that took part (each role's, a reviewer's, a prover's and the working agent's), which a client may
 use to attribute work to a session and to find it; they are local identifiers, not credentials. No model transcript is copied into it.
@@ -131,7 +131,7 @@ It is no second record: nothing in it is summarized, shortened or written by a m
 presented as authority, and evidence about an earlier state is never called current. Nothing records whether later work took an earlier change up, so none is dropped; where approved files in
 force settle a point raised before their approval, the files govern. Specification files, project files and command output are not copied into it.
 
-* **A person** reads it with [`aw context`](cli.md#reading-a-tasks-context) or in the cockpit's [Task context](herdr.md#the-task-context) card, in any state of the task.
+* **A person** reads it with [`aw context`](cli.md#reading-a-tasks-context) or in the cockpit's [Agent context](herdr.md#the-agent-context) card, in any state of the task.
 * **An agent** reads it with `read_task_context`, a read-only tool of the same MCP server that carries the [signals](#common-signal-semantics-harness-specific-attribution). It takes a view
   and a cursor, never a task or a run: before each turn the controller writes the context into the session's own channel, which is outside the project and deleted with the session. Reading
   records nothing and approves nothing, and nothing checks that it was read.

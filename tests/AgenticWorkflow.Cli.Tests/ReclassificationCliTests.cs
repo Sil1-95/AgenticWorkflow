@@ -174,6 +174,18 @@ public sealed class ReclassificationCliTests
         Assert.Contains($"HOW {v1}: APPROVED -> INVALIDATED", status);
         Assert.Contains("Implementation: current", status);
         Assert.Contains("Verification: PASSED", status);
+
+        // the text and the read model agree: the approval that stands is current, the invalidated one is not, and neither is judged by the revision its own approval created
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString(), "--json"));
+        var gates = System.Text.Json.JsonDocument.Parse(harness.Out.ToString()).RootElement.GetProperty("gates").EnumerateArray().ToDictionary(g => g.GetProperty("id").GetString()!);
+        var standing = gates[v2.Value.ToString("D")];
+        Assert.Equal("approved", standing.GetProperty("status").GetString());
+        Assert.True(standing.GetProperty("isCurrent").GetBoolean());
+        Assert.Equal(0, standing.GetProperty("staleReasons").GetArrayLength());
+        var invalidated = gates[v1.Value.ToString("D")];
+        Assert.False(invalidated.GetProperty("isCurrent").GetBoolean());
+        Assert.Contains("invalidated", invalidated.GetProperty("staleReasons").EnumerateArray().Select(r => r.GetString()));
     }
 
     [Fact]

@@ -68,7 +68,10 @@ export function approvedProblem(task) {
 /** The latest gate of a stage whose approval still stands. */
 export const approvedGate = (task, stage = "what") => [...(task?.gates ?? [])].reverse().find((g) => g.type === stage && g.status === "approved" && g[stage]) ?? null;
 
-const decisionLine = (d) => `- ${d.choice}\n  \n  Stated in \`${d.artifact}\`${d.section ? `, ${d.section}` : ""}`;
+/** What a file of a proposal is, as the person reads it. */
+export const fileRole = (role) => ROLES[role] ?? String(role ?? "").replace(/_/g, " ");
+
+const decisionLine =(d) => `- ${d.choice}\n  \n  Stated in \`${d.artifact}\`${d.section ? `, ${d.section}` : ""}`;
 
 const fileLine = (a) => `- \`${a.path}\` (${ROLES[a.role] ?? a.role})`;
 

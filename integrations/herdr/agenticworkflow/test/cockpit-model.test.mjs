@@ -150,7 +150,36 @@ test("a selected role that never started is not shown as running", () => {
 
 test("an agent shown in Herdr says what it is doing", () => {
   const agents = [{ role: "primary", state: "idle" }, { role: "worker", state: "working" }, { role: "reviewer", state: "blocked" }];
-  assert.deepEqual(statuses(bound(), agents).slice(0, 3), ["Resting", "Active", "Waiting for you"]);
+  // the Primary holds the work, but its own terminal is idle: it is the current role, not claimed to be running
+  assert.deepEqual(statuses(bound(), agents).slice(0, 3), ["Current", "Active", "Waiting for you"]);
+  assert.deepEqual(statuses(bound({ stage: "review", stageReason: "review_due" }), agents).slice(0, 3), ["Resting", "Active", "Waiting for you"]);
+});
+
+test("the role Now names is the current role in Roles, whichever stage holds the work", () => {
+  const live = { state: "running", operational: { liveness: "live" } };
+  const roles = (t) => Object.fromEntries(rolesOf(t).map((r) => [r.role, r.status]));
+  // implementing: the Primary
+  assert.deepEqual(roles(bound({ ...live, stage: "implement", stageReason: "implementation_owed" })), { primary: "Active", worker: "Not started", reviewer: "Not required", prover: "Not required" });
+  // the Primary is current but nothing is live: Current claims no process
+  assert.equal(roles(bound({ state: "running", operational: { liveness: "not_live" }, stage: "what" })).primary, "Current");
+  // delegated: the Worker holds the work, so the Primary rests
+  const delegated = { ...live, stage: "implement", delegations: [{ isActive: true, brief: "do it" }], roles: bound().roles.map((r) => (r.role === "worker" ? { ...r, materialized: true, session: "w1" } : r)) };
+  assert.deepEqual([roles(bound(delegated)).primary, roles(bound(delegated)).worker], ["Resting", "Active"]);
+  // review: the Reviewer is current (not started yet) and the Worker is not Active any more
+  const reviewing = { ...delegated, delegations: [], executor: "worker", stage: "review", requirements: { ...task().requirements, review: { origin: "human", satisfied: false } } };
+  const during = roles(bound(reviewing));
+  assert.equal(during.reviewer, "Current · not started");
+  assert.equal(during.worker, "Resting");
+  assert.equal(during.primary, "Resting");
+  // the Reviewer's session is live and it is the one at work
+  const started = { ...reviewing, roles: reviewing.roles.map((r) => (r.role === "reviewer" ? { ...r, materialized: true, session: "r1" } : r)) };
+  assert.deepEqual([roles(bound(started)).reviewer, roles(bound(started)).worker], ["Active", "Resting"]);
+  // proof
+  const proving = { ...started, stage: "prove", requirements: { ...task().requirements, review: { origin: "human", satisfied: true }, prove: { origin: "human", satisfied: false } }, roles: started.roles.map((r) => (r.role === "prover" ? { ...r, materialized: true, session: "p1" } : r)) };
+  assert.deepEqual(["reviewer", "prover"].map((r) => roles(bound(proving))[r]), ["Resting", "Active"]);
+  // waiting for the person, or finished: nobody is current
+  assert.equal(roles(bound({ state: "awaiting_human", operational: { liveness: "not_live" }, stage: "what", pendingRequest: { kind: "what_approval" } })).primary, "Resting");
+  assert.equal(roles(bound({ state: "completed" })).primary, "Finished");
 });
 
 test("the task shows its execution strategy by name", () => {

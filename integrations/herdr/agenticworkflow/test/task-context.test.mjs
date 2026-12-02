@@ -83,7 +83,7 @@ test("a history of many pages is read a page at a time, every change once and in
 
   await readContextPage(client, context, "history");
   assert.equal(pageSections(context, HISTORY).length, 1);
-  assert.equal(readLabel(context, HISTORY), "Read more");
+  assert.equal(readLabel(context, HISTORY), "Load older");
 
   await readWhole(client, context, HISTORY);
 

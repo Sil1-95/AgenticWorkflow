@@ -416,6 +416,172 @@ public sealed class TaskReadModelTests
         Assert.Equal(WorkflowState.Completed, Project(h).State);
     }
 
+    // ---- an approved WHAT/HOW stays current after its own approval ---------------------------------------------------
+
+    private static GateView ViewOf(DirectHarness h, GateType type) => Project(h).Gates.Single(g => g.Type == type);
+
+    private static void AssertStanding(DirectHarness h, params GateType[] types)
+    {
+        foreach (var type in types)
+        {
+            var view = ViewOf(h, type);
+
+            Assert.Equal(GateStatus.Approved, view.Status);
+            Assert.True(view.IsCurrent, $"{type} approval was reported not current: {string.Join(", ", view.StaleReasons)}");
+            Assert.Empty(view.StaleReasons);
+            Assert.Null(view.Invalidation);
+        }
+    }
+
+    [Fact]
+    public async Task A_normally_approved_what_stays_current_although_its_approval_advanced_the_semantic_revision()
+    {
+        var h = await DirectHarness.CreateAsync(whatRequired: true);
+        var proposed = h.Snapshot.Task.CurrentSemanticRevision.Ordinal;
+        await Approve(h, GateType.What, true);
+
+        var view = ViewOf(h, GateType.What);
+
+        Assert.True(h.Snapshot.Task.CurrentSemanticRevision.Ordinal > proposed);
+        Assert.True(view.Binding.SemanticOrdinal < Project(h).SemanticRevision.Ordinal);
+        AssertStanding(h, GateType.What);
+        Assert.True(h.Snapshot.Task.IsCurrent(h.Snapshot.Task.Gates.Single()));
+    }
+
+    [Fact]
+    public async Task A_normally_approved_how_stays_current_and_so_does_the_what_it_was_designed_against()
+    {
+        var h = await DirectHarness.CreateAsync(whatRequired: true, howRequired: true);
+        await Approve(h, GateType.What, true);
+        await Approve(h, GateType.How, true);
+
+        AssertStanding(h, GateType.What, GateType.How);
+    }
+
+    [Fact]
+    public async Task What_and_how_stay_current_through_implementation_verification_review_proof_and_the_accept_gate()
+    {
+        var h = await VerifiedAsync(whatRequired: true, howRequired: true, reviewRequired: true, reviewer: "reviewer-profile", proveRequired: true, prover: "prover-profile");
+        AssertStanding(h, GateType.What, GateType.How);
+
+        await Review(h, Passing());
+        AssertStanding(h, GateType.What, GateType.How);
+
+        await Prove(h, ProofVerdict.Pass);
+        AssertStanding(h, GateType.What, GateType.How);
+
+        await Do(h, s => h.Service.OpenAcceptGateAsync(s));
+        AssertStanding(h, GateType.What, GateType.How);
+        Assert.True(Project(h).PendingRequest!.IsCurrent);
+    }
+
+    [Fact]
+    public async Task Human_feedback_at_the_accept_gate_is_not_an_amendment_of_the_approved_what_and_how()
+    {
+        var h = await VerifiedAsync(whatRequired: true, howRequired: true);
+        await Do(h, s => h.Service.OpenAcceptGateAsync(s));
+        var gateId = h.Snapshot.Task.PendingGate!.Id;
+        await Do(h, s => h.Service.RequestChangesAsync(s, gateId, "Also rename the doc comments."));
+
+        AssertStanding(h, GateType.What, GateType.How);
+        Assert.False(Project(h).Gates.Single(g => g.Type == GateType.Accept).IsCurrent);   // the closed accept gate is history
+    }
+
+    [Fact]
+    public async Task A_later_requirement_change_makes_the_approved_what_and_how_stale()
+    {
+        var h = await VerifiedAsync(whatRequired: true, howRequired: true);
+        await Do(h, s => h.Service.CreateSemanticRevisionAsync(s, SemanticChangeKind.RequirementChange, "The scope moved."));
+
+        foreach (var type in new[] { GateType.What, GateType.How })
+        {
+            var view = ViewOf(h, type);
+
+            Assert.Equal(GateStatus.Approved, view.Status);
+            Assert.False(view.IsCurrent);
+            Assert.Equal([GateStaleReason.SemanticRevisionSuperseded], view.StaleReasons);
+        }
+    }
+
+    [Fact]
+    public async Task A_later_strategy_change_makes_only_the_approved_how_stale()
+    {
+        var h = await VerifiedAsync(whatRequired: true, howRequired: true);
+        await Do(h, s => h.Service.CreateSemanticRevisionAsync(s, SemanticChangeKind.StrategyChange, "A different approach."));
+
+        AssertStanding(h, GateType.What);
+        var how = ViewOf(h, GateType.How);
+        Assert.False(how.IsCurrent);
+        Assert.Equal([GateStaleReason.SemanticRevisionSuperseded], how.StaleReasons);
+    }
+
+    [Fact]
+    public async Task A_reclassification_makes_the_approved_what_and_how_stale_with_the_invalidation_named()
+    {
+        var h = await VerifiedAsync(whatRequired: true, howRequired: true);
+        await Do(h, s => h.Service.ReclassifyAsync(s, h.Service.NewReclassificationId(), ReclassificationStage.What, "The API is also used by plugins.", "Scope is wider than approved.", 2, "session-1", FingerprintA, provisionalWork: true));
+
+        foreach (var type in new[] { GateType.What, GateType.How })
+        {
+            var view = ViewOf(h, type);
+
+            Assert.Equal(GateStatus.Invalidated, view.Status);
+            Assert.False(view.IsCurrent);
+            Assert.Contains(GateStaleReason.Invalidated, view.StaleReasons);
+            Assert.NotNull(view.Invalidation);
+        }
+    }
+
+    [Fact]
+    public async Task A_newer_what_proposal_replaces_the_approved_how_and_the_what_it_was_designed_against()
+    {
+        var h = await DirectHarness.CreateAsync(whatRequired: true, howRequired: true);
+        await Approve(h, GateType.What, true);
+        await Approve(h, GateType.How, true);
+        await Do(h, s => h.Service.ReclassifyAsync(s, h.Service.NewReclassificationId(), ReclassificationStage.What, "New evidence.", "The requirement is wider.", 2, "session-1", FingerprintA, provisionalWork: false));
+        await Do(h, s => h.Service.OpenWhatGateAsync(s, h.Service.NewGateId(), What()));
+
+        var model = Project(h);
+
+        Assert.All(model.Gates.Where(g => g.Decision is not null), g => Assert.False(g.IsCurrent));
+        Assert.True(model.Gates.Last().IsCurrent);   // the newer proposal is the one that is decidable now
+        Assert.Equal(GateType.What, model.Gates.Last().Type);
+    }
+
+    [Fact]
+    public async Task Every_gate_view_agrees_with_the_controllers_predicate_and_its_status_in_each_state()
+    {
+        var h = await DirectHarness.CreateAsync(whatRequired: true, howRequired: true, reviewRequired: true, reviewerProfile: "reviewer-profile");
+
+        void Check()
+        {
+            var task = h.Snapshot.Task;
+
+            foreach (var (gate, view) in task.Gates.Zip(Project(h).Gates))
+            {
+                Assert.Equal(task.IsCurrent(gate), view.IsCurrent);
+                Assert.Equal(view.IsCurrent, view.StaleReasons.Count == 0);
+
+                if (gate.Type is GateType.What or GateType.How && view.Status == GateStatus.Approved)
+                    Assert.True(view.IsCurrent);
+            }
+        }
+
+        Check();
+        await Approve(h, GateType.What, true);
+        Check();
+        await Approve(h, GateType.How, true);
+        Check();
+        await Implement(h);
+        Check();
+        await Verify(h);
+        Check();
+        await Review(h, Passing());
+        Check();
+        await Do(h, s => h.Service.OpenAcceptGateAsync(s));
+        Check();
+    }
+
     // ---- agreement with the controller's own predicates -------------------------------------------------------------
 
     [Fact]

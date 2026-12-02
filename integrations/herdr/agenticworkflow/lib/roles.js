@@ -4,6 +4,7 @@
 // infers that a selected role will run.
 
 import { canChangeProfile, needsProfile } from "./commands.js";
+import { assignmentOf } from "./supervision.js";
 import { ROLES, describeProfile, roleLabel, shortId } from "./text.js";
 
 const FINISHED = new Set(["completed", "cancelled", "failed"]);
@@ -26,13 +27,21 @@ const stageRequired = (task, role) => {
 /** The role whose agent the task's work is with now. */
 const executorOf = (task) => (task.executor === "worker" ? "worker" : "primary");
 
+/**
+ * "Current" is the role the workflow belongs to now: the one `Now` names on Current. It claims no process. "Active" is stronger and kept for a live process: the controller's own
+ * liveness for the current role, or an agent terminal Herdr shows working. Every other role is at rest, never started, or not needed.
+ */
 function statusOf(task, role, { selected, materialized, started, agents }) {
   if (agents.some((a) => a.state === "blocked")) return status("Waiting for you", "attention");
   if (agents.some((a) => a.state === "working")) return status("Active", "working");
-  if (agents.length) return status("Resting", "muted");
   const finished = FINISHED.has(task.state);
+  const now = finished ? null : assignmentOf(task).role;
+  const live = task.state === "running" && task.operational?.liveness === "live";
+  if (now === role) return live && materialized && !agents.length ?status("Active", "working") : status(materialized || !selected ? "Current" : "Current · not started", "working");
+  if (agents.length) return status("Resting", "muted");
   if (materialized) {
-    const running = task.state === "running" && task.operational?.liveness === "live" && executorOf(task) === role;
+    // The model names no holder (a stage it does not describe): the live executor is the one at work.
+    const running = live && !now && executorOf(task) === role;
     if (finished) return started ? status("Finished", "muted") : status("Never started", "muted");
     if (running) return status("Active", "working");
     return started ? status("Resting", "muted") : status("Not started", "muted");
