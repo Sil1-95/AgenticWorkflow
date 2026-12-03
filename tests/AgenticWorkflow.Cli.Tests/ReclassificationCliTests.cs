@@ -148,8 +148,8 @@ public sealed class ReclassificationCliTests
 
         var exit = await harness.RunAsync("approve", runId.ToString(), "--gate", v2.ToString());
 
-        Assert.Equal(0, exit);
-        Assert.Contains("COMPLETED", harness.Out.ToString());
+        Assert.Equal(17, exit);
+        Assert.Contains("ACCEPT", harness.Out.ToString());
         Assert.Single(harness.Factory.Runtime.StartRequests);   // one native conversation throughout
         var prompt = harness.Factory.Runtime.Prompts[^1];
         Assert.StartsWith("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
@@ -159,7 +159,7 @@ public sealed class ReclassificationCliTests
         Assert.Contains("Adapt it", prompt);
 
         var task = await LoadAsync(harness, runId);
-        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
         Assert.Equal(GateStatus.Invalidated, task.StatusOf(task.Gates.First(g => g.Id == v1)));
         Assert.Equal(GateStatus.Approved, task.StatusOf(task.Gates.First(g => g.Id == v2)));
         Assert.True(task.HasCurrentJudgeableVerification);

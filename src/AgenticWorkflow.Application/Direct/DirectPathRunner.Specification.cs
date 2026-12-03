@@ -216,7 +216,7 @@ public sealed partial class DirectPathRunner
                 if (what is not null && WhatSets.Differences(what, documents) is { Count: > 0 } drift)
                     throw new CandidateRejectedException($"the approved WHAT's files no longer say what was approved ({string.Join(", ", drift)}).");
 
-                var candidate = HowSets.Compose(layout, basis, what, documents, signal.BaseDesigns);
+                var candidate = HowSets.Compose(layout, basis, documents, signal.BaseDesigns);
 
                 return (candidate.Set, candidate.Documents);
             },

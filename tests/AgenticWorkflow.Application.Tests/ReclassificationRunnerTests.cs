@@ -347,9 +347,9 @@ public sealed class ReclassificationRunnerTests
 
         var done = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, done.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, done.Status);
         var task = await rig.LoadAsync();
-        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);   // the approved specifications are finalized only after a person accepts
         var implementation = Assert.Single(task.ImplementationRevisions);
         Assert.Equal(task.CurrentSemanticRevisionId, implementation.SemanticRevisionId);   // fresh, bound to the revision that includes the approval
         Assert.True(task.HasCurrentJudgeableVerification);

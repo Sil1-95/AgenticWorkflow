@@ -114,7 +114,7 @@ public sealed class HowStageTests
         Assert.Equal(GateType.How, gate.Type);
         Assert.Equal(task.ApprovedWhatBasis, gate.How!.Artifacts.Basis.What);
         Assert.Equal(gate.SemanticRevisionId, gate.How.Artifacts.Basis.Intent);
-        Assert.Equal(HowFixtures.Design, gate.How.Artifacts.Design.Path);
+        Assert.Equal(HowFixtures.Design, gate.How.Artifacts.Designs.Single().Path);
         Assert.Equal(HowFixtures.DefaultChoice, Assert.Single(gate.How.Surface.Decisions).Choice);
         Assert.Equal(1, gate.How.Turn);
         Assert.Equal(task.CurrentSemanticRevisionId, gate.SemanticRevisionId);   // the revision that includes the approved WHAT
@@ -374,7 +374,7 @@ public sealed class HowStageTests
         await withheld.RunAsync();
 
         var requiredPrompt = required.H.Runtime.Sends[^1].Prompt;
-        Assert.Contains($"{WhatFixtures.Change}/design.md", requiredPrompt, StringComparison.Ordinal);
+        Assert.Contains($"{WhatFixtures.Change}/specs/<capability>/design.md", requiredPrompt, StringComparison.Ordinal);
         Assert.Contains(AgentHowSignal.ToolName, requiredPrompt, StringComparison.Ordinal);
 
         var optionalPrompt = optional.H.Runtime.Sends[0].Prompt;
@@ -516,7 +516,7 @@ public sealed class HowStageTests
         var prompt = rig.PromptOf(result);
         Assert.StartsWith("The human requested changes to the HOW proposal:", prompt, StringComparison.Ordinal);
         Assert.Contains("Prefer a hard rename; no alias.", prompt, StringComparison.Ordinal);
-        Assert.Contains($"Revise the design in `{WhatFixtures.Change}/design.md`", prompt, StringComparison.Ordinal);
+        Assert.Contains($"Revise the capability designs under `{WhatFixtures.Change}/specs/<capability>/design.md`", prompt, StringComparison.Ordinal);
         Assert.Contains("Do not implement yet.", prompt, StringComparison.Ordinal);
         Assert.Contains("The approved WHAT in force:", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("Rename the public method", prompt, StringComparison.Ordinal);
@@ -549,14 +549,14 @@ public sealed class HowStageTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var done = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, done.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, done.Status);
         var final = await rig.LoadAsync();
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatApproval, SemanticChangeKind.HumanHowChanges, SemanticChangeKind.HumanHowApproval],
             final.SemanticRevisions.Select(r => r.Kind).ToArray());
         Assert.Equal(final.CurrentSemanticRevisionId, final.CurrentImplementationRevision!.SemanticRevisionId);
         Assert.Equal(3, rig.Events<GateDecided>());
-        Assert.Equal(3, rig.Events<GateOpened>());
+        Assert.Equal(4, rig.Events<GateOpened>());   // the ACCEPT gate too: finalizing the approved specifications needs the person's ACCEPT
     }
 
     // ---- WHAT before HOW ---------------------------------------------------------------------------------------------------------
@@ -579,7 +579,7 @@ public sealed class HowStageTests
         Assert.Equal(DirectRunStatus.AwaitingHow, next.Status);
         var prompt = rig.PromptOf(next);
         Assert.Contains("The WHAT is approved. HOW approval is still required: do not implement yet.", prompt, StringComparison.Ordinal);
-        Assert.Contains($"{WhatFixtures.Change}/design.md", prompt, StringComparison.Ordinal);
+        Assert.Contains($"{WhatFixtures.Change}/specs/<capability>/design.md", prompt, StringComparison.Ordinal);
         Assert.Empty((await rig.LoadAsync()).ImplementationRevisions);
     }
 
@@ -592,7 +592,7 @@ public sealed class HowStageTests
 
         var done = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, done.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, done.Status);
         var final = await rig.LoadAsync();
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatApproval, SemanticChangeKind.HumanHowApproval],
@@ -604,7 +604,7 @@ public sealed class HowStageTests
     // ---- a task without the stage ------------------------------------------------------------------------------------------------
 
     [Theory]
-    [InlineData(AcceptanceRequirement.NotRequired, DirectRunStatus.Completed)]
+    [InlineData(AcceptanceRequirement.NotRequired, DirectRunStatus.AwaitingAcceptance)]
     [InlineData(AcceptanceRequirement.HumanRequired, DirectRunStatus.AwaitingAcceptance)]
     public async Task After_approval_verified_work_ends_as_conditional_acceptance_says(AcceptanceRequirement acceptance, DirectRunStatus expected)
     {
@@ -616,8 +616,10 @@ public sealed class HowStageTests
 
         Assert.Equal(expected, result.Status);
         var task = await rig.LoadAsync();
-        Assert.Equal(acceptance == AcceptanceRequirement.HumanRequired, task.PendingGate is { Type: GateType.Accept });
-        Assert.Equal(acceptance == AcceptanceRequirement.NotRequired, task.WorkflowState == WorkflowState.Completed);
+        Assert.True(task.PendingGate is { Type: GateType.Accept });   // an approved design is finalized into the specifications, which only a person's ACCEPT authorizes
+        Assert.Equal(acceptance == AcceptanceRequirement.NotRequired, task.IsAcceptanceEscalated);
+        Assert.Equal(acceptance, task.Acceptance);   // the configured acceptance is never rewritten
+        Assert.NotEqual(WorkflowState.Completed, task.WorkflowState);
     }
 
     [Fact]
@@ -747,11 +749,11 @@ public sealed class HowStageTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var retried = await rig.RetryAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, retried.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, retried.Status);
         Assert.Equal(AgentContinuationKind.ResumedNative, retried.Continuation!.Kind);
         Assert.Equal(2, rig.Events<GateDecided>());
         Assert.Equal(2, rig.Events<SemanticRevisionCreated>());
-        Assert.Equal(2, rig.Events<GateOpened>());
+        Assert.Equal(3, rig.Events<GateOpened>());   // WHAT, HOW and the ACCEPT gate
         var prompt = rig.H.Runtime.Sends[^1].Prompt;
         Assert.Contains("The HOW proposal was approved.", prompt, StringComparison.Ordinal);
         Assert.Contains(gate.How.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);

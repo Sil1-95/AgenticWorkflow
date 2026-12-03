@@ -56,6 +56,9 @@ internal sealed class AnswerCommand(CliServices services)
         var tasks = await store.OpenExistingAsync(runId, cancellationToken).ConfigureAwait(false);
         var clarifications = new ClarificationService(tasks, services.SpecificationDocuments);
 
+        // An interrupted finalization of this workspace is completed first: nothing proceeds against specifications that are not authoritative.
+        await services.FinalizationFor(store).RecoverAsync(ContinuationPreflight.LoadTrustedSettings(services, store, runId).Workspace, cancellationToken).ConfigureAwait(false);
+
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         // Is this the run's open, current question? (Reads only; the same check is made again atomically when the answer is recorded.)
         await clarifications.RequireAnswerableAsync(runId, questionId, cancellationToken).ConfigureAwait(false);

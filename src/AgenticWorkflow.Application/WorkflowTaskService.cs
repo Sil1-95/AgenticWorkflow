@@ -215,7 +215,7 @@ public sealed class WorkflowTaskService
             basis,
             (stream, at) =>
             {
-                if (stream.State.Acceptance != AcceptanceRequirement.NotRequired)
+                if (stream.State.EffectiveAcceptance != AcceptanceRequirement.NotRequired)
                     throw new AcceptanceRequiredException(stream.State.Id);
 
                 var eligibility = DirectPathCompletion.Evaluate(stream.State);
@@ -259,6 +259,32 @@ public sealed class WorkflowTaskService
                 stream.AcceptGate(gateId, at);
             },
             cancellationToken);
+
+    /// <summary>
+    /// The human's ACCEPT, recorded alone: the same checks as <see cref="AcceptGateAsync"/>, but the task is not completed. It stays RUNNING, accepted, while the caller finalizes
+    /// the accepted result, and <see cref="CompleteAcceptedAsync"/> then completes it. Nothing but that completion can be recorded after this.
+    /// </summary>
+    public Task<TaskChange> AuthorizeAcceptanceAsync(
+        TaskSnapshot basis,
+        GateId gateId,
+        CancellationToken cancellationToken = default)
+        => MutateAsync(
+            basis,
+            (stream, at) =>
+            {
+                RequirePendingGate(stream.State, gateId);
+
+                var eligibility = DirectPathCompletion.Evaluate(stream.State);
+                if (!eligibility.IsEligible)
+                    throw new CompletionNotEligibleException(stream.State.Id, eligibility);
+
+                stream.AuthorizeAcceptance(gateId, at);
+            },
+            cancellationToken);
+
+    /// <summary>Completes a task whose ACCEPT was recorded with <see cref="AuthorizeAcceptanceAsync"/>, once its accepted result is finalized.</summary>
+    public Task<TaskChange> CompleteAcceptedAsync(TaskSnapshot basis, CancellationToken cancellationToken = default)
+        => MutateAsync(basis, (stream, at) => stream.CompleteAccepted(at), cancellationToken);
 
     /// <summary>
     /// The human's REQUEST CHANGES at <paramref name="gateId"/>: the gate is closed as not approved (it can never be accepted later), the task

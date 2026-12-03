@@ -192,17 +192,19 @@ public sealed class HowArtifactTests
     {
         var what = WhatSets.Compose(WhatFixtures.Layout, documents, whatBases).Set;
 
-        return HowSets.Compose(WhatFixtures.Layout, Basis(what), what, documents, baseDesigns).Set;
+        return HowSets.Compose(WhatFixtures.Layout, Basis(what), documents, baseDesigns).Set;
     }
 
     [Fact]
-    public void The_set_is_the_changes_design_and_the_design_beside_each_current_specification_of_the_WHAT()
+    public void The_set_is_the_capability_design_and_the_current_design_of_that_capability_it_was_made_against()
     {
         var set = Compose(Tree(), [WhatFixtures.CurrentSpec]);
 
         Assert.Equal(new[] { HowFixtures.CurrentDesign, Design }.Order(StringComparer.Ordinal), set.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
-        Assert.Equal(Design, set.Design.Path);
+        Assert.Equal(Design, set.Designs.Single().Path);
         Assert.Equal([HowFixtures.CurrentDesign], set.Base.Select(a => a.Path));
+        Assert.Equal("greeting", Assert.Single(set.Targets).Capability);
+        Assert.Empty(set.Dependencies);
     }
 
     [Fact]
@@ -218,8 +220,8 @@ public sealed class HowArtifactTests
     [Fact]
     public void A_design_that_builds_on_no_current_design_is_the_change_design_alone()
     {
-        Assert.Equal([Design], Compose(Tree(), []).Artifacts.Select(a => a.Path));                                       // a new capability
-        Assert.Equal([Design], Compose([.. Tree().Where(d => d.Path != HowFixtures.CurrentDesign)], [WhatFixtures.CurrentSpec]).Artifacts.Select(a => a.Path));   // no design beside the base
+        Assert.Equal([Design], Compose([.. Tree().Where(d => d.Path != HowFixtures.CurrentDesign)], []).Artifacts.Select(a => a.Path));                          // a new design
+        Assert.Equal([Design], Compose([.. Tree().Where(d => d.Path != HowFixtures.CurrentDesign)], [WhatFixtures.CurrentSpec]).Artifacts.Select(a => a.Path));   // no current design to bind
     }
 
     [Theory]
@@ -255,7 +257,7 @@ public sealed class HowArtifactTests
         var basis = Basis(what);
         var approved = basis.What!;
 
-        HowArtifactSet Against(HowBasis against) => HowSets.Compose(WhatFixtures.Layout, against, against.What is null ? null : what, documents, []).Set;
+        HowArtifactSet Against(HowBasis against) => HowSets.Compose(WhatFixtures.Layout, against, documents, []).Set;
 
         Assert.Equal(Against(basis).Identity, Against(basis).Identity);
         Assert.NotEqual(Against(basis).Identity, Against(new HowBasis(new SemanticRevisionId(Guid.NewGuid()), approved)).Identity);
@@ -374,7 +376,7 @@ public sealed class HowArtifactTests
         Assert.True(result.Status == DirectRunStatus.AwaitingHow, result.Reason);
         Assert.Contains("changed while the proposal was being read", rig.Prompt(3), StringComparison.Ordinal);
         var gate = await rig.PendingAsync();
-        Assert.Equal(Digest(rig.H.Workspace.Files[Design]), gate.How!.Artifacts.Design.BytesDigest);
+        Assert.Equal(Digest(rig.H.Workspace.Files[Design]), gate.How!.Artifacts.Designs.Single().BytesDigest);
         Assert.Equal(2, gate.How.Turn);   // the second turn of the resumed session, not the first proposal
     }
 
@@ -402,7 +404,7 @@ public sealed class HowArtifactTests
     public async Task Approval_is_refused_when_the_preserved_design_is_missing_or_altered(bool altered)
     {
         var rig = await ProposedAsync();
-        var digest = (await rig.PendingAsync()).How!.Artifacts.Design.BytesDigest;
+        var digest = (await rig.PendingAsync()).How!.Artifacts.Designs.Single().BytesDigest;
 
         if (altered)
             rig.H.Snapshots.Kept[digest] = "other"u8.ToArray();
@@ -494,7 +496,7 @@ public sealed class HowArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Equal(approved, (await rig.LoadAsync()).ApprovedHow);
     }
 
@@ -549,7 +551,7 @@ public sealed class HowArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Equal(
             [AgentSessionPurpose.Primary, AgentSessionPurpose.Worker, AgentSessionPurpose.Review, AgentSessionPurpose.Prove],
             rig.H.Runtime.Starts.Select(s => s.Purpose).ToArray());
@@ -571,7 +573,7 @@ public sealed class HowArtifactTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.All(rig.H.Runtime.Sends, send =>
         {
             Assert.DoesNotContain("answers case", send.Prompt, StringComparison.Ordinal);
@@ -807,7 +809,7 @@ public sealed class HowArtifactTests
         Assert.True(result.Status == DirectRunStatus.AwaitingHow, result.Reason);
         var next = (await rig.PendingAsync()).How!;
         Assert.NotEqual(offered.Artifacts.Identity, next.Artifacts.Identity);
-        Assert.Equal(Digest(rig.H.Workspace.Files[Design]), next.Artifacts.Design.BytesDigest);
+        Assert.Equal(Digest(rig.H.Workspace.Files[Design]), next.Artifacts.Designs.Single().BytesDigest);
         await rig.ApproveHowAsync();
     }
 
@@ -873,7 +875,7 @@ public sealed class HowArtifactTests
 
         var result = await RecoverAsync(rig);
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Null(rig.H.UnjudgedTurns.Kept);
         AssertAnchored(rig.H.Runtime.Sends[^1].Prompt, await rig.LoadAsync());
     }

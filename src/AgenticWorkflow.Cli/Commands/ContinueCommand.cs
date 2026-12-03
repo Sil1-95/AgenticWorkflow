@@ -63,6 +63,10 @@ internal sealed class ContinueCommand(CliServices services)
             : await recovery.InspectAsync(runId, cancellationToken).ConfigureAwait(false);
 
         var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
+
+        // An interrupted finalization of this workspace is completed first: nothing proceeds against specifications that are not authoritative.
+        await services.FinalizationFor(store).RecoverAsync(settings.Workspace, cancellationToken).ConfigureAwait(false);
+
         var layout = settings.Specification?.InForceFor(snapshot.Task);
         var current = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, cancellationToken).ConfigureAwait(false);
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);

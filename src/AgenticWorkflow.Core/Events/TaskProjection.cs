@@ -81,6 +81,10 @@ internal static class TaskProjection
         if (current.IsTerminal)
             throw new TaskTerminatedException(current.Id, current.WorkflowState);
 
+        // The human's acceptance stands: until the controller completes the task nothing else is recorded, so no later decision can revoke it.
+        if (current.AcceptedPendingCompletion is { } accepted && envelope.Payload is not WorkflowStateChanged { To: WorkflowState.Completed })
+            throw new InvalidWorkflowTransitionException($"The human accepted gate {accepted.Id}; only the completion of the task can follow, so '{envelope.Payload.GetType().Name}' is not recorded.");
+
         var next = envelope.Payload switch
         {
             TaskCreated => throw new InvalidEventHistoryException(
@@ -133,11 +137,14 @@ internal static class TaskProjection
 
         // A task that needs no acceptance is completed by the controller, and only over current passing verification: the same evidence a gate would
         // have bound. A task that requires acceptance completes only through its accepted gate (GateDecided), never by a plain state change.
-        if (e.To == WorkflowState.Completed && current.Acceptance == AcceptanceRequirement.HumanRequired)
+        if (e.To == WorkflowState.Completed && current.AcceptedPendingCompletion is not null)
+            return current with { WorkflowState = WorkflowState.Completed, StateReason = e.Reason };
+
+        if (e.To == WorkflowState.Completed && current.EffectiveAcceptance == AcceptanceRequirement.HumanRequired)
             throw new InvalidWorkflowTransitionException(
                 "A task that requires acceptance completes only through an accepted gate, not by a plain state change.");
 
-        if (e.To == WorkflowState.Completed && current.Acceptance == AcceptanceRequirement.NotRequired)
+        if (e.To == WorkflowState.Completed && current.EffectiveAcceptance == AcceptanceRequirement.NotRequired)
         {
             if (current.WorkflowState != WorkflowState.Running)
                 throw new InvalidWorkflowTransitionException($"A task completes without acceptance only from RUNNING (the task is {current.WorkflowState}).");
@@ -697,7 +704,7 @@ internal static class TaskProjection
             return ApplyHowGateOpened(current, envelope, gate);
 
         // No acceptance required means no ACCEPT gate: one is never synthesized for such a task.
-        if (current.Acceptance != AcceptanceRequirement.HumanRequired)
+        if (current.EffectiveAcceptance != AcceptanceRequirement.HumanRequired)
             throw new InvalidGateException($"Task {current.Id} does not require acceptance; it has no ACCEPT gate.");
 
         // The gate binds exactly the state that exists now, so it can only describe what was really verified.
@@ -719,7 +726,7 @@ internal static class TaskProjection
             throw new InvalidRevisionReferenceException(
                 $"Gate {gate.Id} binds verification run {gate.VerificationRunId}, which is not the current verification of implementation revision {implementation.Id}.");
 
-        if (!verification.AllowsJudgement(current.Acceptance))
+        if (!verification.AllowsJudgement(current.EffectiveAcceptance))
             throw new InvalidGateException($"Gate {gate.Id} cannot open over verification run {verification.Id}: it did not pass.");
 
         // the human is asked to accept only what the independent reviewer passed. A REVIEW pass is never the ACCEPT; it is the precondition for asking.
@@ -827,7 +834,7 @@ internal static class TaskProjection
     }
 
     /// <summary>What an accepted ACCEPT gate says it completed. The evidence is named as it stands: a result no check could verify is accepted, never said to have passed.</summary>
-    private static string AcceptedReason(WorkflowTask current, Gate gate)
+    internal static string AcceptedReason(WorkflowTask current, Gate gate)
     {
         var verification = current.Verifications.First(v => v.Id == gate.VerificationRunId);
         var accepted = $"Accepted by the human at gate {gate.Id}:";
@@ -911,10 +918,11 @@ internal static class TaskProjection
                     throw new StaleGateException(
                         $"Gate {gate.Id} no longer describes the task (its semantic revision, implementation revision or verification is not current); it cannot be accepted.");
 
+                // The acceptance is the human's decision and completes nothing: the accepted result is finalized, and the controller then records the completion.
                 return decided with
                 {
-                    WorkflowState = WorkflowState.Completed,
-                    StateReason = AcceptedReason(current, gate),
+                    WorkflowState = WorkflowState.Running,
+                    StateReason = $"Accepted by the human at gate {gate.Id}; the accepted result is finalized before the task completes.",
                 };
 
             case GateAction.Answer:

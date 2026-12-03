@@ -80,7 +80,7 @@ public sealed class HowService
 
         var offered = gate.How!.Artifacts;
         var currency = await SpecificationCurrency
-            .ObserveAsync(_specifications, workspacePath, offered, task.ApprovedWhat?.Artifacts, cancellationToken)
+            .ObserveAsync(_specifications, workspacePath, offered, cancellationToken)
             .ConfigureAwait(false);
 
         OfferedFilesRequirement.RequireCurrent(gate, "HOW", currency, GateRefusal.HowChanged);

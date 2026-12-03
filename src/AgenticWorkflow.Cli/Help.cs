@@ -35,7 +35,7 @@ internal static class Help
           aw status <run-id> [--json]
           aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]
           aw context <run-id> [--history [--after <revision>] | --json]
-          aw accept <run-id> [--gate <gate-id>]
+          aw accept <run-id> [--gate <gate-id>] [--finalization <fingerprint>]
           aw approve <run-id> --gate <gate-id> [--interactive | --non-interactive]
           aw request-changes <run-id> --feedback "<what to change>" [--gate <gate-id>] [--interactive | --non-interactive]
           aw answer <run-id> --question <question-id> --text "<your answer>" [--interactive | --non-interactive]
@@ -59,7 +59,7 @@ internal static class Help
           status           Replay a run's durable event stream and show its state and pending gate (works from any later process).
           spec             Read the WHAT or HOW a run proposed: its decisions and files, and their content exactly as offered ('spec show'). Read-only.
           context          Read the durable context of a run's task: the task as given, every later change of it, and what is approved. Read-only.
-          accept           ACCEPT the result at the run's gate (acceptance human only); the run completes. No agent or model is involved.
+          accept           ACCEPT the result at the run's gate (acceptance human only); the run completes. A change-based task first has its accepted WHAT and HOW promoted into the current specifications and its change archived (status shows what; --finalization binds to it). No agent or model is involved.
           approve          APPROVE the agent's WHAT proposal (the requirements) or HOW proposal (the design); the agent then continues in its own conversation. Completes nothing.
           request-changes  Do not accept / approve: close the gate, give feedback, and continue the work in the agent's own native conversation (resumed when possible).
           continue         Retry the work a runtime failure blocked (the task's first attempt, or what followed your decision). No new decision, no new revision.
@@ -146,11 +146,11 @@ internal static class Help
         workspace changed during its session the run is BLOCKED and nothing is absorbed. PROVE is independent of WHAT, HOW and REVIEW, requires none of them and implies none. The agent may also
         request PROVE itself by submitting a contract; it can never remove the requirement.
 
-        --require how makes the HOW (design) stage mandatory: the agent writes the design as this run's change file (openspec/changes/aw-<run id>/design.md) and proposes
-        it with the technical decisions that are yours, naming the current designs it builds on (openspec/specs/<capability>/design.md). You approve those files with
-        'aw approve' (exit 22 when it is waiting; a HOW stage violation is exit 23; 'aw spec show' reads them). It requires no WHAT. --require what,how requires both,
-        WHAT first: the design is only written once the WHAT is approved, it is bound to that approval, and the current design beside each current specification of the
-        WHAT takes part without being named. Without --require how the agent may still report that a person must approve the design, but only for a consequential one
+        --require how makes the HOW (design) stage mandatory: the agent writes the design as one file per capability it changes the design of
+        (openspec/changes/aw-<run id>/specs/<capability>/design.md; a change-level design.md is not a HOW) and proposes them together with the technical decisions that are yours.
+        The current design of each such capability is bound automatically; further current designs it only reads may be declared as dependencies and are never changed. You
+        approve those files with 'aw approve' (exit 22 when it is waiting; a HOW stage violation is exit 23; 'aw spec show' reads them). It requires no WHAT. --require
+        what,how requires both, WHAT first: the design is only written once the WHAT is approved and it is bound to that approval; not every capability of the WHAT needs a design change. Without --require how the agent may still report that a person must approve the design, but only for a consequential one
         with materially different alternatives; a simple task is never held up.
 
         Reclassification: if the agent finds concrete new evidence that invalidates a stage you already approved, it can report it. The approval is INVALIDATED (it stays
@@ -319,13 +319,15 @@ internal static class Help
         """;
 
     private const string Spec = """
-        Usage: aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]
+        Usage: aw spec show <run-id> [--gate <gate-id>] [--changes | --artifact <path> | --all] [--working]
 
-        A WHAT and a HOW are written as files in the project: openspec/changes/<change>/proposal.md and specs/<capability>/spec.md for the WHAT, design.md for the HOW,
+        A WHAT and a HOW are written as files in the project: openspec/changes/<change>/proposal.md and specs/<capability>/spec.md for the WHAT, specs/<capability>/design.md for the HOW (one per capability it designs),
         beside the current specifications and designs under openspec/specs. The proposal you decide binds those files by their identity, with the decisions the agent
-        left to you; a HOW is also bound to what it was designed against: the approved WHAT where the run has one, else the run's intent at that semantic revision. Without options this prints that proposal: its decisions, the files it binds,
+        left to you; a HOW is also bound to what it was designed against: the approved WHAT where the run has one, else the run's intent at that semantic revision. Without options this prints that proposal: its decisions, what changed (against current truth, or since the proposal you last decided), the files it binds,
         its identity and whether the project files still say it. Without --gate it is the proposal awaiting a decision, else the latest one.
 
+          --changes           Print only what changed, so nothing you already know is reread: a design (or the requirements of a capability) against the current one it
+                              becomes, a revised proposal against the one you last decided, and a new artifact as an outline. Approving binds the complete artifacts, not this view.
           --artifact <path>   Print one of its files, exactly as it was offered (from the run's preserved copy), and nothing else.
           --all               Print all of its files as offered, each under its path.
           --working           With --artifact or --all: print what the project holds now instead.

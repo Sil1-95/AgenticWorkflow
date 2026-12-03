@@ -22,8 +22,12 @@ const STAGES = {
   how: { name: "HOW", files: "howFiles", noun: "design files" },
 };
 
-/** The comparison of `gate`'s files with the project's, or null when none was made. */
+/**
+ * The comparison of `gate`'s files with the project's, or null when none was made. None is made for a task whose ACCEPT is recorded: its files are being finalized into the
+ * current specifications, so they cannot be read until that is done and say nothing about whether the approval still stands (the task says so itself).
+ */
 export const filesOf = (task, gate) => {
+  if (task?.stageReason === "accepted_awaiting_completion") return null;
   const files = task?.operational?.[STAGES[gate?.type]?.files];
   return files && files.gateId === gate.id ? files : null;
 };
@@ -87,10 +91,50 @@ function basisText(task, gate) {
   const how = gate.how;
   if (!how) return null;
   const basis = how.whatBasis;
-  if (!basis) return `Semantic intent revision ${how.intentSemanticOrdinal} (\`${how.intentSemanticRevisionId}\`). No WHAT specification was in force.`;
+  if (!basis) return `Semantic intent revision ${how.intentSemanticOrdinal}. No WHAT specification was in force.`;
   const approval = basisOf(task, gate);
   const standing = approval && approval.status !== "approved" ? " **That approval no longer stands.**" : "";
-  return `The approved WHAT \`${basis.identity}\` (gate \`${basis.gateId}\`). This design belongs to exactly that approval.${standing}`;
+  return `The approved WHAT of this change. This design belongs to exactly that approval.${standing}`;
+}
+
+/** The order a review reads in: what changed since the proposal the person decided, then against current truth, then what is new, then what is only read. */
+const REVIEW_ORDER = ["since_reviewed", "against_current", "new_artifact", "reads"];
+
+/** The review the read model made of `gate`, or null when it made none (or made it of another gate). */
+export const reviewOf = (task, gate) => {
+  const review = task?.operational?.review;
+  return review && review.gateId === gate?.id ? review : null;
+};
+
+/**
+ * What changed in a proposal, as card sections: the decision surface for a person who already knows the rest. Each capability is one section (a design is never
+ * merged with another's); within it what changed since the revision they last decided comes first and current truth against the proposal follows as context. A
+ * new artifact is a concise outline. Text of the files is shown as written in a fence, never interpreted. The whole artifacts stay on demand (`specificationOf`);
+ * an approval binds them and what they were made against, never this view.
+ */
+export function reviewSections(task, gate) {
+  const review = reviewOf(task, gate);
+  if (!review) return [];
+  const parts = [...(review.sections ?? [])].sort((a, b) => REVIEW_ORDER.indexOf(a.kind) - REVIEW_ORDER.indexOf(b.kind));
+  const groups = new Map();
+  for (const part of parts) {
+    const key = part.capability ?? `${part.path}\n${part.heading}`;
+    if (!groups.has(key)) groups.set(key, { capability: part.capability, parts: [] });
+    groups.get(key).parts.push(part);
+  }
+  const intro = review.reviewed
+    ? `This is proposal ${review.ordinal}. You decided proposal ${review.reviewed} before, so what changed since then comes first.`
+    : "Only what changed is shown. Nothing here is what an approval binds: that is the complete files, listed below.";
+  const out = [{ heading: `What changed in this ${review.stage}`, text: intro }];
+  for (const { capability, parts: members } of groups.values()) {
+    // A section that belongs to no capability is headed by its own title: that title is not said again inside it.
+    const part = (m, headed) => {
+      if (headed) return m.body ? fenced(m.body) : m.path ? `\`${m.path}\`` : "";
+      return m.body ? `**${m.heading}**\n\n${fenced(m.body)}` : `**${m.heading}**${m.path ? `: \`${m.path}\`` : ""}`;
+    };
+    out.push({ heading: capability ? `Capability: ${capability}` : members[0].heading, text: members.map((m, i) => part(m, !capability && i === 0)).join("\n\n") });
+  }
+  return out;
 }
 
 /** The bounded decision surface of one WHAT or HOW gate, what it binds and how its files stand, as card sections. */
@@ -102,6 +146,7 @@ export function proposalSections(task, gate, stage = gate?.type) {
   return [
     { heading: "Summary", text: proposal.summary },
     { heading: "Decisions", text: (proposal.decisions ?? []).map(decisionLine).join("\n") },
+    ...reviewSections(task, gate),
     { heading: "Designed against", text: basisText(task, gate) },
     { heading: `${noun[0].toUpperCase()}${noun.slice(1)} an approval binds`, text: (proposal.artifacts ?? []).map(fileLine).join("\n") },
     { heading: "Project files", text: filesText(filesOf(task, gate)) },

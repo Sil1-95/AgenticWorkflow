@@ -92,7 +92,7 @@ internal static class ReviewText
 
         return task.ReviewStatus switch
         {
-            ReviewStatus.PassedCurrent => task.Acceptance == AcceptanceRequirement.HumanRequired
+            ReviewStatus.PassedCurrent => task.EffectiveAcceptance == AcceptanceRequirement.HumanRequired
                 ? "the review passed; the ACCEPT gate is next (REVIEW is never ACCEPT: you still decide)"
                 : "the review passed; the controller completes the run",
             ReviewStatus.ChangesRequired => "the ORIGINAL working conversation repairs the findings (resumed with the findings only), verification runs on the repair, then a NEW fresh reviewer reviews",

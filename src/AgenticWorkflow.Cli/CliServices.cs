@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.Reporting;
@@ -18,6 +19,8 @@ namespace AgenticWorkflow.Cli;
 /// </summary>
 internal sealed class CliServices
 {
+    private IPendingFinalizationStore? _pendingFinalizations;
+
     public required TextWriter Out { get; init; }
 
     public required TextWriter Error { get; init; }
@@ -49,6 +52,19 @@ internal sealed class CliServices
     /// <summary>The specification files of a workspace, read by the same provider that observes it, so both always describe the same tree.</summary>
     public ISpecificationDocumentReader SpecificationDocuments => (ISpecificationDocumentReader)Workspace;
 
+    /// <summary>Promotes and archives the specifications of an accepted change. Tests may substitute it to inject failures.</summary>
+    public ISpecificationFinalizer Finalizer { get; init; } = new LocalSpecificationFinalizer();
+
+    /// <summary>Where the record of an interrupted specification finalization is kept (under the state root); it also says whether the specification files can be trusted. Tests may substitute it to inject crashes.</summary>
+    public IPendingFinalizationStore PendingFinalizations
+    {
+        get => _pendingFinalizations ??= PendingFinalizationStore.For(GetEnvironmentVariable, LocalApplicationData);
+        init => _pendingFinalizations = value;
+    }
+
+    /// <summary>How a decision on <paramref name="store"/>'s runs finalizes specifications: the accepted result is kept in the run's directory, outside the project, and the workspace's record under the state root.</summary>
+    public SpecificationFinalization FinalizationFor(RunStore store) => new(Finalizer, PendingFinalizations, runId => Path.Combine(store.RunDirectory(runId), "finalization"), store.OpenExistingAsync);
+
     public required IClock Clock { get; init; }
 
     public required IIdSource Ids { get; init; }
@@ -77,6 +93,8 @@ internal sealed class CliServices
         Verifier = Verifier,
         CommandTrust = CommandTrust,
         Workspace = Workspace,
+        Finalizer = Finalizer,
+        PendingFinalizations = PendingFinalizations,
         Clock = Clock,
         Ids = Ids,
         Notifier = Notifier,
@@ -91,7 +109,7 @@ internal sealed class CliServices
     /// (<see cref="ProjectConfigLedger"/>).
     /// </summary>
     public static IImplementationStateProvider WorkspaceState(Func<string, string?> getEnvironmentVariable, string localApplicationData)
-        => new GitImplementationStateProvider(authorizedChanges: ProjectConfigLedger.For(getEnvironmentVariable, localApplicationData));
+        => new GitImplementationStateProvider(authorizedChanges: ProjectConfigLedger.For(getEnvironmentVariable, localApplicationData), authority: PendingFinalizationStore.For(getEnvironmentVariable, localApplicationData));
 
     public static CliServices Production()
     {

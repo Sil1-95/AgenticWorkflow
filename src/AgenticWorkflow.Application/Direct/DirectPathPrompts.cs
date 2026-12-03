@@ -437,7 +437,7 @@ internal static class DirectPathPrompts
         text.AppendLine(feedback.Trim());
         text.AppendLine(">>>");
         text.AppendLine();
-        text.Append($"Revise the design in `{layout.Change.Directory}/design.md`. {HowText.Submission(task.HasWhatStage)} Then stop. Do not implement yet.");
+        text.Append($"Revise the capability designs under `{layout.Change.Directory}/specs/<capability>/design.md`. {HowText.Submission(task.HasWhatStage)} Then stop. Do not implement yet.");
 
         return text.ToString();
     }

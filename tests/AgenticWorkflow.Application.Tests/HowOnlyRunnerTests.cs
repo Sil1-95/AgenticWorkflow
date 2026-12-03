@@ -144,7 +144,7 @@ public sealed class HowOnlyRunnerTests
         var gate = Assert.Single(task.Gates);
         Assert.Equal(GateType.How, gate.Type);
         Assert.Equal(new HowBasis(task.CurrentSemanticRevisionId), gate.How!.Artifacts.Basis);
-        Assert.Equal([Design], gate.How.Artifacts.Artifacts.Select(a => a.Path));   // no design beside any current specification joins on its own
+        Assert.Equal([Design, HowFixtures.CurrentDesign], gate.How.Artifacts.Artifacts.Select(a => a.Path));   // the current design of the capability designed is its base; no other joins
         Assert.Equal(files, rig.H.Workspace.Files.Keys.ToArray());
         Assert.Single(rig.H.Runtime.Sends);
 
@@ -152,7 +152,7 @@ public sealed class HowOnlyRunnerTests
         Assert.Contains("No artifact-backed WHAT is in force. Design against the current task intent.", prompt, StringComparison.Ordinal);
         Assert.Contains("Do not invent or silently change requirements.", prompt, StringComparison.Ordinal);
         Assert.Contains("stage \"what\"", prompt, StringComparison.Ordinal);
-        Assert.Contains(Design, prompt, StringComparison.Ordinal);
+        Assert.Contains($"{WhatFixtures.Change}/specs/<capability>/design.md", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain(AgentWhatSignal.ToolName, prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("proposal.md", prompt, StringComparison.Ordinal);
         Assert.True(rig.H.Runtime.SendAuthorities[0].Permits(Design));
@@ -182,7 +182,7 @@ public sealed class HowOnlyRunnerTests
 
         var offered = (await rig.PendingAsync()).How!;
 
-        Assert.Equal(new[] { Design, OtherDesign }.Order(StringComparer.Ordinal), offered.Artifacts.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { Design, HowFixtures.CurrentDesign, OtherDesign }.Order(StringComparer.Ordinal), offered.Artifacts.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
         rig.H.Workspace.Files[OtherDesign] += "More.\n";
         var refused = await Assert.ThrowsAsync<GateRefusedException>(() => rig.ApproveHowAsync());
         Assert.Equal(GateRefusal.HowChanged, refused.Reason);
@@ -216,10 +216,10 @@ public sealed class HowOnlyRunnerTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         var task = await rig.LoadAsync();
         Assert.False(task.HasWhatStage);
-        Assert.Equal([GateType.How], task.Gates.Select(g => g.Type));
+        Assert.Equal([GateType.How, GateType.Accept], task.Gates.Select(g => g.Type));   // the approved design is finalized only after a person accepts
         Assert.Equal([SemanticChangeKind.Initial, SemanticChangeKind.HumanHowApproval], task.SemanticRevisions.Select(r => r.Kind).ToArray());
         Assert.Single(rig.H.Runtime.Starts);
         AssertAnchoredWithoutWhat(rig.Prompt(2), task);
@@ -261,7 +261,7 @@ public sealed class HowOnlyRunnerTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Equal(
             [AgentSessionPurpose.Primary, AgentSessionPurpose.Worker, AgentSessionPurpose.Review, AgentSessionPurpose.Prove],
             rig.H.Runtime.Starts.Select(s => s.Purpose).ToArray());
@@ -318,7 +318,7 @@ public sealed class HowOnlyRunnerTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Equal(approved, (await rig.LoadAsync()).ApprovedHow);
     }
 
@@ -381,7 +381,7 @@ public sealed class HowOnlyRunnerTests
 
         var result = await rig.RecoverAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Null(rig.H.UnjudgedTurns.Kept);
         AssertAnchoredWithoutWhat(rig.H.Runtime.Sends[^1].Prompt, await rig.LoadAsync());
     }
@@ -536,16 +536,17 @@ public sealed class HowOnlyRunnerTests
         })];
 
     [Fact]
-    public void Without_a_WHAT_no_current_design_joins_on_its_own_and_a_declared_one_does()
+    public void Without_a_WHAT_only_the_designed_capabilitys_current_design_is_bound_and_a_declared_one_is_a_dependency()
     {
         var basis = new HowBasis(new SemanticRevisionId(Guid.NewGuid()));
 
-        var alone = HowSets.Compose(WhatFixtures.Layout, basis, what: null, Tree(), []).Set;
-        var declared = HowSets.Compose(WhatFixtures.Layout, basis, what: null, Tree(), [OtherDesign]).Set;
+        var alone = HowSets.Compose(WhatFixtures.Layout, basis, Tree(), []).Set;
+        var declared = HowSets.Compose(WhatFixtures.Layout, basis, Tree(), [OtherDesign]).Set;
 
-        Assert.Equal([Design], alone.Artifacts.Select(a => a.Path));
-        Assert.Equal(new[] { Design, OtherDesign }.Order(StringComparer.Ordinal), declared.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
-        Assert.NotEqual(alone.Identity, HowSets.Compose(WhatFixtures.Layout, new HowBasis(new SemanticRevisionId(Guid.NewGuid())), what: null, Tree(), []).Set.Identity);
+        Assert.Equal(new[] { Design, HowFixtures.CurrentDesign }.Order(StringComparer.Ordinal), alone.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { Design, HowFixtures.CurrentDesign, OtherDesign }.Order(StringComparer.Ordinal), declared.Artifacts.Select(a => a.Path).Order(StringComparer.Ordinal));
+        Assert.Equal([OtherDesign], declared.Dependencies.Select(a => a.Path));
+        Assert.NotEqual(alone.Identity, HowSets.Compose(WhatFixtures.Layout, new HowBasis(new SemanticRevisionId(Guid.NewGuid())), Tree(), []).Set.Identity);
     }
 
     // ---- what each approval makes the controller's ----------------------------------------------------------------------------------

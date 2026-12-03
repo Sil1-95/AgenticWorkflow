@@ -178,7 +178,7 @@ public sealed class SpecificationWriteAuthorityTests : IDisposable
     [InlineData(Change + "payload.exe")]
     [InlineData(Change + "notes.tmp")]
     [InlineData(Change + ".something-else")]
-    [InlineData(Change + "specs/auth/design.md")]
+    [InlineData(Change + "specs/design.md")]
     [InlineData(Change + "docs/proposal.md")]
     [InlineData("openspec/project.md")]
     [InlineData(".aw/project.json")]

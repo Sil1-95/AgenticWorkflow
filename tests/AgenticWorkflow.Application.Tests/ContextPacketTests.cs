@@ -135,11 +135,11 @@ public sealed class ContextPacketTests(ITestOutputHelper output)
 
         var keeping = MayChange(WriteAuthority.ImplementationKeepingSpecification(layout, ApprovedSpecification.What | ApprovedSpecification.How));
         Assert.Contains("Controller-owned, never to be created, edited or deleted", keeping, StringComparison.Ordinal);
-        Assert.Contains($"the approved design `{WhatFixtures.Change}/design.md`", keeping, StringComparison.Ordinal);
+        Assert.Contains($"the approved capability designs (specs/<capability>/design.md under `{WhatFixtures.Change}/`)", keeping, StringComparison.Ordinal);
 
         var designing = MayChange(WriteAuthority.SpecificationAuthoring(layout, [], ApprovedSpecification.What));
         Assert.Contains("implementation is locked.", designing, StringComparison.Ordinal);
-        Assert.Contains($"design.md and tasks.md under `{WhatFixtures.Change}/`", designing, StringComparison.Ordinal);
+        Assert.Contains($"specs/<capability>/design.md and tasks.md under `{WhatFixtures.Change}/`", designing, StringComparison.Ordinal);
         Assert.Contains($"the approved WHAT (proposal.md, specs/ and .openspec.yaml under `{WhatFixtures.Change}/`)", designing, StringComparison.Ordinal);
 
         var judging = MayChange(WriteAuthority.None, AgentSessionPurpose.Review);

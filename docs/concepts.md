@@ -63,12 +63,13 @@ project layout:
 
 ```text
 openspec/
-  specs/<capability>/spec.md        current truth: what the project is accepted to do
+  specs/<capability>/spec.md        current truth: what the project is accepted to do (the WHAT)
+  specs/<capability>/design.md      current design of a capability, where it has one (the HOW)
   changes/aw-<run id>/              this task's change
     proposal.md                     why, and what changes
-    specs/<capability>/spec.md      what must hold: added, modified and removed requirements
+    specs/<capability>/spec.md      the WHAT: added, modified and removed requirements of a capability
+    specs/<capability>/design.md    the HOW: this task's design of that capability, for each capability it designs
     .openspec.yaml                  optional metadata
-    design.md                       the design: the HOW of a task that has that stage
     tasks.md                        optional work list
 ```
 
@@ -78,7 +79,7 @@ or run the OpenSpec command line.
 
 A task gets its WHAT stage when you require it at the start, or when the Primary reports with `report_reclassification` that a person must decide the requirement first. From the next turn
 the Primary is told where to write and may write there; a `propose_what` sent before that records nothing, and the agent is told how to ask. Once a task has a WHAT stage it keeps it. A task
-with only a [HOW stage](#the-how-as-project-files) uses the change's `design.md` and needs no proposal or specification.
+with only a [HOW stage](#the-how-as-project-files) uses the change's `specs/<capability>/design.md` files and needs no proposal or specification.
 
 The **effective WHAT** is the relevant current truth read together with the change. The Primary writes the change's files, then proposes them: which current specifications the change is
 relative to (none for a new capability), a short summary, and the **decisions** that are yours to take, each naming the file that states it. Only that decision surface is bounded (at most
@@ -87,7 +88,7 @@ relative to (none for a new capability), a short summary, and the **decisions** 
 ### What a WHAT gate approves
 
 The gate binds an exact set of files: the change's proposal, every one of its specifications and its metadata, whether or not the agent names them, and the current specifications it
-declared. `design.md` and `tasks.md` are never part of it. The controller records each file's path, role and digests and one identity for the set, keeps an exact copy of every file in the
+declared. Designs (`specs/<capability>/design.md`) and `tasks.md` are never part of it. The controller records each file's path, role and digests and one identity for the set, keeps an exact copy of every file in the
 task's folder outside the repository, and opens the gate only if the files held still while it did so.
 
 The summary and decisions are an index; **the files are the requirement**. Read them before you approve: in your editor, in the cockpit, or with
@@ -100,7 +101,7 @@ specify; a larger file is refused by name.
 ### When an approved WHAT stops being current
 
 An approval stands while its files say what you approved. Line endings do not count (`CRLF` and a lone `CR` read as `LF`); any other difference in one of the files does, and so does a
-proposal, specification or metadata file added to the change. `design.md`, `tasks.md`, other changes and current specifications the proposal did not declare are not compared.
+proposal, specification or metadata file added to the change. Designs, `tasks.md`, other changes and current specifications the proposal did not declare are not compared.
 
 The controller compares the files before anything relies on the approval: when work resumes, before a further turn, before a Worker, reviewer or prover starts, and before completion. If
 they differ, the WHAT is reopened as by a [reclassification](#semantic-revisions-and-currentness): the approval stays in the history as invalidated, the HOW, implementation and verification
@@ -120,11 +121,11 @@ On a task with a WHAT or a HOW stage. Each approval freezes its own files, wheth
 |---|---|
 | `openspec/specs/**` (current truth and current designs) | no agent, implementation included |
 | the change's `proposal.md`, specifications and `.openspec.yaml` | the Primary, and during implementation also the Worker; no agent once the WHAT is approved |
-| the change's `design.md` | the Primary, and during implementation also the Worker, as working notes; no agent once the HOW is approved |
+| the change's `specs/<capability>/design.md` files | the Primary, and during implementation also the Worker, as working notes; no agent once the HOW is approved |
 | the change's `tasks.md` | the Primary and the Worker; it is working state and no approval covers it |
 
 While a required stage is not approved, nothing is implemented and only the Primary writes. Reviewers and provers never write. While new evidence holds a task at the HOW stage, the
-implementation stays as it was reported: the Primary writes only the change's files that no approval covers, until the HOW is approved again. Neither `design.md` nor `tasks.md` can change what is required, and `tasks.md` cannot change an approved design: an agent that finds the requirement or the
+implementation stays as it was reported: the Primary writes only the change's files that no approval covers, until the HOW is approved again. Neither a design nor `tasks.md` can change what is required, and `tasks.md` cannot change an approved design: an agent that finds the requirement or the
 design wrong reports it, and that stage is reopened. A turn that changes a file it may not is blocked, and nothing is reverted
 ([how this is enforced](architecture.md#write-authority-and-specification-artifacts)). This holds for a turn that was interrupted too: when the task is resumed, the controller first compares
 current truth and the approved files with what that turn started from, and blocks the task instead of continuing if they changed. It cannot tell who changed them, so an edit you made to
@@ -133,8 +134,8 @@ those files between the interruption and the resumption blocks the task in the s
 With neither stage none of these rules apply: files under `openspec/` are ordinary project files. A requirement that has to change there with your approval is a reason to ask for a WHAT.
 
 Writing these files is planning, not implementation: a task whose project is otherwise unchanged still needs the [no-change conclusion](#when-nothing-changes), and the change's files do not
-count against the writable [scope](#verification-and-evidence) (protected paths stay protected). They are project files: commit them if you want to keep them. AgenticWorkflow never applies
-a change to current truth, merges it or archives it.
+count against the writable [scope](#verification-and-evidence) (protected paths stay protected). They are project files: commit them if you want to keep them. Only your ACCEPT
+changes current truth, and then the controller does it ([finalization](#finalization-what-accept-does-to-the-specifications)).
 
 The Worker, the reviewer, the prover and a resumed or fresh Primary are given the change, the identity of the approved set and the paths to read, not the text.
 
@@ -142,49 +143,90 @@ The Worker, the reviewer, the prover and a resumed or fresh Primary are given th
 
 The HOW is the technical design: architecture, responsibilities and boundaries, the data and control flow that matter, compatibility, implementation strategy where it matters, and the
 trade-offs. It is not the work list. A task has a HOW stage when you require it (`--require how`), or when the Primary reports with `report_reclassification` that the design is a person's
-call. It does not need a WHAT, and none is created for it. A design is made against the task's intent as it stands: where the task also has a WHAT stage, the WHAT is written and approved first
-and the design is made against that exact approval; otherwise it answers the intent of the current semantic revision, and an agent that finds the requirements open or wrong reports that a WHAT
-is needed instead of deciding them in the design. A task without a HOW stage goes straight to implementation, after its WHAT if it has one: neither a `design.md` in the change nor a
-`propose_how` sent without the stage opens a gate or approves anything.
+call. **`spec.md` is the WHAT and `design.md` is the HOW.** A HOW does not need a WHAT, and none is created for it: the capability a design belongs to is the directory it is written in. A design
+is made against the task's intent as it stands: where the task also has a WHAT stage, the WHAT is written and approved first and the design is made against that exact approval; otherwise it
+answers the intent of the current semantic revision, and an agent that finds the requirements open or wrong reports that a WHAT is needed instead of deciding them in the design. A task
+without a HOW stage goes straight to implementation, after its WHAT if it has one: a design in the change or a `propose_how` sent without the stage opens no gate and approves nothing.
 
 ```text
 openspec/
-  specs/<capability>/design.md      current design of a capability, where it has one
-  changes/aw-<run id>/design.md     this task's proposed design
+  specs/<capability>/design.md                          current design of a capability, where it has one
+  changes/aw-<run id>/specs/<capability>/design.md      this task's proposed design of that capability
 ```
 
-The Primary reads the approved WHAT, where there is one, and the current designs that matter, writes the change's `design.md` and proposes it: the further current designs it builds on, a short summary
-and the **technical decisions** that are yours to take, each naming the design file that states it. The decision surface has the same bounds as the WHAT's, and the files the same
-[limits](#what-a-what-gate-approves). Current designs are read-only to agents. AgenticWorkflow does not write a change's design into them.
+A design is capability-scoped. A task that designs several capabilities writes one design file for each, and a task with both stages does not have to design every capability its WHAT
+touches. A capability with no current design, or with no specification at all, is a valid target: the design then creates its current design. A HOW with no capability-scoped design (an empty
+change, or a `design.md` directly in the change, which names no capability) is rejected before any gate opens, and the same agent repairs it in the ordinary repair flow.
+
+The Primary reads the approved WHAT, where there is one, and the current designs that matter, writes the change's capability designs and proposes them: the current designs of other
+capabilities it only **depends on**, a short summary and the **technical decisions** that are yours to take, each naming the design file that states it. A new design is presented by its content,
+so the summary and decisions carry what the design adds. The decision surface has the same bounds as the WHAT's, and the files the same [limits](#what-a-what-gate-approves). Current designs are
+read-only to agents. AgenticWorkflow never writes a change's design into them while the work is going on.
 
 ### What a HOW gate approves
 
-The gate binds one design and what it was made against:
+The gate binds the designs, what each is based on, and what they were made against:
 
 * the semantic revision whose intent it answers and, where the task has a WHAT stage, the approved WHAT itself: its gate, its semantic revision and the identity of its files;
-* the change's `design.md`, which must exist and not be empty;
-* the `design.md` beside every current specification an approved WHAT declared, where there is one, whether or not the agent names it;
-* every further current design the agent declared. Each must be an existing `specs/<capability>/design.md`. Without a WHAT, this is how a current design takes part.
+* every capability design of the change, each a target. At least one must exist and not be empty;
+* the current design of each target, where it has one, as the base the new design replaces. This is bound whether or not the agent names it, so that a design is promoted over exactly the one it was written against;
+* every further current design the agent declared as a dependency (`base_designs`). Each must be an existing `specs/<capability>/design.md` of a capability the change does not design. It is read-only: checked for drift, never promoted. The current design of a
+  capability that only the WHAT touches is not bound for the HOW unless it is declared.
 
 Nothing else takes part: not `tasks.md`, not another change, not a current design nobody declared. As for a WHAT, the controller reads the files and computes the identities itself, keeps an
-exact copy of each, and opens the gate only if the files, those of a WHAT included, held still while it did so. Read the design before you approve: in your editor, in the cockpit, or with
-[`aw spec show`](cli.md#reading-a-what-or-a-how). An approval is refused, and nothing is recorded, if the design files or the files of its WHAT differ or cannot be read, or if a kept copy
+exact copy of each, and opens the gate only if the files, those of a WHAT included, held still while it did so. The identity of the set covers every file's role, path and digest.
+
+Both stages are authored before their gate opens, and the gate is a review surface, not a repeat of the files. A **new** artifact is presented concisely and completely enough to decide on, from the summary,
+the decisions and an outline. An artifact that **exists** puts the change against current truth first: a WHAT as its requirement delta (added, modified and removed requirements against the current
+specification), a HOW as a line diff of each capability design against the current design it replaces. A **revised** proposal puts what changed since the proposal you last decided first. The full exact
+artifacts stay available ([`aw spec show --changes`](cli.md#reading-a-what-or-a-how) prints only what changed; `--artifact` and `--all` print the files whole), and approving binds the complete artifacts
+and what they were made against, never the abbreviated view. An approval is refused, and nothing is recorded, if the design files or the files of its WHAT differ or cannot be read, or if a kept copy
 cannot be read. Restore them, or request changes so that it is proposed again.
 
 ### When an approved HOW stops being current
 
-* **What it was made against no longer stands.** A WHAT that is reopened, changed or proposed again takes the design with it, even when `design.md` did not move. That includes a design made
+* **What it was made against no longer stands.** A WHAT that is reopened, changed or proposed again takes the design with it, even when the design did not move. That includes a design made
   without a WHAT, once a WHAT is called for. Approving that WHAT never brings an earlier design back: a new one is proposed. A later semantic revision of another kind, such as an answer or
   requested changes to a result, leaves an approved design in force.
 * **Its files differ.** The same comparison as for the [WHAT](#when-an-approved-what-stops-being-current) is made at the same moments: line endings do not count, any other difference in one
-  of the bound files does, and so does a current design that appears beside a specification of its WHAT. `tasks.md` and current designs outside the set do not.
+  of the bound files does, and so does a current design that appears for a capability the HOW designed as new. A dependency that changed counts too. `tasks.md` and current designs outside the set do not.
 
 A design whose files differ is reopened, with any WHAT left standing, and the Primary proposes it again; nobody works on it meanwhile, and a result judged under it cannot be accepted. To
-change an approved design during the work, the agent reports it, which invalidates the approval before `design.md` may be written again. Verification, review and proof belong to one semantic
+change an approved design during the work, the agent reports it, which invalidates the approval before a design may be written again. Verification, review and proof belong to one semantic
 revision, so work under a newly approved design is judged again.
 
 Agents that work on the task, review it or prove it are given the change, the identity of the approved design, what it was made against (the approved WHAT, or else the semantic revision) and
-the paths to read, not the text.
+the paths to read, not the text. Designs have no merge language: when the work shows that an approved design conflicts with the architecture, the agent stops and reports it rather than reconciling the two.
+
+## Finalization: what ACCEPT does to the specifications
+
+On a task with an approved WHAT or HOW, ACCEPT is also the decision to make the change the project's current truth. **That ACCEPT is a human decision even when the project is configured
+without acceptance**: only a task that finalizes nothing completes on its own. The configured acceptance is not rewritten; the effective requirement is derived from the approved artifacts, and
+`aw status`, the cockpit and the report say that the ACCEPT is required for that reason. Accepting does exactly one thing to the specification workspace, and `aw status`
+and the cockpit tell you what before you decide ("On ACCEPT"): the controller, never an agent, promotes the accepted files into `openspec/specs/**` and archives the change.
+
+* **WHAT.** The accepted *effective* WHAT becomes the current specification of each capability the change names: the current specification the change was written against, with the change's
+  `## ADDED`, `## MODIFIED` and `## REMOVED Requirements` applied (a requirement is named by its `### Requirement:` heading; everything the delta does not name is kept as it is). A new capability is created
+  from its added requirements. The change's specification is a delta and is never copied as it is.
+* **HOW.** Each approved capability design becomes the current `openspec/specs/<capability>/design.md` of its own capability, as the exact approved content: no model call, no merge, no copy into
+  another capability, and no design made up for a capability the HOW did not design. A new design creates the current design. A task without a HOW promotes no design and leaves every current design as it
+  is; a task without a WHAT creates no specification; a read-only dependency is never promoted. A current design that changed since the approval stops the acceptance.
+* **Renames.** `RENAMED` is not supported in a delta. A requirement that changes its name is a `## REMOVED` of the old one plus an `## ADDED` of the new one.
+* **Provenance.** `proposal.md`, `tasks.md`, `.openspec.yaml` and the change's own specification and design files are not current truth. They move, unchanged, with the whole change to
+  `openspec/changes/archive/<change>/`, together with `.aw-finalization.json` (which task and gate accepted it, and the digests of what was promoted). Every capability design of the HOW stays with it as provenance. The archive
+  takes part in nothing afterwards, neither as an active change nor as current truth: the next task's effective WHAT and HOW are relative to the promoted specifications.
+* **Nothing else.** A task with no WHAT or HOW stage has no change: accepting it creates and moves no file. Current specifications the change does not name are not touched.
+
+The preview lists the WHAT and the HOW entries to create or replace (the HOW per capability), the archive location, what stays untouched, whatever blocks it and whether the ACCEPT is escalated, and writes
+no file. Its fingerprint is a SHA-256 of the exact before and after of every file. **`aw accept --finalization <fingerprint>` is required** whenever there is a finalization (the cockpit and the controller
+supply the one they showed): an acceptance without it, or with a fingerprint that is not the current preview, is refused with nothing recorded and nothing changed, and tells you to use the current one.
+An acceptance of a task that finalizes nothing needs none. Independently, accepting is refused, with nothing recorded and nothing changed, when it cannot be done safely: an approved file no longer says what was
+approved; a current specification or design the approval was not written against already exists; the change's delta does not apply to the current specification (it modifies or removes a
+requirement that is not there, or adds one that is); the archive location is taken; or a file cannot be written. Nothing is rebased, merged or overwritten, and no agent is asked to resolve it:
+the ACCEPT gate stays open and the person requests changes (which starts a new approval cycle) or aborts.
+
+Accepting is ordered so that the project is never left half-finalized. The controller first keeps the exact accepted result in the run's folder outside the project and makes a pending-finalization record for the project under the state root; your ACCEPT of that exact finalization is then recorded in the run's own history (the record only guards the project and links to the run; it is never the authority for your decision), and only after that does anything in `openspec/specs` change. Then the files are promoted, the change is archived, the result is verified, and last the task is completed. ACCEPT and COMPLETED are two separate facts in the history: ACCEPT authorizes the finalization and stands from the moment it is recorded (nothing can revoke it, so request changes and abort are no longer offered for that gate), COMPLETED says it finished. Between the two the task is accepted and not completed, and `aw status` and the cockpit say so ("ACCEPT: approved. Finalization: interrupted. Workflow: not completed yet.", "Accepted — finalizing") instead of asking for the ACCEPT again. Recovery only moves forward. If the process dies before the ACCEPT is recorded, nothing in the project changed and the preparation is discarded. If it dies after, the next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project first completes exactly the accepted result (work already done is recognized) and only then proceeds, so no task ever starts from the old or a half-promoted specification. Meanwhile the specification files are not read as current: `aw status` says "Specification finalization was interrupted" and names the owning run, and repairs nothing. If a file holds neither the accepted content nor the one it replaces (someone edited it), recovery stops, overwrites nothing, and names the file; put the file back and continue. A task that was accepted and completed is final: accepting it again is refused.
+A task with the acceptance `none` has no ACCEPT and is not finalized: its change stays where it is.
 
 ## When nothing changes
 

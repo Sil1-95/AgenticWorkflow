@@ -370,7 +370,7 @@ internal static class ContextRenderer
     {
         var directory = layout.Change.Directory;
         var what = approved.HasFlag(ApprovedSpecification.What) ? $", the approved WHAT (proposal.md, specs/ and .openspec.yaml under `{directory}/`)" : string.Empty;
-        var how = approved.HasFlag(ApprovedSpecification.How) ? $", the approved design `{directory}/design.md`" : string.Empty;
+        var how = approved.HasFlag(ApprovedSpecification.How) ? $", the approved capability designs (specs/<capability>/design.md under `{directory}/`)" : string.Empty;
 
         return what + how;
     }

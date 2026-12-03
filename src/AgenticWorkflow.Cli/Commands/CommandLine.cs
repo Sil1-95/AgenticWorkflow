@@ -63,7 +63,7 @@ internal sealed record BindRequest(string RunId, AgenticWorkflow.Core.Roles.Role
 internal sealed record ApproveRequest(string RunId, string Gate, HumanPresence Presence = HumanPresence.Auto) : CliRequest;
 
 /// <summary>An explicit ACCEPT of the run's open gate. <see cref="Gate"/> (a gate id) pins the decision to the gate the person reviewed; null means the run's only open gate.</summary>
-internal sealed record AcceptRequest(string RunId, string? Gate) : CliRequest;
+internal sealed record AcceptRequest(string RunId, string? Gate, string? Finalization = null) : CliRequest;
 
 /// <summary>An explicit REQUEST CHANGES at the run's open gate, with the feedback the agent is to act on. It continues the run, so it carries the same presence choice as <c>run</c>.</summary>
 internal sealed record RequestChangesRequest(string RunId, string? Gate, string Feedback, HumanPresence Presence = HumanPresence.Auto) : CliRequest;
@@ -89,7 +89,7 @@ internal sealed record ShowRequest(string? Workspace) : CliRequest;
 /// <c>aw spec show</c>: reads the WHAT of a run. <see cref="Gate"/> (null = the one awaiting a decision, else the latest) names the proposal; <see cref="Artifact"/> or
 /// <see cref="All"/> asks for file content, as offered, or with <see cref="Working"/> as the project holds it now.
 /// </summary>
-internal sealed record SpecShowRequest(string RunId, string? Gate, string? Artifact, bool All, bool Working) : CliRequest;
+internal sealed record SpecShowRequest(string RunId, string? Gate, string? Artifact, bool All, bool Working, bool Changes = false) : CliRequest;
 
 /// <summary>
 /// <c>aw context</c>: the durable context of a run's task. <see cref="Section"/> is the part read (of the history, the changes after semantic revision
@@ -391,7 +391,7 @@ internal static class CommandLine
 
     private static CliRequest ParseSpec(string[] args)
     {
-        const string usage = "Usage: aw spec show <run-id> [--gate <gate-id>] [--artifact <path> | --all] [--working]";
+        const string usage = "Usage: aw spec show <run-id> [--gate <gate-id>] [--changes | --artifact <path> | --all] [--working]";
 
         if (args.Length == 0)
             throw new UsageException(usage);
@@ -402,7 +402,7 @@ internal static class CommandLine
         if (args[0] != "show")
             throw new UsageException(usage);
 
-        var parsed = Options.Read([.. args.Skip(1)], ["all", "working"], "gate", "artifact");
+        var parsed = Options.Read([.. args.Skip(1)], ["all", "working", "changes"], "gate", "artifact");
 
         if (parsed.HelpRequested)
             return new HelpRequest(Spec);
@@ -415,10 +415,13 @@ internal static class CommandLine
         if (artifact is not null && parsed.Has("all"))
             throw new UsageException("Give either --artifact or --all, not both.");
 
+        if (parsed.Has("changes") && (artifact is not null || parsed.Has("all") || parsed.Has("working")))
+            throw new UsageException("--changes shows what changed; it takes neither --artifact, --all nor --working.");
+
         if (parsed.Has("working") && artifact is null && !parsed.Has("all"))
             throw new UsageException("--working reads file content: give it with --artifact <path> or --all.");
 
-        return new SpecShowRequest(parsed.Positionals[0], parsed.Get("gate"), artifact, parsed.Has("all"), parsed.Has("working"));
+        return new SpecShowRequest(parsed.Positionals[0], parsed.Get("gate"), artifact, parsed.Has("all"), parsed.Has("working"), parsed.Has("changes"));
     }
 
     private static CliRequest ParseContext(string[] args)
@@ -715,17 +718,17 @@ internal static class CommandLine
     /// </summary>
     private static CliRequest ParseAccept(string[] args)
     {
-        var parsed = Options.Read(args, [], "gate");
+        var parsed = Options.Read(args, [], "gate", "finalization");
 
         if (parsed.HelpRequested)
             return new HelpRequest(Accept);
 
         if (parsed.Positionals.Count != 1)
-            throw new UsageException("Usage: aw accept <run-id> [--gate <gate-id>]");
+            throw new UsageException("Usage: aw accept <run-id> [--gate <gate-id>] [--finalization <fingerprint>]");
 
         ParseGateId(parsed.Get("gate"));
 
-        return new AcceptRequest(parsed.Positionals[0], parsed.Get("gate"));
+        return new AcceptRequest(parsed.Positionals[0], parsed.Get("gate"), parsed.Get("finalization"));
     }
 
     /// <summary>

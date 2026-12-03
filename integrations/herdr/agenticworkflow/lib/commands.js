@@ -4,6 +4,7 @@
 // model currently shows, and refuses (fails closed, with a reason) when the model does not offer that decision. The controller checks the same bindings again and refuses
 // a stale one; nothing here is a substitute for that check, it only means the cockpit never sends a decision the model does not offer.
 
+import { finalizationBlocked, finalizationOf } from "./finalization.js";
 import { approvedProblem, filesProblem } from "./specification.js";
 
 const refuse = (reason) => ({ ok: false, reason });
@@ -82,9 +83,14 @@ export function acceptRequest(task) {
   if (task.operational?.workingTree === "changed") return refuse("The working tree changed after this result was recorded, so it cannot be accepted. Send it back, or abort.");
   const specification = approvedProblem(task);
   if (specification) return refuse(`${specification} Send it back, or abort.`);
+  const finalization = finalizationOf(task);
+  if (finalizationBlocked(finalization)) return refuse("Accepting cannot finalize the specifications now (see the reasons above). Send it back, or abort.");
   const { semanticRevisionId, implementationRevisionId, verificationRunId } = gate.binding;
   if (!implementationRevisionId || !verificationRunId) return refuse("The gate does not name the implementation and verification to accept.");
-  return accept({ operation: "accept", taskId: task.taskId, gateId: gate.id, semanticRevisionId, implementationRevisionId, verificationRunId });
+  const request = { operation: "accept", taskId: task.taskId, gateId: gate.id, semanticRevisionId, implementationRevisionId, verificationRunId };
+  // The acceptance names the finalization it was shown: the controller refuses it if accepting would now do anything else.
+  if (finalization) request.finalization = finalization.fingerprint;
+  return accept(request);
 }
 
 export function answerRequest(task, answer) {

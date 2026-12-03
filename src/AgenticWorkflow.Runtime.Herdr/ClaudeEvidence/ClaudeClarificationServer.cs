@@ -1742,11 +1742,11 @@ public static class ClaudeClarificationServer
         => ProposalToolDefinition(
             AgentHowSignal.ToolName,
             "Put the HOW (design) of this task in front of the person who owns it for approval, before anything is implemented and, where the task has a WHAT, after that is approved. First write it as the "
-            + "project file you were told about (the change's design.md); then call this to say it is complete. Send no design text: the controller reads the files. The person approves "
+            + "project files you were told about (one design.md per capability the change designs, under the change's specs/<capability>/); then call this to say it is complete. Send no design text: the controller reads the files. The person approves "
             + "those files together with the technical decisions you name. " + ProposalContract,
             HowBasesField,
-            "Further existing current design files yours builds on, as paths from the project root; the one beside each current specification of an approved WHAT takes part without "
-            + "being named. Empty when there is no other.",
+            "Existing current design files of other capabilities that yours depends on and only reads, as paths from the project root; the current design of each capability you wrote is "
+            + "bound without being named. Empty when there is none.",
             HowArtifactSet.MaxArtifacts,
             "The design file, your change's or a current one, that states it.");
 

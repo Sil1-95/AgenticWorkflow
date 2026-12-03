@@ -156,7 +156,7 @@ internal static class ProofText
 
         return task.ProofStatus switch
         {
-            ProofStatus.PassedCurrent => task.Acceptance == AcceptanceRequirement.HumanRequired
+            ProofStatus.PassedCurrent => task.EffectiveAcceptance == AcceptanceRequirement.HumanRequired
                 ? "the proof passed; the ACCEPT gate is next (PROVE is never ACCEPT: you still decide)"
                 : "the proof passed; the controller completes the run",
             ProofStatus.Failed or ProofStatus.Inconclusive => "the ORIGINAL working conversation repairs what the proof found (resumed with a bounded delta only), verification runs on the repair" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + ", then a NEW fresh prover proves it",

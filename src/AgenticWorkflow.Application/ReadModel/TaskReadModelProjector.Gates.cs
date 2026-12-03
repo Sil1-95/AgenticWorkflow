@@ -103,7 +103,7 @@ public static partial class TaskReadModelProjector
             if (gate.ImplementationRevisionId != task.CurrentImplementationRevisionId)
                 reasons.Add(GateStaleReason.ImplementationSuperseded);
 
-            if (task.CurrentVerification is not { } verification || !verification.AllowsJudgement(task.Acceptance) || verification.Id != gate.VerificationRunId)
+            if (task.CurrentVerification is not { } verification || !verification.AllowsJudgement(task.EffectiveAcceptance) || verification.Id != gate.VerificationRunId)
                 reasons.Add(GateStaleReason.VerificationNotCurrent);
 
             if (!task.IsReviewSatisfied)
@@ -158,15 +158,15 @@ public static partial class TaskReadModelProjector
     {
         var gate = task.PendingGate is { Type: GateType.Accept } pending ? pending : null;
 
-        var accept = task.Acceptance == AcceptanceRequirement.NotRequired
+        var accept = task.EffectiveAcceptance == AcceptanceRequirement.NotRequired
             ? AcceptState.NotApplicable
-            : task.WorkflowState == WorkflowState.Completed
+            : task.WorkflowState == WorkflowState.Completed || task.AcceptedPendingCompletion is not null
                 ? AcceptState.Accepted
                 : task.IsTerminal
                     ? AcceptState.NotAccepted
                     : gate is null ? AcceptState.NotReady : task.IsCurrent(gate) ? AcceptState.AwaitingDecision : AcceptState.AwaitingDecisionStale;
 
-        var eligibility = task.IsTerminal ? null : DirectPathCompletion.Evaluate(task);
+        var eligibility = task.IsTerminal || task.AcceptedPendingCompletion is not null ? null : DirectPathCompletion.Evaluate(task);
 
         return new CompletionView
         {

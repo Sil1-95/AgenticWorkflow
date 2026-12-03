@@ -45,6 +45,9 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
             ContinuationBaselineRecorded = ReadBaseline(runId, task),
             WhatFiles = await ReadFilesAsync(task, GateType.What, metadata, cancellationToken).ConfigureAwait(false),
             HowFiles = await ReadFilesAsync(task, GateType.How, metadata, cancellationToken).ConfigureAwait(false),
+            Finalization = await ReadFinalizationAsync(task, metadata, cancellationToken).ConfigureAwait(false),
+            FinalizationRecovery = ReadFinalizationRecovery(task, metadata),
+            Review = await ReadReviewAsync(task, cancellationToken).ConfigureAwait(false),
             Unavailable = unavailable,
         };
     }
@@ -126,6 +129,17 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
 
         return new SpecificationFilesView { GateId = gate.Id.Value, Status = currency.Status, Differences = [.. currency.Differences] };
     }
+
+    /// <summary>What accepting the pending ACCEPT gate will do to the specifications, the same plan the acceptance applies.</summary>
+    private FinalizationRecoveryView? ReadFinalizationRecovery(WorkflowTask task, RunMetadata? metadata)
+        => metadata is null ? null : new RunFinalizationReader(services, store).ReadRecovery(metadata, task);
+
+    private async Task<FinalizationView?> ReadFinalizationAsync(WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
+        => await new RunFinalizationReader(services, store).ReadAsync(task, metadata, cancellationToken).ConfigureAwait(false) is { } plan ? FinalizationView.From(plan, task.IsAcceptanceEscalated) : null;
+
+    /// <summary>The review of the pending WHAT or HOW gate: the same one <c>aw status</c> and <c>aw spec show --changes</c> print.</summary>
+    private Task<ProposalReview?> ReadReviewAsync(WorkflowTask task, CancellationToken cancellationToken)
+        => task.PendingGate is { Type: GateType.What or GateType.How } gate ? RunProposalReviewReader.TryReadAsync(store, task, gate, cancellationToken) : Task.FromResult<ProposalReview?>(null);
 
     private bool? ReadBaseline(TaskId runId, WorkflowTask task)
         => RecoverableContinuation.Find(task) is { } pending

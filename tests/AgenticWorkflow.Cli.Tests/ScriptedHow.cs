@@ -3,12 +3,14 @@ using AgenticWorkflow.Application.Execution;
 namespace AgenticWorkflow.Cli.Tests;
 
 /// <summary>
-/// What a scripted Primary does when it proposes a HOW: it writes the change's design into the project, saying what the signal asks a person to decide, and
+/// What a scripted Primary does when it proposes a HOW: it writes the change's design of one capability into the project, saying what the signal asks a person to decide, and
 /// signals it. The change is the run's own, so the signal names it by <see cref="ScriptedWhat.Change"/> until the instructions say what it is.
 /// </summary>
 internal static class ScriptedHow
 {
-    public const string Design = ScriptedWhat.Change + "/design.md";
+    public const string Capability = "feature";
+
+    public const string Design = ScriptedWhat.Change + "/specs/" + Capability + "/design.md";
 
     public static AgentHowSignal Signal(string choice = "Write the symbol through a single helper?")
         => new([], $"Design: {choice}", [new AgentSurfaceDecision(choice, Design)]);
@@ -25,7 +27,7 @@ internal static class ScriptedHow
         if (ScriptedWhat.FindChange(prompts) is not { } change)
             return signal;
 
-        var path = Path.Combine(workspace, change.Replace('/', Path.DirectorySeparatorChar), "design.md");
+        var path = Path.Combine(workspace, change.Replace('/', Path.DirectorySeparatorChar), "specs", Capability, "design.md");
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, Body(signal));

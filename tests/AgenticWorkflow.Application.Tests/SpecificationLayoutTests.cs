@@ -25,7 +25,9 @@ public sealed class SpecificationLayoutTests
     [InlineData("openspec/changes/add-login/proposal.md", SpecificationArtifactRole.ChangeProposal)]
     [InlineData("openspec/changes/add-login/specs/auth/spec.md", SpecificationArtifactRole.ChangeWhat)]
     [InlineData("openspec/changes/add-login/specs/platform/auth/spec.md", SpecificationArtifactRole.ChangeWhat)]
-    [InlineData("openspec/changes/add-login/design.md", SpecificationArtifactRole.ChangeHow)]
+    [InlineData("openspec/changes/add-login/specs/auth/design.md", SpecificationArtifactRole.ChangeHow)]
+    [InlineData("openspec/changes/add-login/specs/platform/auth/design.md", SpecificationArtifactRole.ChangeHow)]
+    [InlineData("openspec/changes/add-login/design.md", SpecificationArtifactRole.ChangeHow)]   // the earlier, generic layout: still classified, no longer a HOW
     [InlineData("openspec/changes/add-login/tasks.md", SpecificationArtifactRole.ChangeTasks)]
     [InlineData("openspec/changes/add-login/.openspec.yaml", SpecificationArtifactRole.ChangeMetadata)]
     public void Each_conventional_artifact_has_its_role(string path, SpecificationArtifactRole role)
@@ -45,7 +47,7 @@ public sealed class SpecificationLayoutTests
     [InlineData("openspec/changes/proposal.md")]
     [InlineData("openspec/changes/add-login/notes.md")]
     [InlineData("openspec/changes/add-login/specs/spec.md")]
-    [InlineData("openspec/changes/add-login/specs/auth/design.md")]
+    [InlineData("openspec/changes/add-login/specs/design.md")]
     [InlineData("openspec/changes/add-login/sub/design.md")]
     [InlineData("openspec/changes/add-login/specs.md")]
     [InlineData("openspec/changes/other-change/proposal.md")]

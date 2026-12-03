@@ -61,6 +61,24 @@ public sealed record OperationalView
     /// </summary>
     public required SpecificationFilesView? HowFiles { get; init; }
 
+    /// <summary>
+    /// What accepting the pending ACCEPT gate will do to the specification workspace (what is promoted, what is archived, and whatever prevents it). Null when no ACCEPT
+    /// gate is pending, when the task has no specification change, or when the workspace is unknown.
+    /// </summary>
+    public FinalizationView? Finalization { get; init; }
+
+    /// <summary>
+    /// Set while a finalization of the workspace was interrupted: its specification files are not authoritative, so no finalization preview or proposal review is shown
+    /// from them, and recovery runs before any work proceeds. Null otherwise.
+    /// </summary>
+    public FinalizationRecoveryView? FinalizationRecovery { get; init; }
+
+    /// <summary>
+    /// What changed in the pending WHAT or HOW proposal, for the person who decides it: against current truth, or since the revision they last reviewed, with a new artifact
+    /// as a concise outline. A decision surface over the exact files; an approval never binds it. Null when no such proposal is pending or its preserved copies cannot be read.
+    /// </summary>
+    public ProposalReview? Review { get; init; }
+
     /// <summary>What the host could not read, one short line each (a missing metadata file, an unreadable record). Nothing was repaired or guessed.</summary>
     public required IReadOnlyList<string> Unavailable { get; init; }
 }

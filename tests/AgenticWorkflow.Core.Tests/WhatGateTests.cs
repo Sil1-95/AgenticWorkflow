@@ -367,7 +367,8 @@ public sealed class WhatGateTests
         stream.ApproveWhat(gateId, At(3));
 
         RecordPassingImplementation(stream, 4);
-        stream.ChangeWorkflowState(WorkflowState.Completed, "controller completes", At(6));
+        // the approved specification is finalized only after the person accepts, whatever acceptance was configured
+        stream.AcceptGate(stream.OpenAcceptGate(At(6)).Id, At(7));
 
         Assert.Equal(WorkflowState.Completed, stream.State.WorkflowState);
         Assert.Single(stream.State.ImplementationRevisions);

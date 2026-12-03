@@ -3,7 +3,13 @@
 // Nothing here reads a file or reproduces workflow logic. Every fact is taken from the read model as it is (state, stage, currentness, allowed actions); this module only chooses
 // words and groups them. A value a newer controller adds that this code does not know is shown humanized, never hidden and never guessed.
 
+import { isAcceptedFinalizing, recoveryNotice, recoveryOf } from "./finalization.js";
 import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
+
+const ACCEPTED_FINALIZING = "accepted_awaiting_completion";
+
+/** What a task whose ACCEPT is recorded but not yet completed is called. */
+export const ACCEPTED_FINALIZING_LABEL = "Accepted — finalizing";
 
 const PENDING_LABEL = {
   clarify_answer: "Answer a question",
@@ -18,6 +24,7 @@ export const pendingLabel = (kind) => PENDING_LABEL[kind] ?? String(kind ?? "").
 /** The tone a row or header takes: what the person should notice first. */
 export function toneOf(state, pendingRequest) {
   if (pendingRequest) return "attention";
+  // A task whose ACCEPT stands is neither waiting for a person nor idle: the controller is finishing it (see `detailOf` for when a conflict needs the person).
   if (state === "blocked" || state === "failed") return "blocked";
   if (state === "running") return "working";
   if (state === "completed") return "done";
@@ -38,7 +45,7 @@ export function rowOf(summary, now = Date.now()) {
     intent: oneLine(summary.intent, 110),
     project: folderName(summary.workspace),
     workspace: summary.workspace ?? "",
-    status: stateLabel(summary.state),
+    status: summary.stageReason === ACCEPTED_FINALIZING ? ACCEPTED_FINALIZING_LABEL : stateLabel(summary.state),
     stage: stageLabel(summary.stage),
     pending: summary.pendingRequest ? pendingLabel(summary.pendingRequest) : null,
     blocked: summary.state === "blocked" ? blockKindText(summary.block ?? "other") : null,
@@ -99,8 +106,9 @@ function resultNotices(task) {
 
 /** Why the workflow moved backward or stopped, in plain words, newest concern first. */
 export function movedBackNotices(task) {
-  if (FINISHED.has(task.state)) return resultNotices(task);
-  const notices = [];
+  const recovery = recoveryNotice(task);
+  if (FINISHED.has(task.state)) return [...(recovery ? [recovery] : []), ...resultNotices(task)];
+  const notices = recovery ? [recovery] : [];
   // What the agent does next is said only while someone can be doing it.
   const revising = (text) => (task.state === "blocked" ? "" : text);
   for (const r of task.reclassifications ?? []) {
@@ -215,7 +223,9 @@ export function stageSentence(task) {
 
 /** The read-only part of the detail: header facts, then named sections as markdown. */
 export function detailOf(task, now = Date.now()) {
-  const tone = toneOf(task.state, task.pendingRequest);
+  // A conflict that stops the recovery of an accepted finalization is the one case where a person is needed; otherwise the controller finishes it by itself.
+  const needsPerson = isAcceptedFinalizing(task) && recoveryOf(task)?.needsPerson === true;
+  const tone = needsPerson ? "attention" : toneOf(task.state, task.pendingRequest);
   const sections = [
     { id: "revision", title: "Semantic revision", markdown: bullet(revisionLines(task)) },
     { id: "work", title: "Implementation & verification", markdown: bullet(implementationLines(task)) },
@@ -229,7 +239,7 @@ export function detailOf(task, now = Date.now()) {
     id: task.taskId,
     intent: task.intent,
     tone,
-    status: stateLabel(task.state),
+    status: isAcceptedFinalizing(task) ? ACCEPTED_FINALIZING_LABEL : stateLabel(task.state),
     stage: stageLabel(task.stage),
     stageReason: stageSentence(task),
     stateReason: task.stateReason,

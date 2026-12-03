@@ -185,7 +185,7 @@ public sealed class SpecificationSafetyCliTests
 
         var (approved, output) = await CommandAsync(run.Harness, "approve", run.Id.ToString(), "--gate", how.ToString());
 
-        Assert.True(approved == 0, output);
+        Assert.True(approved == 17, output);
     }
 
     [Fact]
@@ -339,6 +339,6 @@ public sealed class SpecificationSafetyCliTests
 
         var (exit, output) = await CommandAsync(run.Harness, "continue", run.Id.ToString());
 
-        Assert.True(exit == 0, output);
+        Assert.True(exit == 17, output);
     }
 }

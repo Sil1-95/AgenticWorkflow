@@ -36,6 +36,22 @@ public sealed record WorkflowTask
     public AcceptanceRequirement Acceptance { get; internal init; } = AcceptanceRequirement.HumanRequired;
 
     /// <summary>
+    /// True when accepting the task finalizes a specification change (it has an approved WHAT or HOW): the controller promotes and archives it, and only after a person
+    /// reviewed exactly that.
+    /// </summary>
+    public bool RequiresSpecificationFinalization => ApprovedWhat is not null || ApprovedHow is not null;
+
+    /// <summary>
+    /// The acceptance this task actually needs now: the configured one, raised to <see cref="AcceptanceRequirement.HumanRequired"/> while
+    /// <see cref="RequiresSpecificationFinalization"/>. The configured <see cref="Acceptance"/> is never rewritten.
+    /// </summary>
+    public AcceptanceRequirement EffectiveAcceptance
+        => Acceptance == AcceptanceRequirement.HumanRequired || RequiresSpecificationFinalization ? AcceptanceRequirement.HumanRequired : AcceptanceRequirement.NotRequired;
+
+    /// <summary>True when the final human ACCEPT is required only because specification finalization exists; the configured acceptance was none.</summary>
+    public bool IsAcceptanceEscalated => Acceptance == AcceptanceRequirement.NotRequired && RequiresSpecificationFinalization;
+
+    /// <summary>
     /// True when the human required, at creation, that the task's WHAT be approved before anything is implemented. Fixed in the first event: nothing
     /// later (configuration, the agent) can remove it.
     /// </summary>
@@ -161,6 +177,13 @@ public sealed record WorkflowTask
 
     /// <summary>The gate awaiting a decision, or null. There is at most one: it is always the latest gate opened.</summary>
     public Gate? PendingGate => Gates.IsEmpty || DecisionFor(Gates[^1].Id) is not null ? null : Gates[^1];
+
+    /// <summary>
+    /// The ACCEPT gate the human accepted while the task is not completed yet, or null. The acceptance is the human's decision and stands; what remains is the controller's
+    /// finalization of the accepted result, after which the task completes. While it is set nothing but that completion can be recorded.
+    /// </summary>
+    public Gate? AcceptedPendingCompletion
+        => WorkflowState == WorkflowState.Running && !Gates.IsEmpty && Gates[^1].Type == GateType.Accept && DecisionFor(Gates[^1].Id) is { Action: GateAction.Accept } ? Gates[^1] : null;
 
     public GateDecision? DecisionFor(GateId gateId)
         => GateDecisions.FirstOrDefault(d => d.GateId == gateId);
@@ -366,7 +389,7 @@ public sealed record WorkflowTask
            && CurrentImplementationRevision is { } implementation
            && implementation.SemanticRevisionId == CurrentSemanticRevisionId
            && CurrentVerification is { } verification
-           && verification.AllowsJudgement(Acceptance);
+           && verification.AllowsJudgement(EffectiveAcceptance);
 
     /// <summary>True when REVIEW is required: the human required it at creation, or the working agent requested it. A requirement only ever grows.</summary>
     public bool IsReviewRequired => ReviewRequired || ReviewEscalated;
@@ -656,7 +679,7 @@ public sealed record WorkflowTask
            && (gate.Type is GateType.Clarify or GateType.What or GateType.How
                || (gate.ImplementationRevisionId == CurrentImplementationRevisionId
                    && CurrentVerification is { } verification
-                   && verification.AllowsJudgement(Acceptance)
+                   && verification.AllowsJudgement(EffectiveAcceptance)
                    && verification.Id == gate.VerificationRunId
                    && IsReviewSatisfied
                    && IsProveSatisfied));

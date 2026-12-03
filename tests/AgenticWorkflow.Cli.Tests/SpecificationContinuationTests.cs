@@ -116,7 +116,7 @@ public sealed class SpecificationContinuationTests : IDisposable
         Assert.Null(problem);
 
         _turns.Enqueue(write);
-        _signals.HowByTurn[2] = new AgentHowSignal([], null, [new AgentSurfaceDecision("Add it in one place?", Change + "design.md")]);
+        _signals.HowByTurn[2] = new AgentHowSignal([], null, [new AgentSurfaceDecision("Add it in one place?", Change + "specs/feature/design.md")]);
 
         var tasks = await _store.OpenExistingAsync(Run, CancellationToken.None);
 
@@ -124,7 +124,7 @@ public sealed class SpecificationContinuationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("design.md")]
+    [InlineData("specs/feature/design.md")]
     [InlineData("tasks.md")]
     public async Task What_the_approved_WHAT_does_not_hold_is_still_authored_across_the_approval(string file)
     {
@@ -133,7 +133,7 @@ public sealed class SpecificationContinuationTests : IDisposable
         var result = await ContinueAsync(gate, () =>
         {
             Edit(Change + file);
-            Edit(Change + "design.md");   // what is proposed in the turn is a design
+            Edit(Change + "specs/feature/design.md");   // what is proposed in the turn is a design
         });
 
         Assert.Equal(DirectRunStatus.AwaitingHow, result.Status);
@@ -217,7 +217,7 @@ public sealed class SpecificationContinuationTests : IDisposable
             {
                 case "an artifact is missing": artifacts.RemoveAt(0); break;
                 case "an artifact has another content": artifacts[0]!["bytesDigest"] = "sha256:" + new string('0', 64); break;
-                case "an artifact has another path": artifacts[0]!["path"] = Change + "design.md"; break;
+                case "an artifact has another path": artifacts[0]!["path"] = Change + "specs/feature/design.md"; break;
                 case "a digest is not one": artifacts[0]!["textDigest"] = "unknown"; break;
                 case "a path is no artifact": artifacts[0]!["path"] = Source; break;
                 case "the change is another": specification["activeChange"] = "add-logout"; break;

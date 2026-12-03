@@ -16,3 +16,24 @@ public interface ISpecificationDocumentReader
     /// </summary>
     Task<IReadOnlyList<SpecificationDocument>> ReadDocumentsAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Says whether the current specification files of a workspace can be trusted as the project's specifications right now.</summary>
+public interface ISpecificationAuthority
+{
+    /// <summary>Returns when they can. Throws <see cref="SpecificationAuthorityUnavailableException"/> while a finalization is interrupted and recovery is pending.</summary>
+    void RequireAvailable(string workspacePath);
+}
+
+/// <summary>The current specification files are not authoritative: a finalization was interrupted and must be recovered first. Nothing was read.</summary>
+public sealed class SpecificationAuthorityUnavailableException(string owner, string message) : InvalidOperationException(message)
+{
+    /// <summary>The run that owns the interrupted finalization.</summary>
+    public string Owner { get; } = owner;
+
+    public static string Describe(string owner, string? blockedPath, string? blockedReason)
+        => "Specification finalization was interrupted. Current specification files are not authoritative yet. "
+           + (blockedReason is null
+               ? "AgenticWorkflow must finish recovery before work can continue. It does so the next time the workspace is used. "
+               : $"Automatic recovery stopped at '{blockedPath}': {blockedReason} ")
+           + $"Owner: {owner}";
+}

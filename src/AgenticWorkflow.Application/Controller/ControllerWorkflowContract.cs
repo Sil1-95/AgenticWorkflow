@@ -155,6 +155,12 @@ public sealed record AcceptTaskRequest : ControllerRequest
     public required string ImplementationRevisionId { get; init; }
 
     public required string VerificationRunId { get; init; }
+
+    /// <summary>
+    /// The fingerprint of the finalization preview the person was shown (what accepting does to the specification workspace), when the task has a specification change.
+    /// The acceptance is refused unless it still is what accepting would do.
+    /// </summary>
+    public string? Finalization { get; init; }
 }
 
 /// <summary>Cancels a task that is waiting for a person or blocked. A task whose work the controller is supervising is not aborted by this request.</summary>
@@ -237,7 +243,7 @@ public sealed record RequestChangesInstruction(
     Guid? VerificationRunId,
     TaskPresence Presence) : WorkflowInstruction(ControllerOperations.RequestChanges);
 
-public sealed record AcceptInstruction(TaskId TaskId, GateId GateId, Guid SemanticRevisionId, Guid ImplementationRevisionId, Guid VerificationRunId)
+public sealed record AcceptInstruction(TaskId TaskId, GateId GateId, Guid SemanticRevisionId, Guid ImplementationRevisionId, Guid VerificationRunId, string? Finalization = null)
     : WorkflowInstruction(ControllerOperations.Accept);
 
 public sealed record AbortTaskInstruction(TaskId TaskId, GateId? GateId) : WorkflowInstruction(ControllerOperations.Abort);

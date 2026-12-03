@@ -63,6 +63,9 @@ internal sealed class ApproveCommand(CliServices services)
         var how = snapshot.Task.Gates.FirstOrDefault(g => g.Id == gateId)?.Type == GateType.How;
         var stage = how ? "HOW" : "WHAT";
 
+        // An interrupted finalization of this workspace is completed first: nothing proceeds against specifications that are not authoritative.
+        await services.FinalizationFor(store).RecoverAsync(ContinuationPreflight.LoadTrustedSettings(services, store, runId).Workspace, cancellationToken).ConfigureAwait(false);
+
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         // Is this the run's open, current proposal? (Reads only; the same check is made again atomically when the approval is recorded.)
         if (how)

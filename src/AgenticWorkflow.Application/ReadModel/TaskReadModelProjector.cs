@@ -72,6 +72,9 @@ public static partial class TaskReadModelProjector
         if (task.IsTerminal)
             return (WorkflowStage.None, StageReason.Terminal);
 
+        if (task.AcceptedPendingCompletion is not null)
+            return (WorkflowStage.Accept, StageReason.AcceptedAwaitingCompletion);
+
         if (task.PendingGate is { } gate)
         {
             return gate.Type switch
@@ -120,7 +123,7 @@ public static partial class TaskReadModelProjector
         if (task.CurrentVerification is not { } verification)
             return (WorkflowStage.Verify, StageReason.AwaitingVerification);
 
-        if (!verification.AllowsJudgement(task.Acceptance))
+        if (!verification.AllowsJudgement(task.EffectiveAcceptance))
             return (WorkflowStage.Implement, StageReason.VerificationFailed);
 
 
@@ -130,7 +133,7 @@ public static partial class TaskReadModelProjector
         if (!task.IsProveSatisfied)
             return task.IsProveDue ? (WorkflowStage.Prove, StageReason.ProveDue) : (WorkflowStage.Implement, StageReason.ProofFindingsOwed);
 
-        return task.Acceptance == AcceptanceRequirement.HumanRequired
+        return task.EffectiveAcceptance == AcceptanceRequirement.HumanRequired
             ? (WorkflowStage.Accept, StageReason.AcceptGateNotYetOpened)
             : (WorkflowStage.Completion, StageReason.EligibleToComplete);
     }

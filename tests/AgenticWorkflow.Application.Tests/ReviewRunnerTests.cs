@@ -702,7 +702,7 @@ public sealed class ReviewRunnerTests
         rig.Signals.RaiseReview(2, Pass());
         var next = await rig.Runner().ContinueAfterHumanInputAsync(Fixture.TaskOne, rig.Definition(), rig.Baselines.Saved.Last().Baseline);
 
-        Assert.Equal(DirectRunStatus.Completed, next.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, next.Status);
         var finished = await rig.LoadAsync();
         Assert.Equal(2, finished.Reviews.Length);
         Assert.Equal(ReviewStatus.PassedCurrent, finished.ReviewStatus);

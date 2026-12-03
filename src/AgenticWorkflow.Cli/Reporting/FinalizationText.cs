@@ -1,0 +1,95 @@
+using System.Text;
+using AgenticWorkflow.Application.Finalization;
+using AgenticWorkflow.Application.ReadModel;
+
+namespace AgenticWorkflow.Cli.Reporting;
+
+/// <summary>How what accepting does to the specification workspace is told to a person: the semantic result first, the identity of it as a detail.</summary>
+internal static class FinalizationText
+{
+    /// <summary>The preview shown with a pending ACCEPT gate.</summary>
+    public static string Preview(string runId, string gateId, FinalizationView view, string indent = "  ")
+    {
+        var text = new StringBuilder();
+
+        if (view.AcceptanceEscalated)
+            text.AppendLine($"{indent}This run is configured without acceptance. Your ACCEPT is required anyway, because accepting finalizes approved WHAT/HOW into the current specifications.");
+
+        text.AppendLine($"{indent}On ACCEPT (the controller finalizes the specifications; no agent does):");
+
+        if (view.Status == FinalizationStatus.Blocked)
+        {
+            text.AppendLine($"{indent}  BLOCKED, so ACCEPT is refused until you request changes:");
+
+            foreach (var blocker in view.Blockers)
+                text.AppendLine($"{indent}    - {blocker}");
+        }
+
+        foreach (var file in view.Files)
+            text.AppendLine($"{indent}  {File(file.Role, file.Action)} {file.Path}");
+
+        if (view.Files.Count == 0 && view.Status == FinalizationStatus.Ready)
+            text.AppendLine($"{indent}  No current specification file changes.");
+
+        text.AppendLine($"{indent}  Archives the change: {view.Change} -> {view.ArchiveTo}");
+        text.AppendLine($"{indent}  {(view.UnaffectedCount == 0 ? "No other current specification files exist." : $"{view.UnaffectedCount} other current specification file(s) are not touched.")}");
+        text.AppendLine($"{indent}  Details: {view.Fingerprint}");
+
+        if (view.Status == FinalizationStatus.Ready)
+            text.AppendLine($"{indent}  Accept exactly this preview (required): aw accept {runId} --gate {gateId} --finalization {view.Fingerprint}");
+
+        return text.ToString();
+    }
+
+    /// <summary>Why the current specifications cannot be relied on while a finalization was interrupted, and what happens about it.</summary>
+    public static string Recovery(FinalizationRecoveryView view, string indent = "")
+    {
+        var text = new StringBuilder();
+
+        if (view.Accepted)
+        {
+            text.AppendLine($"{indent}ACCEPT: approved. Your ACCEPT is recorded and stands.");
+            text.AppendLine($"{indent}Finalization: interrupted. Workflow: not completed yet.");
+        }
+
+        text.AppendLine($"{indent}Specification finalization was interrupted.");
+        text.AppendLine($"{indent}Current specification files are not authoritative yet.");
+
+        if (view.NeedsPerson)
+        {
+            text.AppendLine($"{indent}Automatic recovery stopped and needs you: {view.Conflict}");
+
+            if (view.ConflictPath is not null)
+                text.AppendLine($"{indent}Conflicting file: {view.ConflictPath}");
+        }
+        else
+        {
+            text.AppendLine($"{indent}AgenticWorkflow must finish recovery before work can continue; it does so automatically the next time you continue, accept, request changes or start a run in this project.");
+            text.AppendLine(view.Accepted
+                ? $"{indent}The accepted specifications will be completed exactly as accepted."
+                : $"{indent}It was never accepted, so nothing was promoted and it will simply be discarded.");
+        }
+
+        text.AppendLine($"{indent}Owner: {view.Owner}");
+
+        return text.ToString();
+    }
+
+    /// <summary>What accepting did, printed after it.</summary>
+    public static string Result(FinalizationPlan plan)
+    {
+        var text = new StringBuilder();
+
+        text.AppendLine("Specifications finalized by the controller:");
+
+        foreach (var file in plan.Files)
+            text.AppendLine($"  {File(file.Role, file.Kind)} {file.Path}");
+
+        text.AppendLine($"  Archived the change: {plan.ActiveDirectory} -> {plan.ArchiveDirectory}");
+
+        return text.ToString();
+    }
+
+    private static string File(FinalizationFileRole role, FinalizationFileKind kind)
+        => $"{(role == FinalizationFileRole.What ? "WHAT" : "HOW ")} {kind switch { FinalizationFileKind.Create => "create ", FinalizationFileKind.Replace => "replace", _ => "keep   " }}";
+}

@@ -46,17 +46,15 @@ public sealed record SpecificationCurrency(SpecificationCurrencyStatus Status, I
     /// Reads the files of <paramref name="recorded"/>'s change now and compares them with it. It answers for the design files only: whether a WHAT it was designed
     /// against still stands is a question of its own.
     /// </summary>
-    /// <param name="what">The files of the WHAT the recorded set was designed against, or null when it was designed without one.</param>
     public static Task<SpecificationCurrency> ObserveAsync(
         ISpecificationDocumentReader reader,
         string workspacePath,
         HowArtifactSet recorded,
-        WhatArtifactSet? what,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(recorded);
 
-        return ObserveAsync(reader, workspacePath, recorded.Change, documents => HowSets.Differences(recorded, what, documents), cancellationToken);
+        return ObserveAsync(reader, workspacePath, recorded.Change, documents => HowSets.Differences(recorded, documents), cancellationToken);
     }
 
     /// <summary>
@@ -81,7 +79,7 @@ public sealed record SpecificationCurrency(SpecificationCurrencyStatus Status, I
         };
     }
 
-    /// <summary>The files <paramref name="gate"/> names against the project's files now. A HOW is compared as designed against the WHAT it names, if any.</summary>
+    /// <summary>The files <paramref name="gate"/> names against the project's files now. A HOW is compared as its own files.</summary>
     public static Task<SpecificationCurrency> ObserveAsync(
         ISpecificationDocumentReader reader,
         string workspacePath,
@@ -97,7 +95,7 @@ public sealed record SpecificationCurrency(SpecificationCurrencyStatus Status, I
 
         var how = gate.How ?? throw new ArgumentException("Only a WHAT or a HOW gate names files.", nameof(gate));
 
-        return ObserveAsync(reader, workspacePath, how.Artifacts, task.WhatDesignedAgainst(how)?.Artifacts, cancellationToken);
+        return ObserveAsync(reader, workspacePath, how.Artifacts, cancellationToken);
     }
 
     private static async Task<SpecificationCurrency> ObserveAsync(
@@ -157,7 +155,7 @@ public sealed record StaleApproval(ReclassificationStage Stage, SpecificationCur
         if (task.ApprovedHow is not { } how)
             return null;
 
-        var design = await SpecificationCurrency.ObserveAsync(reader, workspacePath, how.Artifacts, task.WhatDesignedAgainst(how)?.Artifacts, cancellationToken).ConfigureAwait(false);
+        var design = await SpecificationCurrency.ObserveAsync(reader, workspacePath, how.Artifacts, cancellationToken).ConfigureAwait(false);
 
         return design.IsCurrent ? null : new StaleApproval(ReclassificationStage.How, design);
     }

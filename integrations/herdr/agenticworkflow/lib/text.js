@@ -31,6 +31,7 @@ const STAGE_REASON = {
   awaiting_human_answer: "The agent asked a question and is waiting for your answer.",
   awaiting_human_approval: "A proposal is waiting for your decision.",
   awaiting_human_acceptance: "The work is waiting for your ACCEPT.",
+  accepted_awaiting_completion: "Your ACCEPT is recorded. AgenticWorkflow is finalizing the specifications before the task completes.",
   proposal_not_yet_made: "The agent has not proposed it yet.",
   proposal_revision_owed: "The agent owes a revised proposal.",
   approval_invalidated: "An earlier approval no longer applies, so it must be approved again.",

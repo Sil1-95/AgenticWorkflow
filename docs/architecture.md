@@ -63,7 +63,7 @@ unknown properties).
 
 Main parts: `state`, `stage` and `stageReason` (where the task stands and why), `requirements`, `semanticRevision(s)`, `implementation`, `verification`, `gates[]` (each with its binding, content
 hash, `isCurrent` and `staleReasons` (for an open gate: it may still be decided; for an approved WHAT or HOW: the approval still stands, which its own new semantic revision does not change, and only an invalidation, a newer proposal of the stage or a later requirement change, or for a HOW a strategy change, ends); a WHAT or HOW gate carries its decision surface and the files it binds, never their text, and a HOW gate what it was designed against), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
-`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, and `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did: facts about the run that are not workflow state). Free text in it is data, never an
+`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did, and `finalization`, what accepting the pending ACCEPT gate will promote and archive, its fingerprint and whatever blocks it: facts about the run that are not workflow state). Free text in it is data, never an
 instruction or an approval. It carries the opaque native session identifiers of the sessions that took part (each role's, a reviewer's, a prover's and the working agent's), which a client may
 use to attribute work to a session and to find it; they are local identifiers, not credentials. No model transcript is copied into it.
 
@@ -184,7 +184,7 @@ REVIEW, PROVE and ACCEPT bind to it like any other revision without counting it 
 
 Every task started by `aw` has a **specification layout** reserved for it: the root `openspec` and one **active change**, `aw-<run id>`. The controller names it before any agent starts and
 records it with the task's execution settings; it is never derived from conversation text or chosen by an agent. Under the root, `specs/<capability>/spec.md` and `design.md` are **current
-truth**; `changes/<active change>/` holds `proposal.md`, `design.md`, `tasks.md`, `.openspec.yaml` and `specs/<capability>/spec.md`. Nothing else is a specification artifact. When these
+truth**; `changes/<active change>/` holds `proposal.md`, `tasks.md`, `.openspec.yaml` and, per capability, `specs/<capability>/spec.md` (the WHAT) and `specs/<capability>/design.md` (the HOW). Nothing else is a specification artifact. When these
 files exist and who may write them, in terms of the workflow: [the WHAT as project files](concepts.md#the-what-as-project-files).
 
 **The layout is in force only for a task with a WHAT or a HOW stage**, which the controller reads from the task's history: that stage is required, was asked for by reclassification, or
@@ -243,8 +243,9 @@ The same steps, for a design made against the intent that stands:
 
 1. `propose_how` carries further current design paths, a summary and decisions: no design text. It counts only on a task with a HOW stage and, where the task also has a WHAT stage, an approved
    WHAT.
-2. The controller first compares the files of an approved WHAT, where there is one, then composes the set: the change's `design.md`, the `design.md` beside each current specification such a WHAT
-   declared, and the declared current designs. The set names its **basis**: the semantic revision whose intent the design answers and, where there is a WHAT, that approval's gate, semantic
+2. The controller first compares the files of an approved WHAT, where there is one, then composes the set: the change's capability designs (`specs/<capability>/design.md`, each a **target**), the
+   current design of each target as its base, and the declared current designs of other capabilities, which are read-only **dependencies**. A change with no capability design, or with only a generic
+   `design.md` that names no capability, is refused before any gate opens, in the ordinary repair flow. A WHAT's sibling designs are not bound unless declared. The set names its **basis**: the semantic revision whose intent the design answers and, where there is a WHAT, that approval's gate, semantic
    revision and identity. The WHAT's own files are not listed again.
 3. It preserves the bytes, reads the files (and the WHAT's) again, and opens the gate over exactly that set against the stream version it started from. The domain refuses, on replay too, a basis
    that is not the one in force: another semantic revision, a missing WHAT, or a WHAT the task does not have.
@@ -274,9 +275,11 @@ start when it is missing, damaged, of another version, or does not list the arti
 
 Limits:
 
-* Nothing merges a change into current truth or archives it, and concurrent changes are not reconciled.
+* Only the controller's finalization on ACCEPT merges a change into current truth and archives it ([how](concepts.md#finalization-what-accept-does-to-the-specifications)); concurrent changes are not
+  reconciled, and a change that no longer applies cleanly blocks its ACCEPT instead of being rebased. A task with acceptance `none` that has an approved WHAT or HOW is still finalized, so its ACCEPT is required: the effective acceptance (`WorkflowTask.EffectiveAcceptance`) is derived from the approved
+  artifacts and the configured one is never rewritten. A task without either completes as configured. The finalization fingerprint is mandatory at the service boundary; replay enforces the same effective acceptance as the write path, so a history that completes such a task without an accepted ACCEPT gate is rejected. AgenticWorkflow is alpha: streams that violate current semantics are not migrated and may become unreadable.
 * ACCEPT and the working-tree status compare the implementation fingerprint and the files of the approved WHAT and HOW. A later change to an ignored artifact outside those sets (`tasks.md`,
-  other current specifications and designs, and `design.md` on a task without a HOW stage) is not noticed by them.
+  other current specifications and designs, and designs on a task without a HOW stage) is not noticed by them.
 * The comparison sees what Git reports, the artifacts and, on Windows, tracked paths renamed by case alone. Other ignored files are not seen.
 * For a task with a WHAT or HOW stage, the specification areas must be ordinary files and directories holding UTF-8 text within the size limits above: a link in them, or a file that is not, stops
   that task from observing the project. Other tasks are unaffected.

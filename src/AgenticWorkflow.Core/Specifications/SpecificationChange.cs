@@ -23,5 +23,8 @@ public sealed record SpecificationChange
 
     public string Directory => $"{Root}/changes/{Change}";
 
+    /// <summary>Where the change is kept once it has been finalized: its provenance, never an active input to any specification.</summary>
+    public string ArchiveDirectory => $"{Root}/changes/archive/{Change}";
+
     public override string ToString() => Directory;
 }

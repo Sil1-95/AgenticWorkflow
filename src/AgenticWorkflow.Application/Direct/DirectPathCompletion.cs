@@ -72,7 +72,7 @@ public static class DirectPathCompletion
 
         var reasons = VerifiedImplementationReasons(task);
 
-        if (task.Acceptance == AcceptanceRequirement.NotRequired)
+        if (task.EffectiveAcceptance == AcceptanceRequirement.NotRequired)
         {
             // The controller records the completion itself, so the task must be the one the controller is driving: RUNNING, with no gate to wait for.
             if (!task.IsTerminal && task.WorkflowState != WorkflowState.Running)
@@ -126,7 +126,7 @@ public static class DirectPathCompletion
         var verification = task.LatestVerificationFor(implementation.Id);
         if (verification is null)
             reasons.Add(DirectCompletionReasons.CurrentImplementationNotVerified);
-        else if (!verification.AllowsJudgement(task.Acceptance))
+        else if (!verification.AllowsJudgement(task.EffectiveAcceptance))
             reasons.Add(verification.Outcome == VerificationOutcome.Unavailable ? DirectCompletionReasons.VerificationUnavailable : DirectCompletionReasons.CurrentVerificationFailed);
 
         return reasons;

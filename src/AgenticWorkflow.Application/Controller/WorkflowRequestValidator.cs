@@ -226,7 +226,7 @@ public static class WorkflowRequestValidator
             return Invalid("An acceptance names the semantic revision, the implementation and the verification that were reviewed, each a GUID.");
         }
 
-        return (new AcceptInstruction(task, gate, revision, implementation, verification), null);
+        return (new AcceptInstruction(task, gate, revision, implementation, verification, string.IsNullOrWhiteSpace(request.Finalization) ? null : request.Finalization.Trim()), null);
     }
 
     private static (WorkflowInstruction?, ControllerError?) Abort(AbortTaskRequest request)

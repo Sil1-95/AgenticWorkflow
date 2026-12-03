@@ -210,9 +210,11 @@ public sealed class ReclassificationTests
 
         Assert.ThrowsAny<DomainException>(() => needsAccept.OpenAcceptGate(At(12)));
 
-        // after a fresh implementation and verification, completion is possible again
+        // after a fresh implementation and verification, the work can be judged again; the approved specifications make that the person's ACCEPT
         Implement(stream, 12, "tree:2");
-        stream.CompleteVerified(At(14));
+        Assert.Throws<InvalidWorkflowTransitionException>(() => stream.CompleteVerified(At(14)));
+        var accept = stream.OpenAcceptGate(At(14));
+        stream.AcceptGate(accept.Id, At(15));
         Assert.Equal(WorkflowState.Completed, stream.State.WorkflowState);
     }
 
@@ -617,10 +619,17 @@ public sealed class ReclassificationTests
         var (stream, _, _) = ApprovedAndImplemented();
         Reclassify(stream, ReclassificationStage.How, 8);
         ApproveHow(stream, 10, "Inline retry loop.");
+
+        Assert.False(stream.State.HasCurrentJudgeableVerification);
+        Assert.ThrowsAny<DomainException>(() => stream.OpenAcceptGate(At(11)));
+
         Implement(stream, 12, "tree:2");
 
-        stream.CompleteVerified(At(14));
-
+        // configured as none, but it finalizes approved specifications: only the person's ACCEPT over the fresh verification completes it
+        Assert.Equal(AcceptanceRequirement.NotRequired, stream.State.Acceptance);
+        Assert.True(stream.State.IsAcceptanceEscalated);
+        Assert.Throws<InvalidWorkflowTransitionException>(() => stream.CompleteVerified(At(14)));
+        stream.AcceptGate(stream.OpenAcceptGate(At(14)).Id, At(15));
         Assert.Equal(WorkflowState.Completed, stream.State.WorkflowState);
     }
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -19,7 +20,8 @@ internal sealed record RunReport(
     TaskId RunId,
     string Workspace,
     TimeSpan Elapsed,
-    IReadOnlyList<string> ChangedPaths);
+    IReadOnlyList<string> ChangedPaths,
+    ProposalReview? Review = null);
 
 /// <summary>
 /// The human-readable ending of a run. Every outcome has its own heading and says what it means and what to do next; an incomplete run never
@@ -61,6 +63,7 @@ internal static class RunReportRenderer
                 AppendReclassificationIfAny(text, report.Result.Task.Task);
                 text.AppendLine();
                 AppendWhat(text, report.Result.Task.Task, proposed, indent: "  ");
+                AppendReview(text, report, "  ");
                 text.AppendLine();
                 text.AppendLine("Approve it, send it back, or stop:");
                 AppendWhatActions(text, report.RunId, proposed, indent: "  ");
@@ -81,6 +84,7 @@ internal static class RunReportRenderer
                 AppendReclassificationIfAny(text, report.Result.Task.Task);
                 text.AppendLine();
                 AppendHow(text, report.Result.Task.Task, proposed, indent: "  ");
+                AppendReview(text, report, "  ");
                 text.AppendLine();
                 text.AppendLine("Approve it, send it back, or stop:");
                 AppendWhatActions(text, report.RunId, proposed, indent: "  ");
@@ -99,7 +103,7 @@ internal static class RunReportRenderer
             AppendVerification(text, snapshot.Task, report.Outcome);
             ReviewText.Append(text, snapshot.Task);
             ProofText.Append(text, snapshot.Task);
-            text.AppendLine($"Acceptance: {AcceptancePolicy.Describe(snapshot.Task.Acceptance)}");
+            text.AppendLine($"Acceptance: {AcceptancePolicy.Describe(snapshot.Task)}");
         }
 
         AppendChanged(text, report.ChangedPaths);
@@ -197,7 +201,7 @@ internal static class RunReportRenderer
         {
             case RunOutcome.Completed when noChange:
                 text.AppendLine($"No project change was required: the agent concluded so explicitly, nothing was implemented, and {(IsUnverified(report) ? "the project defines no check to verify it with" : "the controller verified the unchanged working tree")}.");
-                text.AppendLine(report.Result.Task?.Task.Acceptance == AcceptanceRequirement.NotRequired
+                text.AppendLine(report.Result.Task?.Task.EffectiveAcceptance == AcceptanceRequirement.NotRequired
                     ? "This run does not require acceptance, so the controller completed it. No gate was opened and no human action is pending."
                     : "You accepted that conclusion; the task is complete.");
                 text.AppendLine();
@@ -217,7 +221,7 @@ internal static class RunReportRenderer
                 break;
 
             case RunOutcome.Completed:
-                text.AppendLine(report.Result.Task?.Task.Acceptance == AcceptanceRequirement.NotRequired
+                text.AppendLine(report.Result.Task?.Task.EffectiveAcceptance == AcceptanceRequirement.NotRequired
                     ? "The controller verified the final working tree and this run does not require acceptance, so the controller completed it. No gate was opened and no human action is pending."
                     : IsUnverified(report)
                         ? "You accepted work the controller could not verify (the project defines no check); the task is complete."
@@ -509,6 +513,12 @@ internal static class RunReportRenderer
         var since = task.HasWhatStage ? "; the task has had a WHAT stage since, which this design was not made against" : string.Empty;
 
         return $"Designed against semantic intent revision {Ordinal(basis.Intent)} ({basis.Intent}), without a WHAT specification{since}";
+    }
+
+    private static void AppendReview(StringBuilder text, RunReport report, string indent)
+    {
+        if (report.Review is { } review)
+            ProposalReviewText.Append(text, review, report.RunId, indent);
     }
 
     private static void AppendReclassificationIfAny(StringBuilder text, WorkflowTask task)

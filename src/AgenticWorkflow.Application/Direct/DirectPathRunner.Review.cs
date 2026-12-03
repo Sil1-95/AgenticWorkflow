@@ -74,14 +74,18 @@ public sealed partial class DirectPathRunner
         if (noChange)
             verified = $"no project change required; {verified}";
 
-        if (snapshot.Task.Acceptance == AcceptanceRequirement.HumanRequired)
+        if (snapshot.Task.EffectiveAcceptance == AcceptanceRequirement.HumanRequired)
         {
             // The controller, not the agent, opens the human's final ACCEPT over exactly this implementation and this verification. The workflow
             // becomes AWAITING_HUMAN and stays so durably: the session is stopped below and the gate is decided later, from any process.
             snapshot = await CommitAsync(run, () => _tasks.OpenAcceptGateAsync(snapshot, ct)).ConfigureAwait(false);
             run.Snapshot = snapshot;
 
-            return Build(run, DirectRunStatus.AwaitingAcceptance, $"{verified}{reviewed}; awaiting the human ACCEPT", snapshot);
+            var because = snapshot.Task.IsAcceptanceEscalated
+                ? "; the human ACCEPT is required although acceptance is configured as none, because accepting finalizes the approved specifications"
+                : string.Empty;
+
+            return Build(run, DirectRunStatus.AwaitingAcceptance, $"{verified}{reviewed}; awaiting the human ACCEPT{because}", snapshot);
         }
 
         // No acceptance required: the controller's own verification (and, when required, the independent review) is the confidence this task asked for, so the controller

@@ -51,6 +51,9 @@ internal sealed class RequestChangesCommand(CliServices services)
 
         // ---- refuse what can be refused before anything is recorded ----------------------------------------------------------
         var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
+
+        // An interrupted finalization of this workspace is completed before the workspace is observed: nothing proceeds against specifications that are not authoritative.
+        await services.FinalizationFor(store).RecoverAsync(settings.Workspace, cancellationToken).ConfigureAwait(false);
         var baseline = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, settings.Specification?.InForceFor(snapshot.Task), cancellationToken).ConfigureAwait(false);
         ContinuationPreflight.RequireUsableConversation(services, store, runId, snapshot.Task);
         ContinuationPreflight.RequireLaunchable(services, snapshot.Task);
@@ -66,8 +69,8 @@ internal sealed class RequestChangesCommand(CliServices services)
                 RecordBaseline(store, runId, pending.Id, baseline);
 
             // ---- the decision: gate closed as not approved, RUNNING, new semantic revision (one atomic append) -----------------
-            var outcome = await new AcceptGateService(tasks, services.Workspace)
-                .RequestChangesAsync(runId, gateId, request.Feedback, cancellationToken)
+            var outcome = await new AcceptGateService(tasks, services.Workspace, services.FinalizationFor(store))
+                .RequestChangesAsync(runId, gateId, request.Feedback, cancellationToken, settings.Workspace)
                 .ConfigureAwait(false);
 
             banner.WriteLine($"Run: {runId}");

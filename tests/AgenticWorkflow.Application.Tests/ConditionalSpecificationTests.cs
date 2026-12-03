@@ -86,7 +86,7 @@ public sealed class ConditionalSpecificationTests
 
         Assert.True(result.Status == DirectRunStatus.AwaitingHow, result.Reason);
         Assert.Equal(WhatFixtures.Layout.ActiveChange, Assert.Single(rig.H.Runtime.SendAuthorities).Authoring!.ActiveChange);
-        Assert.Contains(HowFixtures.Design, rig.Prompt(1), StringComparison.Ordinal);
+        Assert.Contains($"{WhatFixtures.Change}/specs/<capability>/design.md", rig.Prompt(1), StringComparison.Ordinal);
     }
 
     [Fact]

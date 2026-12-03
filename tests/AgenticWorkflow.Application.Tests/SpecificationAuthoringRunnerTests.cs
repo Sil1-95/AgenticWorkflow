@@ -19,7 +19,7 @@ public sealed class SpecificationAuthoringRunnerTests
 {
     private const string CurrentSpec = "openspec/specs/greeting/spec.md";
     private const string Proposal = "openspec/changes/rename-food/proposal.md";
-    private const string Design = "openspec/changes/rename-food/design.md";
+    private const string Design = "openspec/changes/rename-food/specs/greeting/design.md";
     private const string Tasks = "openspec/changes/rename-food/tasks.md";
     private const string Source = "src/Greeting.cs";
 
@@ -235,7 +235,7 @@ public sealed class SpecificationAuthoringRunnerTests
 
         var result = await rig.ContinueAsync(baseline);
 
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
         Assert.Single((await rig.LoadAsync()).NoChanges);
     }
 
@@ -269,7 +269,7 @@ public sealed class SpecificationAuthoringRunnerTests
 
         var result = await rig.ContinueAsync(baseline);
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         var locked = rig.H.Runtime.SendAuthorities[1];
         Assert.Equal("rename-food", locked.Authoring!.ActiveChange);
         Assert.Equal(["Fixture.sln"], locked.ProtectedPaths);
@@ -489,7 +489,7 @@ public sealed class SpecificationAuthoringRunnerTests
         var result = await rig.ContinueAsync(baseline);
 
         Assert.Equal(VerificationOutcome.Failed, result.Turns[0].Verification);
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
         Assert.Equal(2, (await rig.LoadAsync()).ImplementationRevisions.Length);
     }
 

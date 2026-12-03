@@ -463,6 +463,7 @@ export function diagnosticsOf(task) {
   add("Run created", op?.project?.runCreatedAt);
   add("Agent liveness", op?.liveness);
   add("Working tree", op?.workingTree);
+  add("Finalization", op?.finalization?.fingerprint);
   const process = op?.lastProcess;
   if (process) add("Last process", `${process.outcome} (exit ${process.exitCode}) — ${process.reason}`);
   if ((op?.unavailable ?? []).length) add("Not available right now", op.unavailable.join(", "));

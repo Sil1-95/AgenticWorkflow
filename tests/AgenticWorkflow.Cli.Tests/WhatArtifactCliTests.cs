@@ -166,12 +166,11 @@ public sealed class WhatArtifactCliTests
 
         File.WriteAllBytes(run.Full(run.Delta), DeltaBytes);
 
-        Assert.Equal(0, (await run.ApproveAsync()).Exit);
+        Assert.Equal(17, (await run.ApproveAsync()).Exit);
 
         var done = await run.LoadAsync();
-        Assert.Equal(WorkflowState.Completed, done.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, done.WorkflowState);
         Assert.Contains($"Gate: {run.Gate}: approved", (await run.ShowAsync()).Out);
-        Assert.DoesNotContain("WHAT files:", (await run.RunAsync("status", run.RunId.ToString())).Out);   // a task that is over is compared with nothing
     }
 
     [Theory]

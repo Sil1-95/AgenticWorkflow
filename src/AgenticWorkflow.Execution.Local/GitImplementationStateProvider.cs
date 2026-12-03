@@ -57,14 +57,17 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
 
     private readonly string _git;
     private readonly IAuthorizedFileChanges? _authorizedChanges;
+    private readonly ISpecificationAuthority? _authority;
 
-    public GitImplementationStateProvider(string gitExecutable = "git", IAuthorizedFileChanges? authorizedChanges = null)
+    /// <param name="authority">Says whether the current specification files can be read as the project's specifications; without it they always can.</param>
+    public GitImplementationStateProvider(string gitExecutable = "git", IAuthorizedFileChanges? authorizedChanges = null, ISpecificationAuthority? authority = null)
     {
         if (string.IsNullOrWhiteSpace(gitExecutable))
             throw new ArgumentException("A git executable is required.", nameof(gitExecutable));
 
         _git = gitExecutable;
         _authorizedChanges = authorizedChanges;
+        _authority = authority;
     }
 
     /// <summary>The digest a capture gives a file holding <paramref name="content"/>.</summary>
@@ -88,6 +91,9 @@ public sealed class GitImplementationStateProvider : IImplementationStateProvide
     public Task<IReadOnlyList<SpecificationDocument>> ReadDocumentsAsync(string workspacePath, SpecificationLayout layout, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(layout);
+
+        // While a finalization is interrupted the files on disk may be half-promoted: they are not read as the project's specifications.
+        _authority?.RequireAvailable(workspacePath);
 
         var root = Path.GetFullPath(workspacePath);
 

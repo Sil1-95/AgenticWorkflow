@@ -79,7 +79,8 @@ public sealed class HowOnlyGateTests
 
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(4));
         stream.RecordVerification(stream.State.CurrentImplementationRevisionId!.Value, [new VerificationCheckResult(new VerificationCheckId("t"), VerificationOutcome.Passed, "ok", 0)], At(5));
-        stream.ChangeWorkflowState(WorkflowState.Completed, "controller completes", At(6));
+        // the approved specification is finalized only after the person accepts, whatever acceptance was configured
+        stream.AcceptGate(stream.OpenAcceptGate(At(6)).Id, At(7));
 
         Assert.Equal(WorkflowState.Completed, stream.State.WorkflowState);
         Assert.Equal([SemanticChangeKind.Initial, SemanticChangeKind.HumanHowApproval], stream.State.SemanticRevisions.Select(r => r.Kind).ToArray());

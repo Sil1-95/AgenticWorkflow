@@ -184,10 +184,10 @@ public sealed class WhatCliTests
         var exit = await harness.RunAsync("approve", runId.ToString(), "--gate", whatId.ToString());
 
         var output = harness.Out.ToString();
-        Assert.Equal(0, exit);
+        Assert.Equal(17, exit);   // configured without acceptance, yet an approved WHAT is finalized only by a human ACCEPT
         Assert.Contains("approved", output);
         Assert.Contains("Nothing is implemented, verified or complete yet", output);
-        Assert.Contains("COMPLETED", output);
+        Assert.Contains("ACCEPT", output);
         Assert.Contains("Agent continuation: resumed native conversation", output);
 
         var resume = Assert.Single(harness.Factory.Conversations!.Resumes);
@@ -202,7 +202,8 @@ public sealed class WhatCliTests
         Assert.All(approved.Artifacts.Artifacts, artifact => Assert.Contains($"- {artifact.Path} (", prompt));
         Assert.DoesNotContain(ScriptedWhat.Requirement, prompt);   // an agent reads the files
 
-        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
+        Assert.Equal(GateType.Accept, task.PendingGate!.Type);
         Assert.Equal(GateStatus.Approved, task.StatusOf(task.Gates[0]));
         Assert.Single(task.GateDecisions);
         Assert.Equal(
@@ -239,7 +240,7 @@ public sealed class WhatCliTests
         Assert.Empty((await LoadAsync(harness, runId)).GateDecisions);
         Assert.Empty(harness.Factory.Conversations!.Resumes);
 
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", whatId.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", whatId.ToString()));
         harness.ResetOutput();
 
         Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", whatId.ToString()));
@@ -313,10 +314,10 @@ public sealed class WhatCliTests
         Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", v1.ToString()));   // the superseded v1 cannot be approved
 
         harness.Factory.Runtime.Turn = Writes();
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", v2.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", v2.ToString()));
 
         var done = await LoadAsync(harness, runId);
-        Assert.Equal(WorkflowState.Completed, done.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, done.WorkflowState);
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatChanges, SemanticChangeKind.HumanWhatApproval],
             done.SemanticRevisions.Select(r => r.Kind).ToArray());
@@ -391,13 +392,13 @@ public sealed class WhatCliTests
         harness.Factory.Runtime.Turn = Writes();
         harness.ResetOutput();
 
-        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+        Assert.Equal(17, await harness.RunAsync("continue", runId.ToString()));
 
         var task = await LoadAsync(harness, runId);
-        Assert.Equal(WorkflowState.Completed, task.WorkflowState);
+        Assert.Equal(WorkflowState.AwaitingHuman, task.WorkflowState);
         Assert.Single(task.GateDecisions);
         Assert.Equal(2, task.SemanticRevisions.Length);   // the initial one and exactly one approval
-        Assert.Single(task.Gates);
+        Assert.Equal([GateType.What, GateType.Accept], task.Gates.Select(g => g.Type).ToArray());
         Assert.Contains("The WHAT proposal was approved.", harness.Factory.Runtime.Prompts[^1]);
     }
 

@@ -5,6 +5,7 @@ using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Revisions;
+using System.Text.Json;
 
 namespace AgenticWorkflow.Cli.Tests;
 
@@ -67,7 +68,23 @@ public sealed class HowCliTests
         return result;
     }
 
-    private static string DesignOf(TaskId runId) => $"openspec/changes/aw-{runId.Value:N}/design.md";
+    /// <summary>
+    /// An approved design always ends at a human ACCEPT, even for a run configured without acceptance: accepting finalizes it into the current specifications. This is
+    /// that acceptance, naming the preview the person was shown.
+    /// </summary>
+    private static async Task<int> AcceptAsync(CliHarness harness, TaskId runId)
+    {
+        var task = await LoadAsync(harness, runId);
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString(), "--json"));
+        using var document = JsonDocument.Parse(harness.Out.ToString());
+        var shown = document.RootElement.GetProperty("operational").GetProperty("finalization").GetProperty("fingerprint").GetString()!;
+        harness.ResetOutput();
+
+        return await harness.RunAsync("accept", runId.ToString(), "--gate", task.PendingGate!.Id.ToString(), "--finalization", shown);
+    }
+
+    private static string DesignOf(TaskId runId) => $"openspec/changes/aw-{runId.Value:N}/specs/feature/design.md";
 
     private static async Task<WorkflowTask> LoadAsync(CliHarness harness, TaskId runId)
         => (await (await new RunStore(harness.Home).OpenExistingAsync(runId, CancellationToken.None)).LoadAsync(runId)).Task;
@@ -245,6 +262,25 @@ public sealed class HowCliTests
     }
 
     [Fact]
+    public async Task The_status_json_carries_the_review_of_the_pending_HOW_for_the_cockpit_by_capability_and_without_hashes()
+    {
+        var (harness, runId, howId) = await ProposedAsync();
+        using var _ = harness;
+
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString(), "--json"));
+
+        using var document = JsonDocument.Parse(harness.Out.ToString());
+        var review = document.RootElement.GetProperty("operational").GetProperty("review");
+        Assert.Equal(howId.ToString(), review.GetProperty("gateId").GetString());
+        Assert.Equal("HOW", review.GetProperty("stage").GetString());
+        Assert.Equal(JsonValueKind.Null, review.GetProperty("reviewed").ValueKind);
+        var section = Assert.Single(review.GetProperty("sections").EnumerateArray());
+        Assert.Equal("new_artifact", section.GetProperty("kind").GetString());
+        Assert.Equal("feature", section.GetProperty("capability").GetString());
+        Assert.DoesNotContain("sha256", section.ToString());
+    }
+
+    [Fact]
     public async Task A_design_edited_after_the_gate_opened_is_reported_and_cannot_be_approved()
     {
         var (harness, runId, howId) = await ProposedAsync();
@@ -325,7 +361,7 @@ public sealed class HowCliTests
         var runId = harness.PrintedRunId();
         var how = harness.PrintedWhatId();
         harness.Factory.Runtime.Turn = Writes();
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", how.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", how.ToString()));
 
         var task = await LoadAsync(harness, runId);
         Assert.Contains(task.ApprovedHow!.Artifacts.Artifacts, a => a.Path == Current);
@@ -357,12 +393,12 @@ public sealed class HowCliTests
         var exit = await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString());
 
         var output = harness.Out.ToString();
-        Assert.Equal(0, exit);
+        Assert.Equal(17, exit);   // configured without acceptance, yet the approved design is finalized only by a human ACCEPT
         Assert.Contains("HOW proposal", output);
         Assert.Contains("approved", output);
         Assert.Contains("Nothing is implemented, verified or complete yet", output);
-        Assert.Contains("COMPLETED", output);
         Assert.Contains("Agent continuation: resumed native conversation", output);
+        Assert.Equal(0, await AcceptAsync(harness, runId));
 
         Assert.All(harness.Factory.Conversations!.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
         Assert.Single(harness.Factory.Runtime.StartRequests);
@@ -379,7 +415,7 @@ public sealed class HowCliTests
         Assert.DoesNotContain("Detail only the design file states", prompt);
 
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
-        Assert.Single(task.GateDecisions);
+        Assert.Equal(2, task.GateDecisions.Length);
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanHowApproval],
             task.SemanticRevisions.Select(r => r.Kind).ToArray());
@@ -414,7 +450,7 @@ public sealed class HowCliTests
         Assert.Empty(harness.Factory.Conversations!.Resumes);
 
         harness.Factory.Runtime.Turn = Writes();
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
         harness.ResetOutput();
 
         Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
@@ -468,7 +504,8 @@ public sealed class HowCliTests
         Assert.Equal(18, await harness.RunAsync("approve", runId.ToString(), "--gate", v1.ToString()));
 
         harness.Factory.Runtime.Turn = Writes();
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", v2.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", v2.ToString()));
+        Assert.Equal(0, await AcceptAsync(harness, runId));
 
         var done = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Completed, done.WorkflowState);
@@ -543,13 +580,14 @@ public sealed class HowCliTests
         harness.Factory.Runtime.Turn = Writes();
         harness.ResetOutput();
 
-        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+        Assert.Equal(17, await harness.RunAsync("continue", runId.ToString()));
+        Assert.Equal(0, await AcceptAsync(harness, runId));
 
         var task = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Completed, task.WorkflowState);
-        Assert.Single(task.GateDecisions);
+        Assert.Equal(2, task.GateDecisions.Length);   // the approval and the acceptance, each once
         Assert.Equal(2, task.SemanticRevisions.Length);
-        Assert.Single(task.Gates);
+        Assert.Equal([GateType.How, GateType.Accept], task.Gates.Select(g => g.Type).ToArray());
         Assert.Contains("The HOW proposal was approved.", harness.Factory.Runtime.Prompts[^1]);
     }
 
@@ -623,14 +661,15 @@ public sealed class HowCliTests
         harness.ResetOutput();
 
         harness.Factory.Runtime.Turn = Writes();
-        Assert.Equal(0, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
+        Assert.Equal(17, await harness.RunAsync("approve", runId.ToString(), "--gate", howId.ToString()));
+        Assert.Equal(0, await AcceptAsync(harness, runId));
 
         var done = await LoadAsync(harness, runId);
         Assert.Equal(WorkflowState.Completed, done.WorkflowState);
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatApproval, SemanticChangeKind.HumanHowApproval],
             done.SemanticRevisions.Select(r => r.Kind).ToArray());
-        Assert.Equal([GateType.What, GateType.How], done.Gates.Select(g => g.Type).ToArray());
+        Assert.Equal([GateType.What, GateType.How, GateType.Accept], done.Gates.Select(g => g.Type).ToArray());
         Assert.StartsWith("The HOW proposal was approved.", harness.Factory.Runtime.Prompts[^1], StringComparison.Ordinal);
         Assert.All(harness.Factory.Conversations!.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
     }

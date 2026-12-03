@@ -76,7 +76,8 @@ test("the HOW panel shows the decisions, the approved WHAT it belongs to and the
   assert.equal(panel.title, "Decide the HOW");
   assert.match(text, /Back off exponentially\?/);
   assert.match(text, /Approach/);
-  assert.match(text, /what-sha256:abc/);
+  assert.match(text, /The approved WHAT of this change./);
+  assert.doesNotMatch(text, /what-sha256|eeeeeeee/);
   assert.match(text, /belongs to exactly that approval/);
   assert.match(text, /Design files an approval binds/);
   assert.match(text, /change design/);

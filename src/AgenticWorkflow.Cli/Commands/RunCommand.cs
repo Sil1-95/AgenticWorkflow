@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.Specifications;
@@ -78,6 +79,16 @@ internal sealed class RunCommand(CliServices services)
 
         // The task's identity reserves its own specification change from the start; nothing is created or looked at for it unless the task has a WHAT or a HOW stage,
         // which from the start only a requirement gives it.
+        // An interrupted finalization of this workspace is completed first: a new task never starts from specifications that are not authoritative.
+        try
+        {
+            await services.FinalizationFor(store).RecoverAsync(project.Workspace, cancellationToken).ConfigureAwait(false);
+        }
+        catch (GateRefusedException e)
+        {
+            throw new ConfigurationException(e.Message);
+        }
+
         var runId = new TaskId(services.Ids.Next());
         var executionSettings = project.Settings with { Specification = SpecificationLayout.ForTask(runId) };
         var inForce = request.RequireWhat || request.RequireHow ? executionSettings.Specification : null;

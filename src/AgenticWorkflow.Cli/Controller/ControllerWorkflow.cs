@@ -164,7 +164,7 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
 
         // The acceptance is complete in itself: it completes the task and starts no work. The service re-checks that the gate is still the open, current one and that the working
         // tree is still exactly the verified state, in the same atomic append that records it.
-        await new AcceptCommand(Quiet()).RecordAsync(accept.TaskId, accept.GateId, cancellationToken).ConfigureAwait(false);
+        await new AcceptCommand(Quiet()).RecordAsync(accept.TaskId, accept.GateId, cancellationToken, accept.Finalization).ConfigureAwait(false);
 
         return WorkflowOutcome.Recorded(accept.TaskId, workScheduled: false);
     }
@@ -335,6 +335,9 @@ internal static class WorkflowRefusals
         GateRefusal.WrongGateKind => ControllerErrorCodes.WrongGateKind,
         GateRefusal.WorkspaceChanged or GateRefusal.WhatChanged or GateRefusal.HowChanged => ControllerErrorCodes.WorkspaceChanged,
         GateRefusal.StateMoved => ControllerErrorCodes.StateMoved,
+        GateRefusal.FinalizationChanged => ControllerErrorCodes.StaleBinding,
+        GateRefusal.FinalizationNotBound => ControllerErrorCodes.PreconditionFailed,
+        GateRefusal.FinalizationBlocked => ControllerErrorCodes.PreconditionFailed,
         GateRefusal.WorkspaceUnavailable or GateRefusal.ConversationUnusable or GateRefusal.SnapshotUnavailable => ControllerErrorCodes.PreconditionFailed,
         _ => ControllerErrorCodes.IllegalState,
     };

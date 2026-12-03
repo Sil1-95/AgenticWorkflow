@@ -9,8 +9,9 @@ namespace AgenticWorkflow.Application.Specifications;
 /// Which workspace files are a task's durable specification artifacts, following the OpenSpec project convention. Under <see cref="Root"/> they are exactly:
 /// <list type="bullet">
 /// <item><c>specs/&lt;capability&gt;/spec.md</c> and <c>specs/&lt;capability&gt;/design.md</c>: current truth;</item>
-/// <item><c>changes/&lt;active change&gt;/proposal.md</c>, <c>design.md</c> and <c>tasks.md</c>, and <c>changes/&lt;active change&gt;/specs/&lt;capability&gt;/spec.md</c>:
-/// what the active change proposes;</item>
+/// <item><c>changes/&lt;active change&gt;/proposal.md</c> and <c>tasks.md</c>, and per capability <c>changes/&lt;active change&gt;/specs/&lt;capability&gt;/spec.md</c> (WHAT)
+/// and <c>changes/&lt;active change&gt;/specs/&lt;capability&gt;/design.md</c> (HOW): what the active change proposes. A change-level <c>design.md</c> is still classified (a
+/// HOW recorded under the earlier layout stays comparable with the files) but a new HOW names its capabilities and does not use it;</item>
 /// <item><c>changes/&lt;active change&gt;/.openspec.yaml</c>: the active change's metadata, which is not read here.</item>
 /// </list>
 /// A capability is one directory or several nested ones. Everything else is implementation, including every other file under the root, every other change and the
@@ -181,7 +182,15 @@ public sealed class SpecificationLayout
     private static SpecificationArtifactRole? ClassifyChange(ReadOnlySpan<string> inside)
     {
         if (inside.Length >= 3)
-            return SameName(inside[0], SpecsDirectory) && SameName(inside[^1], WhatFile) ? SpecificationArtifactRole.ChangeWhat : null;
+        {
+            if (!SameName(inside[0], SpecsDirectory))
+                return null;
+
+            if (SameName(inside[^1], WhatFile))
+                return SpecificationArtifactRole.ChangeWhat;
+
+            return SameName(inside[^1], HowFile) ? SpecificationArtifactRole.ChangeHow : null;
+        }
 
         if (inside.Length != 1)
             return null;

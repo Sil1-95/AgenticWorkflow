@@ -1,5 +1,6 @@
 using System.Text;
 using AgenticWorkflow.Application.Acceptance;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Lifecycle;
@@ -22,7 +23,7 @@ internal sealed class AcceptCommand(CliServices services)
 
         try
         {
-            var outcome = await RecordAsync(runId, gateId, cancellationToken).ConfigureAwait(false);
+            var outcome = await RecordAsync(runId, gateId, cancellationToken, request.Finalization).ConfigureAwait(false);
 
             var task = outcome.Change.Task;
             var implementation = task.ImplementationRevisions.First(r => r.Id == outcome.Gate.ImplementationRevisionId);
@@ -52,6 +53,9 @@ internal sealed class AcceptCommand(CliServices services)
 
             services.Out.WriteLine($"Verification: {verification.Outcome.ToString().ToUpperInvariant()}");
 
+            if (outcome.Finalization is { } finalization)
+                services.Out.Write(FinalizationText.Result(finalization));
+
             return ExitCodes.Success;
         }
         catch (Exception e) when (GateCommandErrors.Handles(e))
@@ -64,10 +68,21 @@ internal sealed class AcceptCommand(CliServices services)
     /// Accepts the run's gate and records the outcome. Throws the refusals of <see cref="GateCommandErrors"/>; nothing was recorded when it does. Starts no agent and makes no
     /// model call, so it needs no run lock: the acceptance is one atomic append that is refused unless the gate is still the open, current one.
     /// </summary>
-    public async Task<GateOutcome> RecordAsync(AgenticWorkflow.Core.Identity.TaskId runId, AgenticWorkflow.Core.Identity.GateId? gateId, CancellationToken cancellationToken)
+    /// <param name="expectedFinalization">The fingerprint of the finalization preview the person was shown; the acceptance is refused unless it still is what accepting would do.</param>
+    public async Task<GateOutcome> RecordAsync(
+        AgenticWorkflow.Core.Identity.TaskId runId,
+        AgenticWorkflow.Core.Identity.GateId? gateId,
+        CancellationToken cancellationToken,
+        string? expectedFinalization = null)
     {
         var store = new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData));
         var tasks = await store.OpenExistingAsync(runId, cancellationToken).ConfigureAwait(false);
+
+        // Finalizing a change moves files, so one process at a time does it: the run's lock, which is held by whoever works on the run. A task without a specification change
+        // moves nothing, and needs none.
+        using var liveLock = FinalizationPlanner.ChangeOf((await tasks.LoadAsync(runId, cancellationToken).ConfigureAwait(false)).Task) is null
+            ? null
+            : TryAcquireLiveLock(store, runId);
 
         // The workspace is a descriptive fact from the run's metadata. Without it the working tree cannot be confirmed, so nothing can be accepted.
         var (metadata, metadataProblem) = store.ReadMetadata(runId);
@@ -78,13 +93,25 @@ internal sealed class AcceptCommand(CliServices services)
                 $"The run's workspace is unknown ({metadataProblem}), so the working tree cannot be confirmed to be the state the gate describes.");
         }
 
-        var outcome = await new AcceptGateService(tasks, services.Workspace)
-            .AcceptAsync(runId, gateId, metadata.Workspace, cancellationToken)
+        var outcome = await new AcceptGateService(tasks, services.Workspace, services.FinalizationFor(store))
+            .AcceptAsync(runId, gateId, metadata.Workspace, cancellationToken, expectedFinalization)
             .ConfigureAwait(false);
 
         TryRecordOutcome(store, runId);
 
         return outcome;
+    }
+
+    private static IDisposable TryAcquireLiveLock(RunStore store, AgenticWorkflow.Core.Identity.TaskId runId)
+    {
+        try
+        {
+            return store.AcquireLiveLock(runId);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new GateRefusedException(GateRefusal.StateMoved, "The run is in use by another process, so its change cannot be finalized now. Nothing was recorded; try again when it has finished.");
+        }
     }
 
     private void TryRecordOutcome(RunStore store, AgenticWorkflow.Core.Identity.TaskId runId)

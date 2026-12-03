@@ -14,6 +14,7 @@ public sealed class WriteAuthorityTests
     [InlineData("docs/openspec/changes/add-login/tasks.md")]
     [InlineData("docs/openspec/changes/add-login/.openspec.yaml")]
     [InlineData("docs/openspec/changes/add-login/specs/auth/spec.md")]
+    [InlineData("docs/openspec/changes/add-login/specs/auth/design.md")]
     [InlineData("docs/openspec/changes/add-login/specs/auth/tokens/spec.md")]
     public void Authoring_permits_the_active_changes_artifacts_under_the_layouts_root(string path)
     {
@@ -30,7 +31,7 @@ public sealed class WriteAuthorityTests
     [InlineData("docs/openspec/changes/add-login")]
     [InlineData("docs/openspec/changes/add-login/payload.exe")]
     [InlineData("docs/openspec/changes/add-login/specs/spec.md")]
-    [InlineData("docs/openspec/changes/add-login/specs/auth/design.md")]
+    [InlineData("docs/openspec/changes/add-login/specs/design.md")]
     [InlineData("docs/openspec/changes/add-login/../add-logout/proposal.md")]
     [InlineData("docs/openspec/changes/add-login/proposal.md.")]
     [InlineData("docs/openspec/config.yaml")]

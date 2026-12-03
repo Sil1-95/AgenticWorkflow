@@ -10,7 +10,7 @@ namespace AgenticWorkflow.Application.Tests;
 /// <summary>The design files of the fixture task, as a Primary writes them before it proposes the HOW.</summary>
 internal static class HowFixtures
 {
-    public static readonly string Design = $"{WhatFixtures.Change}/design.md";
+    public static readonly string Design = $"{WhatFixtures.Change}/specs/greeting/design.md";
 
     public const string CurrentDesign = "openspec/specs/greeting/design.md";
 
@@ -37,5 +37,5 @@ internal static class HowFixtures
         return new HowProposal(set, new DecisionSurface(null, [new SurfaceDecision(choice, Design)]), turn);
     }
 
-    private static string DesignOf(SpecificationLayout? layout) => $"openspec/changes/{(layout ?? WhatFixtures.Layout).ActiveChange}/design.md";
+    private static string DesignOf(SpecificationLayout? layout) => $"openspec/changes/{(layout ?? WhatFixtures.Layout).ActiveChange}/specs/greeting/design.md";
 }

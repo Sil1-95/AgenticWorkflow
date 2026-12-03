@@ -73,6 +73,9 @@ internal static class GateCommandErrors
         GateRefusal.WhatChanged => "specification files changed",
         GateRefusal.HowChanged => "design files changed",
         GateRefusal.SnapshotUnavailable => "preserved specification copy unavailable",
+        GateRefusal.FinalizationBlocked => "the change cannot be finalized into the specifications",
+        GateRefusal.FinalizationChanged => "what accepting does to the specifications changed",
+        GateRefusal.FinalizationNotBound => "the acceptance names no finalization preview",
         _ => reason.ToString(),
     };
 }

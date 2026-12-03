@@ -456,20 +456,20 @@ public sealed class WhatStageTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var done = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, done.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, done.Status);
         var final = await rig.LoadAsync();
         Assert.Equal(
             [SemanticChangeKind.Initial, SemanticChangeKind.HumanWhatChanges, SemanticChangeKind.HumanWhatApproval],
             final.SemanticRevisions.Select(r => r.Kind).ToArray());
         Assert.Equal(final.CurrentSemanticRevisionId, final.CurrentImplementationRevision!.SemanticRevisionId);   // implemented under the approval
         Assert.Equal(2, rig.Events<GateDecided>());
-        Assert.Equal(2, rig.Events<GateOpened>());
+        Assert.Equal(3, rig.Events<GateOpened>());   // the ACCEPT gate too: finalizing the approved specifications needs the person's ACCEPT
     }
 
     // ---- 28-31: compatibility -----------------------------------------------------------------------------------------------------
 
     [Theory]
-    [InlineData(AcceptanceRequirement.NotRequired, DirectRunStatus.Completed)]
+    [InlineData(AcceptanceRequirement.NotRequired, DirectRunStatus.AwaitingAcceptance)]
     [InlineData(AcceptanceRequirement.HumanRequired, DirectRunStatus.AwaitingAcceptance)]
     public async Task After_approval_verified_work_ends_as_conditional_acceptance_says(AcceptanceRequirement acceptance, DirectRunStatus expected)
     {
@@ -481,8 +481,10 @@ public sealed class WhatStageTests
 
         Assert.Equal(expected, result.Status);
         var task = await rig.LoadAsync();
-        Assert.Equal(acceptance == AcceptanceRequirement.HumanRequired, task.PendingGate is { Type: GateType.Accept });
-        Assert.Equal(acceptance == AcceptanceRequirement.NotRequired, task.WorkflowState == WorkflowState.Completed);
+        Assert.True(task.PendingGate is { Type: GateType.Accept });   // an approved WHAT is finalized into the specifications, which only a person's ACCEPT authorizes
+        Assert.Equal(acceptance == AcceptanceRequirement.NotRequired, task.IsAcceptanceEscalated);
+        Assert.Equal(acceptance, task.Acceptance);   // the configured acceptance is never rewritten
+        Assert.NotEqual(WorkflowState.Completed, task.WorkflowState);
     }
 
     [Fact]
@@ -615,11 +617,11 @@ public sealed class WhatStageTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var retried = await rig.RetryAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, retried.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, retried.Status);
         Assert.Equal(AgentContinuationKind.ResumedNative, retried.Continuation!.Kind);
         Assert.Equal(1, rig.Events<GateDecided>());
         Assert.Equal(1, rig.Events<SemanticRevisionCreated>());
-        Assert.Equal(1, rig.Events<GateOpened>());
+        Assert.Equal(2, rig.Events<GateOpened>());   // the WHAT gate and the ACCEPT gate
         var prompt = rig.H.Runtime.Sends.Last().Prompt;
         Assert.Contains("The WHAT proposal was approved.", prompt, StringComparison.Ordinal);
         Assert.Contains(gate.What.Artifacts.Identity.Value, prompt, StringComparison.Ordinal);

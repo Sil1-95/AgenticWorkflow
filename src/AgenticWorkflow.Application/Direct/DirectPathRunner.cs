@@ -897,7 +897,7 @@ public sealed partial class DirectPathRunner
             var verification = snapshot.Task.CurrentVerification!;
             run.Turns.Add(new DirectTurnRecord(turn, session, AgentTurnStatus.Done, implementationId, verification.Outcome, violations));
 
-            if (verification.AllowsJudgement(snapshot.Task.Acceptance))
+            if (verification.AllowsJudgement(snapshot.Task.EffectiveAcceptance))
             {
                 if (verification.Outcome == VerificationOutcome.Unavailable)
                     run.Notes.Add("verification unavailable: the project defines no check, so the controller ran nothing; the work is not verified and only the human's ACCEPT can complete it");
@@ -1374,7 +1374,7 @@ public sealed partial class DirectPathRunner
             return $"specification_layout_mismatch: the task's HOW is in '{how.Artifacts.Change}', which is not the specification layout of this run";
 
         // With nothing to run the controller can never decide that the work is complete, so such a task is only started where a person decides.
-        if (definition.Checks.Count == 0 && task.Acceptance != AcceptanceRequirement.HumanRequired)
+        if (definition.Checks.Count == 0 && task.EffectiveAcceptance != AcceptanceRequirement.HumanRequired)
             return $"{DirectCompletionReasons.VerificationUnavailable}: the project defines no verification check, so the controller cannot decide that the work is complete; require the human's ACCEPT (acceptance 'human') or define a check";
 
         return null;

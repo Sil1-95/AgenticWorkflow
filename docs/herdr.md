@@ -115,11 +115,16 @@ say what was offered. **Read the specification files** shows each file as it was
 only **Request changes** and **Abort task** apply.
 
 **A HOW card** shows the summary, each technical decision with the design file that states it, what the design was made against (the approved WHAT it belongs to, or, without a WHAT, the
-semantic revision whose intent it answers), the design files an approval binds (the change's design and the current designs read with it), and whether they still say what was offered. **Read the
+semantic revision whose intent it answers), what changed (a design against the current one it replaces, or since the proposal you last decided), the design files an approval binds (each capability design of the change, the current design each replaces, and the current designs read with it), and whether they still say what was offered. **Read the
 design files** shows each as it was offered. Once the design files, or those of its WHAT where it has one, differ, only **Request changes** and **Abort task** apply.
 
+**What changed comes first.** A WHAT or HOW card leads with what you need to decide, not with what you already know. A new artifact is a concise outline of what was written. An existing one shows the change against the current
+specification or design it replaces. A proposal revised after **Request changes** shows what changed since the proposal you last decided, with the change against current truth after it as context. A HOW that designs several
+capabilities has one section for each capability, never merged. This is the controller's own review (the one `aw status` and `aw spec show --changes` print), laid out; it is a view only. Approving binds the complete files and what they
+were made against, and **Read the specification files** or **Read the design files** shows any of them whole.
+
 The ACCEPT card shows the approved WHAT and HOW the same way, and refuses to accept once their files differ. Approving a HOW or answering a question is refused for the same reason, and
-nothing is recorded ([concepts.md](concepts.md#when-an-approved-what-stops-being-current)). The cockpit shows no comparison between versions.
+nothing is recorded ([concepts.md](concepts.md#when-an-approved-what-stops-being-current)).
 
 An approval carries the exact task, gate, semantic revision, binding and content hash that the cockpit showed. If anything changed meanwhile, the controller refuses the decision and the
 cockpit refreshes. Free text is never an approval. Every button shows a pending state, waits for the controller's reply and then refreshes; nothing is shown optimistically.

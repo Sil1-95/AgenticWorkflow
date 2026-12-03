@@ -41,9 +41,9 @@ public static class ApprovedSpecificationExtensions
     /// <summary>The files of the active change's directory that these approvals leave to be written.</summary>
     public static string WritableChangeFiles(this ApprovedSpecification approved) => approved switch
     {
-        ApprovedSpecification.What => "design.md and tasks.md",
+        ApprovedSpecification.What => "specs/<capability>/design.md and tasks.md",
         ApprovedSpecification.How => "proposal.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md",
         Both => "tasks.md",
-        _ => "proposal.md, design.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md",
+        _ => "proposal.md, tasks.md, .openspec.yaml and specs/<capability>/spec.md and design.md",
     };
 }

@@ -17,7 +17,7 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 | `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. A proposal is refused once its files differ from what was offered or cannot be read, and a HOW designed against a WHAT also once that WHAT's files do. |
 | `aw spec show <run-id> [--gate <id>] [--artifact <path> \| --all] [--working]` | [Reads a WHAT or a HOW](#reading-a-what-or-a-how): its decisions and files, and their content as offered. Read-only. |
 | `aw context <run-id> [--history [--after <revision>] \| --work] [--page [--cursor <cursor>]] [--json]` | [Reads a task's context](#reading-a-tasks-context): the task as given, what is approved, every later change of it and the current work. Read-only. |
-| `aw accept <run-id> [--gate <id>]` | Accepts the result at the ACCEPT gate; the task completes. No agent or model is involved. |
+| `aw accept <run-id> [--gate <id>] [--finalization <fingerprint>]` | Accepts the result at the ACCEPT gate; the task completes. For a task with an approved WHAT or HOW, the controller first [promotes it into the current specifications and archives the change](concepts.md#finalization-what-accept-does-to-the-specifications); `aw status` shows what (and why your ACCEPT is required even where the project is configured without acceptance), and `--finalization <fingerprint>` is required: an acceptance without it, or with a stale one, is refused with nothing recorded. No agent or model is involved. |
 | `aw request-changes <run-id> --feedback "…" [--gate <id>]` | Declines a gate and sends feedback; the agent's native conversation resumes. |
 | `aw continue <run-id>` | Resumes the workflow after a runtime failure interrupted its work (the first attempt, or what followed your decision). Records no new decision. |
 | `aw bind <run-id> --role <primary\|worker\|reviewer\|prover> --profile <id>` | Binds a role the task needs to a project profile, or [replaces the binding](configuration.md#changing-a-tasks-bindings) of a role that never started. Starts nothing; then `aw continue`. |
@@ -27,7 +27,7 @@ Options for `aw run`: `--workspace <dir>` (default: current directory), `--accep
 what,how,review,prove`, `--execution adaptive|primary_only|delegate_execution` ([execution strategy](concepts.md#execution-strategy)), `--primary-profile / --worker-profile /
 --reviewer-profile / --prover-profile <id>`, `--task-file <file>`, and `--interactive` / `--non-interactive` (whether someone attends
 native prompts; by default attended when input and output are a terminal). The configuration is always the [workspace's own](configuration.md#where-it-is). `what` and
-[`how`](concepts.md#the-how-as-project-files) are separate requirements: with both, the WHAT is approved first and the design is made against it; with `how` alone, there is no WHAT.
+[`how`](concepts.md#the-how-as-project-files) are separate requirements: with both, the WHAT is approved first and the design is made against it; with `how` alone, there is no WHAT. A HOW is written per capability, as `specs/<capability>/design.md` in the change.
 
 Mutating commands are handed to a running controller when one is healthy; `--direct` runs them in the `aw` process to their outcome instead (the administrative and recovery path). A routed command
 returns once the decision is recorded and scheduled; follow with `aw status`. Through the controller, work refused because the project's commands are not trusted has the error code
@@ -40,6 +40,9 @@ A [WHAT](concepts.md#the-what-as-project-files) and a [HOW](concepts.md#the-how-
 * Without options it prints the proposal awaiting a decision, else the latest WHAT or HOW proposed (`--gate` names another, such as the approved WHAT of a design): its state, identity,
   summary, decisions and files, and whether the project files still match it. For a HOW it also says what it was designed against: an approved WHAT, with whether that WHAT's files still
   match, or else the task's intent at a semantic revision.
+* The summary also says what changed, so nothing you already know is reread: a new design as an outline; a design that replaces a current one as a line diff against it; a WHAT as its requirement delta
+  against the current specification; and a revised proposal first as what changed since the proposal you last decided. `--changes` prints only that. It is a reading aid: approving binds the complete
+  artifacts and what they were made against.
 * `--artifact <path>` prints one of its files and nothing else; `--all` prints every one under a `===== path =====` line. Both read the copy kept when the proposal was offered, so they show
   what a decision was about even after the project changed.
 * `--working`, with either, prints what the project holds now instead.

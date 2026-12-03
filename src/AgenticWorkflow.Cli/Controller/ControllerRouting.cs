@@ -168,7 +168,7 @@ internal sealed class ControllerRouting(CliServices services)
                     Presence = ToPresence(changes.Presence),
                 }, null);
 
-            case AcceptRequest when gate.Type == GateType.Accept && gate.Binding is { ImplementationRevisionId: { } implementation, VerificationRunId: { } verification }:
+            case AcceptRequest accept when gate.Type == GateType.Accept && gate.Binding is { ImplementationRevisionId: { } implementation, VerificationRunId: { } verification }:
                 return (new AcceptTaskRequest
                 {
                     TaskId = runId,
@@ -176,6 +176,7 @@ internal sealed class ControllerRouting(CliServices services)
                     SemanticRevisionId = semantic,
                     ImplementationRevisionId = implementation.ToString(),
                     VerificationRunId = verification.ToString(),
+                    Finalization = accept.Finalization,
                 }, null);
 
             default:

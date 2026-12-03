@@ -406,8 +406,8 @@ public sealed class ControllerSupervisionTests
         Assert.Contains(duplicate.Error!.Code, new[] { ControllerErrorCodes.AlreadyDecided, ControllerErrorCodes.StaleGate });
 
         release.SetResult();
-        var done = await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
-        Assert.Single(done.Gates);
+        var done = await controller.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
+        Assert.Equal(2, done.Gates.Count());
 
         var late = await controller.SendAsync(Approval(task));
         Assert.Equal(ControllerErrorCodes.AlreadyDecided, late.Error!.Code);
@@ -467,7 +467,7 @@ public sealed class ControllerSupervisionTests
 
         harness.Factory.Runtime.Turn = Writes();
         Assert.True((await controller.SendAsync(Approval(revised))).Ok);
-        await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await controller.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
     }
 
     // ---- concurrency ----------------------------------------------------------------------------------------------------------------
@@ -487,8 +487,8 @@ public sealed class ControllerSupervisionTests
         Assert.Single(accepted);
         Assert.All(replies.Where(r => !r.Ok), r => Assert.Contains(r.Error!.Code, new[] { ControllerErrorCodes.AlreadyDecided, ControllerErrorCodes.StaleGate, ControllerErrorCodes.RunOwned, ControllerErrorCodes.StateMoved }));
 
-        var done = await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
-        Assert.Single(done.Gates);
+        var done = await controller.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
+        Assert.Equal(2, done.Gates.Count());
         Assert.Single(harness.Factory.Conversations!.Resumes);
         Assert.Single(harness.Factory.Runtime.StartRequests);
     }
@@ -809,12 +809,12 @@ public sealed class ControllerSupervisionTests
 
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "the resumed work to complete");
+        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
 
         Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);   // never a fresh conversation
         Assert.Equal(resumesBefore + 1, harness.Factory.Conversations.Resumes.Count);
         Assert.All(harness.Factory.Conversations.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
-        Assert.Single(done.Gates);
+        Assert.Equal(2, done.Gates.Count());
         Assert.Single(done.Gates[0].Decision is null ? [] : new[] { done.Gates[0].Decision });
         Assert.True(done.StreamVersion > versionBefore);
         Assert.Single(done.SemanticRevisions, r => r.Kind == "human_what_approval");
@@ -835,14 +835,14 @@ public sealed class ControllerSupervisionTests
 
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "the resumed Pi work to complete");
+        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
 
         var resumed = harness.Factory.Launches.Skip(launchesBefore).Single().Find(DirectPathRoles.PrimaryRoleId)!;
         Assert.Equal(("pi", "llama/Qwen3.8-27B", "low"), (resumed.Execution.Harness, resumed.Execution.Model, resumed.Execution.Reasoning));
         Assert.All(harness.Factory.Launches, launch => Assert.Equal("pi", launch.Find(DirectPathRoles.PrimaryRoleId)!.Execution.Harness));   // never run as Claude
         Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);
         Assert.All(harness.Factory.Conversations!.Resumes, r => Assert.Equal(ScriptedConversations.FirstReference, r.Conversation.Reference));
-        Assert.Single(done.Gates);
+        Assert.Equal(2, done.Gates.Count());
         Assert.Single(done.SemanticRevisions, r => r.Kind == "human_what_approval");
         Assert.True(done.StreamVersion > versionBefore);
         await UntilAsync(() => second.Supervisor.ActiveRuns == 0);
@@ -858,7 +858,7 @@ public sealed class ControllerSupervisionTests
 
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "the resumed work to complete");
+        await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
 
         Assert.True(harness.Factory.Settings.Count > 1);
         Assert.All(harness.Factory.Settings, settings => Assert.Equal(started, RunSettingsFile.Serialize(runId, settings)));
@@ -872,7 +872,7 @@ public sealed class ControllerSupervisionTests
         using var _ = harness;
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        var done = await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
         var startsBefore = harness.Factory.Runtime.StartRequests.Count;
         var resumesBefore = harness.Factory.Conversations!.Resumes.Count;
 
@@ -929,7 +929,7 @@ public sealed class ControllerSupervisionTests
 
         harness.Factory.Runtime.Turn = Writes();
         await using var second = await SupervisedController.StartAsync(harness);
-        await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
 
         Assert.Equal(["agenticworkflow-aw-deadbeef"], harness.Factory.OrphanStops);
     }
@@ -963,7 +963,7 @@ public sealed class ControllerSupervisionTests
         var reply = await second.SendAsync(new ContinueTaskRequest { TaskId = runId.ToString() });
 
         Assert.True(Assert.IsType<WorkflowAcceptedResult>(reply.Result).WorkScheduled);
-        await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
         Assert.Equal(startsBefore, harness.Factory.Runtime.StartRequests.Count);
     }
 
@@ -1149,7 +1149,7 @@ public sealed class ControllerSupervisionTests
 
         Assert.Equal(ControllerExit.AlreadyRunning, await duplicate.RunAsync(null, CancellationToken.None));
 
-        await second.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await second.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
         Assert.Equal(resumesBefore + 1, harness.Factory.Conversations.Resumes.Count);
     }
 
@@ -1182,7 +1182,7 @@ public sealed class ControllerSupervisionTests
         Assert.Equal(0, approve.Exit);
         Assert.Contains("Accepted", approve.Out);
 
-        await controller.WaitForAsync(runId, t => t.State == WorkflowState.Completed, "completion");
+        await controller.WaitForAsync(runId, t => t.State == WorkflowState.AwaitingHuman && t.Completion.AcceptGateId is not null, "the ACCEPT gate");
         Assert.Single(harness.Factory.Runtime.StartRequests);
 
         var again = await harness.RunSeparatelyAsync("approve", runId.ToString(), "--gate", gate.Id.ToString());

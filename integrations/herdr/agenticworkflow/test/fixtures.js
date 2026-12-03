@@ -100,11 +100,11 @@ export const HOW = {
   intentSemanticOrdinal: 1,
   whatBasis: { gateId: WHAT_GATE, semanticRevisionId: SEM, identity: WHAT.identity },
   artifacts: [
-    { path: "openspec/changes/aw-1/design.md", role: "change_how", textDigest: "text-sha256:h", bytesDigest: "sha256:h" },
+    { path: "openspec/changes/aw-1/specs/uploader/design.md", role: "change_how", textDigest: "text-sha256:h", bytesDigest: "sha256:h" },
     { path: "openspec/specs/uploader/design.md", role: "current_how", textDigest: "text-sha256:c", bytesDigest: "sha256:c" },
   ],
   summary: "Retry in the uploader",
-  decisions: [{ choice: "Back off exponentially?", artifact: "openspec/changes/aw-1/design.md", section: "Approach" }],
+  decisions: [{ choice: "Back off exponentially?", artifact: "openspec/changes/aw-1/specs/uploader/design.md", section: "Approach" }],
   contentHash: "hash-how-1",
   turn: 2,
 };

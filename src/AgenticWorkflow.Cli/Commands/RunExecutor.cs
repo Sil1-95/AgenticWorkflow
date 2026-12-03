@@ -120,7 +120,11 @@ internal sealed class RunExecutor(CliServices services)
         var changed = await ChangedPathsAsync(execution.Settings, result.Task?.Task, execution.Baseline).ConfigureAwait(false);
 
         services.Out.WriteLine();
-        services.Out.Write(RunReportRenderer.Render(new RunReport(outcome, result, execution.RunId, execution.Settings.Workspace, clock.Elapsed, changed)));
+        var review = result.Task?.Task is { PendingGate: { } pending } pendingTask && pending.Type is Core.Gates.GateType.What or Core.Gates.GateType.How
+            ? await RunProposalReviewReader.TryReadAsync(execution.Store, result.Task.Task, pending, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        services.Out.Write(RunReportRenderer.Render(new RunReport(outcome, result, execution.RunId, execution.Settings.Workspace, clock.Elapsed, changed, review)));
 
         TryRecordOutcome(execution.Store, execution.RunId, outcome, exitCode, result, clock.Elapsed);
         execution.Timing.ReportDone();

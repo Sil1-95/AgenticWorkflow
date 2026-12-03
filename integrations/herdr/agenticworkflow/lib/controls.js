@@ -4,6 +4,7 @@
 // not shown; a control it offers but whose request cannot be built (a stale proposal, say) is shown disabled with the reason.
 
 import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, canChangeProfile, continueRequest, requestChangesRequest } from "./commands.js";
+import { finalizationOf, finalizationText, recoveryOf, recoveryText } from "./finalization.js";
 import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
 import { profileChoices } from "./roles.js";
 import { approvedGate, approvedProblem, filesProblem, proposalSections, specificationOf } from "./specification.js";
@@ -68,6 +69,13 @@ export function decisionPanel(task) {
       panel.title = "A decision is waiting";
       panel.actions = [action("abort", "Abort task", (t) => abortRequest(t), "danger", pending)];
   }
+  // While a finalization of the workspace is interrupted its files are not authoritative: the decision says so first, whatever it is about.
+  const recovery = recoveryText(recoveryOf(task));
+  if (recovery) {
+    // The files cannot be read until then, which is all those two sections would say again.
+    panel.content = panel.content.filter((c) => !/(^|: )Project files$|^Warning: approved files$/.test(c.heading));
+    panel.content.unshift({ heading: "Specifications unavailable", text: recovery });
+  }
   panel.actions = panel.actions.filter((a) => a.offered);
   return panel;
 }
@@ -91,6 +99,8 @@ function verificationText(run, currency) {
 /** What is being accepted: the content that was approved, and the evidence it rests on. */
 function acceptContent(task, gate) {
   const out = [];
+  const finalization = finalizationText(finalizationOf(task));
+  if (finalization) out.push({ heading: "On ACCEPT", text: finalization });
   for (const stage of ["what", "how"]) {
     const approved = approvedGate(task, stage);
     if (approved) out.push(...proposalSections(task, approved).map((s) => ({ ...s, heading: `Approved ${stageLabel(stage)}: ${s.heading}` })));

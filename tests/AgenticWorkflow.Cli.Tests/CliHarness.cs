@@ -568,6 +568,12 @@ internal sealed class CliHarness : IDisposable
 
     public ScriptedRuntimeFactory Factory { get; } = new();
 
+    /// <summary>The finalizer composed instead of the real one, for a test that injects a failure into promoting and archiving.</summary>
+    public AgenticWorkflow.Application.Finalization.ISpecificationFinalizer? Finalizer { get; set; }
+
+    /// <summary>The record of an interrupted finalization composed instead of the real one, for a test that injects a crash between its steps.</summary>
+    public AgenticWorkflow.Application.Finalization.IPendingFinalizationStore? PendingFinalizations { get; set; }
+
     /// <summary>The runtime factory composed instead of <see cref="Factory"/>, for a test about the factory itself.</summary>
     public IAgentRuntimeFactory? RuntimeFactory { get; set; }
 
@@ -657,6 +663,8 @@ internal sealed class CliHarness : IDisposable
             Verifier = new LocalVerificationRunner(),
             CommandTrust = CommandTrust,
             Workspace = CliServices.WorkspaceState(environment, localApplicationData),
+            Finalizer = Finalizer ?? new AgenticWorkflow.Execution.Local.LocalSpecificationFinalizer(),
+            PendingFinalizations = PendingFinalizations ?? PendingFinalizationStore.For(environment, localApplicationData),
             Clock = new SystemClock(),
             Ids = new GuidIdSource(),
             Notifier = Notifier,

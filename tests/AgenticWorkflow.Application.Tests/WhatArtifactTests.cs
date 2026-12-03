@@ -413,7 +413,7 @@ public sealed class WhatArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
         Assert.Equal(approved, (await rig.LoadAsync()).ApprovedWhat);
     }
 
@@ -447,7 +447,7 @@ public sealed class WhatArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Equal(
             [AgentSessionPurpose.Primary, AgentSessionPurpose.Worker, AgentSessionPurpose.Review, AgentSessionPurpose.Prove],
             rig.H.Runtime.Starts.Select(s => s.Purpose).ToArray());
@@ -468,7 +468,7 @@ public sealed class WhatArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Contains("The brief is too narrow.", rig.Prompt(4), StringComparison.Ordinal);
         AssertAnchored(rig.Prompt(4), (await rig.LoadAsync()).ApprovedWhat!);
     }
@@ -509,7 +509,7 @@ public sealed class WhatArtifactTests
 
         var result = await rig.ContinueAsync();
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         var prompt = rig.H.Runtime.Sends[^1].Prompt;
         AssertAnchored(prompt, (await rig.LoadAsync()).ApprovedWhat!);
         Assert.Contains("Everywhere, please.", TaskContextText.History(rig.H.TaskContext.Published[^1].Context), StringComparison.Ordinal);   // what the person said stays
@@ -529,7 +529,7 @@ public sealed class WhatArtifactTests
         rig.H.Runtime.Enqueue(rig.H.Renames());
         var result = await rig.ContinueAsync();
 
-        Assert.Equal(DirectRunStatus.Completed, result.Status);
+        Assert.Equal(DirectRunStatus.AwaitingAcceptance, result.Status);
         Assert.All(rig.H.Runtime.Sends, send =>
         {
             Assert.DoesNotContain("The method SHALL answer case", send.Prompt, StringComparison.Ordinal);
@@ -891,7 +891,7 @@ public sealed class WhatArtifactTests
 
         var result = await RecoverAsync(rig);
 
-        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        Assert.True(result.Status == DirectRunStatus.AwaitingAcceptance, result.Reason);
         Assert.Null(rig.H.UnjudgedTurns.Kept);
     }
 

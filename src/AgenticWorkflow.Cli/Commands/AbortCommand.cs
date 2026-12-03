@@ -67,6 +67,10 @@ internal sealed class AbortCommand(CliServices services)
 
         var tasks = await store.OpenExistingAsync(runId, cancellationToken).ConfigureAwait(false);
 
+        // An interrupted finalization of the run's project is completed first: an ACCEPT that is recorded stands, and nothing can abort it.
+        if (store.ReadMetadata(runId).Metadata?.Workspace is { } workspace)
+            await services.FinalizationFor(store).RecoverAsync(workspace, cancellationToken).ConfigureAwait(false);
+
         // The lock is the proof that nobody is working on the run: it is held by the process that is, and released by the OS when that process dies.
         using var liveLock = TryAcquireLiveLock(store, runId);
 
@@ -79,12 +83,15 @@ internal sealed class AbortCommand(CliServices services)
         if (expectedGate is { } expected && snapshot.Task.PendingGate?.Id != expected)
             throw new UsageException($"Run {runId} is not waiting at gate {expected}; nothing was aborted.");
 
+        if (snapshot.Task.AcceptedPendingCompletion is { } accepted)
+            throw new UsageException($"Your ACCEPT of gate {accepted.Id} is recorded and stands; the run is being finalized and cannot be aborted.");
+
         var gate = snapshot.Task.PendingGate;
 
         if (gate is not null)
         {
             // A workflow-owned gate is closed by its own decision (cancel), never by a plain state change; the gate stays in history as not approved.
-            await new AcceptGateService(tasks, services.Workspace).CancelAsync(runId, gate.Id, cancellationToken).ConfigureAwait(false);
+            await new AcceptGateService(tasks, services.Workspace, services.FinalizationFor(store)).CancelAsync(runId, gate.Id, cancellationToken, store.ReadMetadata(runId).Metadata?.Workspace).ConfigureAwait(false);
         }
         else
         {

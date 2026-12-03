@@ -8,7 +8,7 @@ namespace AgenticWorkflow.Core.Tests;
 /// <summary>HOW proposals as the history holds them: design files by identity, what they were designed against and a decision surface, without any file.</summary>
 internal static class HowTestData
 {
-    public static readonly string DesignPath = $"{WhatTestData.Change.Directory}/design.md";
+    public static readonly string DesignPath = $"{WhatTestData.Change.Directory}/specs/importer/design.md";
 
     public const string CurrentPath = "openspec/specs/importer/design.md";
 

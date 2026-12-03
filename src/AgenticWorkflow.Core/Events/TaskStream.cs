@@ -115,7 +115,12 @@ public sealed class TaskStream
     /// findings); that eligibility is enforced by the application layer, not by this kernel.
     /// </summary>
     public void ChangeWorkflowState(WorkflowState to, string reason, DateTimeOffset at)
-        => Commit(new WorkflowStateChanged(_state.WorkflowState, to, reason), at);
+    {
+        if (to == WorkflowState.Completed && _state.EffectiveAcceptance == AcceptanceRequirement.HumanRequired)
+            throw new InvalidWorkflowTransitionException("A task that requires acceptance completes only through an accepted gate, not by a plain state change.");
+
+        Commit(new WorkflowStateChanged(_state.WorkflowState, to, reason), at);
+    }
 
     /// <summary>Creates the next semantic revision as a child of the current one and makes it current.</summary>
     public SemanticRevision CreateSemanticRevision(SemanticChangeKind kind, string explanation, DateTimeOffset at)
@@ -291,7 +296,7 @@ public sealed class TaskStream
     /// </summary>
     public void CompleteVerified(DateTimeOffset at)
     {
-        if (_state.Acceptance != AcceptanceRequirement.NotRequired)
+        if (_state.EffectiveAcceptance != AcceptanceRequirement.NotRequired)
             throw new InvalidWorkflowTransitionException($"Task {_state.Id} requires the human's ACCEPT; it completes only through its gate.");
 
         var verification = _state.CurrentVerification
@@ -600,9 +605,32 @@ public sealed class TaskStream
         return gate;
     }
 
-    /// <summary>Accepts the gate: the task becomes COMPLETED. Core enforces that it is the open gate and that it is still current.</summary>
+    /// <summary>
+    /// Accepts the gate and completes the task, in the same append: an acceptance with nothing to finalize. Core enforces that it is the open gate and that it is still current.
+    /// </summary>
     public GateDecision AcceptGate(GateId gateId, DateTimeOffset at)
+    {
+        var decision = AuthorizeAcceptance(gateId, at);
+        CompleteAccepted(at);
+
+        return decision;
+    }
+
+    /// <summary>
+    /// Records the human's ACCEPT of the gate and nothing more: the task stays RUNNING, accepted and not completed, while the controller finalizes the accepted result. Core
+    /// enforces that it is the open gate and that it is still current; from then on nothing but <see cref="CompleteAccepted"/> can be recorded.
+    /// </summary>
+    public GateDecision AuthorizeAcceptance(GateId gateId, DateTimeOffset at)
         => Decide(new GateDecision(gateId, GateAction.Accept, null, at), at);
+
+    /// <summary>Completes a task whose ACCEPT is recorded, once what it accepted has been finalized. Core refuses it for any other task.</summary>
+    public void CompleteAccepted(DateTimeOffset at)
+    {
+        var gate = _state.AcceptedPendingCompletion
+            ?? throw new InvalidWorkflowTransitionException($"Task {_state.Id} has no recorded acceptance awaiting its completion.");
+
+        Commit(new WorkflowStateChanged(WorkflowState.Running, WorkflowState.Completed, TaskProjection.AcceptedReason(_state, gate)), at);
+    }
 
     /// <summary>
     /// Closes the gate without accepting it and returns the task to RUNNING under a new semantic revision

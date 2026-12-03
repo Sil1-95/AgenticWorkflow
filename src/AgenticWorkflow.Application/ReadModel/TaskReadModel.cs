@@ -167,6 +167,9 @@ public enum StageReason
     /// <summary>The ACCEPT gate is open and waits for the human's decision.</summary>
     AwaitingHumanAcceptance,
 
+    /// <summary>The human's ACCEPT is recorded and stands; the controller finalizes the accepted result and then completes the task. Nothing is asked of the human.</summary>
+    AcceptedAwaitingCompletion,
+
     /// <summary>The stage is required and the agent has not proposed it yet.</summary>
     ProposalNotYetMade,
 

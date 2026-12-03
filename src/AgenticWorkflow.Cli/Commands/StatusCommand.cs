@@ -87,7 +87,7 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine($"Run: {runId}");
         text.AppendLine($"Workspace: {metadata?.Workspace ?? $"unknown ({metadataProblem})"}");
         text.AppendLine($"State: {Format.State(task.WorkflowState)}");
-        text.AppendLine($"Acceptance: {AcceptancePolicy.Describe(task.Acceptance)} (fixed when the run was created)");
+        text.AppendLine($"Acceptance: {AcceptancePolicy.Describe(task)} (configured when the run was created)");
 
         if (task.WhatRequired)
             text.AppendLine("Required: WHAT approval (--require what; fixed when the run was created)");
@@ -148,7 +148,7 @@ internal sealed class StatusCommand(CliServices services)
         if (task.WorkflowState != WorkflowState.Completed)
         {
             var eligibility = DirectPathCompletion.Evaluate(task);
-            text.AppendLine($"Completion: not reached ({(eligibility.IsEligible ? EligibleMeaning(task.Acceptance) : string.Join(", ", eligibility.Reasons))})");
+            text.AppendLine($"Completion: not reached ({(eligibility.IsEligible ? EligibleMeaning(task.EffectiveAcceptance) : string.Join(", ", eligibility.Reasons))})");
         }
 
         text.AppendLine($"Reason: {task.StateReason}");
@@ -230,12 +230,18 @@ internal sealed class StatusCommand(CliServices services)
     /// </summary>
     private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
     {
+        if (metadata is not null && new RunFinalizationReader(services, new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData))).ReadRecovery(metadata, task) is { } recovery)
+        {
+            text.AppendLine();
+            text.Append(FinalizationText.Recovery(recovery));
+        }
+
         if (task.PendingGate is { Type: GateType.Clarify } question)
             AppendQuestion(text, runId, task, question);
         else if (task.PendingGate is { Type: GateType.What } proposal)
-            AppendWhatProposal(text, runId, task, proposal);
+            AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false));
         else if (task.PendingGate is { Type: GateType.How } how)
-            AppendHowProposal(text, runId, task, how);
+            AppendHowProposal(text, runId, task, how, await ReviewAsync(task, how, cancellationToken).ConfigureAwait(false));
         else if (task.PendingGate is { } pending)
         {
             var semantic = task.SemanticRevisions.First(r => r.Id == pending.SemanticRevisionId);
@@ -260,6 +266,12 @@ internal sealed class StatusCommand(CliServices services)
             text.AppendLine($"  verification: {verification.Outcome.ToString().ToUpperInvariant()} ({verification.Id}){UnverifiedNote(verification.Outcome)}");
             text.AppendLine($"  binding: {(current ? "current" : "STALE; it no longer describes the run and cannot be accepted")}");
             text.AppendLine($"  working tree: {await DescribeWorkspaceAsync(metadata, implementation, verification.Outcome, cancellationToken).ConfigureAwait(false)}");
+            if (await new RunFinalizationReader(services, new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData))).ReadAsync(task, metadata, cancellationToken).ConfigureAwait(false) is { } finalization)
+            {
+                text.AppendLine();
+                text.Append(FinalizationText.Preview(runId.ToString(), pending.Id.ToString(), FinalizationView.From(finalization, task.IsAcceptanceEscalated)));
+            }
+
             text.AppendLine();
             text.AppendLine("Actions:");
 
@@ -340,11 +352,18 @@ internal sealed class StatusCommand(CliServices services)
     /// The open WHAT proposal, entirely from the replayed stream: every section, why approval is warranted, what it binds, whether it is still current and the
     /// three actions. It needs no agent session and no <c>hc attach</c>: the decision is a command.
     /// </summary>
-    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal)
+    private Task<ProposalReview?> ReviewAsync(WorkflowTask task, Gate gate, CancellationToken cancellationToken)
+        => RunProposalReviewReader.TryReadAsync(new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData)), task, gate, cancellationToken);
+
+    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: WHAT (a requirements proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
         RunReportRenderer.AppendWhat(text, task, proposal, indent: "  ");
+
+        if (review is not null)
+            ProposalReviewText.Append(text, review, runId, "  ");
+
         text.AppendLine($"  binding: {(task.IsCurrent(proposal) ? "current" : "STALE; it was proposed under an earlier semantic revision and cannot be approved")}");
         text.AppendLine("  nothing was implemented, verified or completed; no implementation is bound to this proposal");
         text.AppendLine();
@@ -360,11 +379,15 @@ internal sealed class StatusCommand(CliServices services)
     /// The open HOW proposal, entirely from the replayed stream: every section, why approval is warranted, what it binds, whether it is still current and the
     /// actions. It needs no agent session and no <c>hc attach</c>: the decision is a command.
     /// </summary>
-    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal)
+    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: HOW (a design proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
         RunReportRenderer.AppendHow(text, task, proposal, indent: "  ");
+
+        if (review is not null)
+            ProposalReviewText.Append(text, review, runId, "  ");
+
         text.AppendLine($"  binding: {(task.IsCurrent(proposal) ? "current" : "STALE; it was proposed under an earlier semantic revision and cannot be approved")}");
         text.AppendLine("  nothing was implemented, verified or completed; no implementation is bound to this proposal");
         text.AppendLine();

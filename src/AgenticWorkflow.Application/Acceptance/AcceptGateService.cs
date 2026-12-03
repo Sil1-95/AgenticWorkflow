@@ -1,5 +1,6 @@
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -51,6 +52,18 @@ public enum GateRefusal
     /// cannot be trusted or silently starting fresh and losing the context, so the request is refused before anything is recorded.
     /// </summary>
     ConversationUnusable,
+
+    /// <summary>
+    /// The accepted change cannot be finalized into the specifications now (it no longer applies cleanly to the current specifications, a destination is not as it was
+    /// approved against, or the work failed). Nothing was recorded and nothing in the specification workspace was left changed.
+    /// </summary>
+    FinalizationBlocked,
+
+    /// <summary>What accepting would do to the specifications is not what the person was shown.</summary>
+    FinalizationChanged,
+
+    /// <summary>The acceptance of a task whose specifications are finalized names no finalization preview, so nothing says what the person was shown.</summary>
+    FinalizationNotBound,
 }
 
 /// <summary>A decision on a gate was refused; <see cref="Reason"/> says why in a form a caller can act on.</summary>
@@ -60,7 +73,8 @@ public sealed class GateRefusedException(GateRefusal reason, string message) : E
 }
 
 /// <summary>A decision that was recorded: the gate it closed and the task as it now stands.</summary>
-public sealed record GateOutcome(Gate Gate, TaskChange Change);
+/// <param name="Finalization">What accepting did to the specification workspace; null for any other decision and for a task without a specification change.</param>
+public sealed record GateOutcome(Gate Gate, TaskChange Change, FinalizationPlan? Finalization = null);
 
 /// <summary>
 /// The person's side of the workflow-owned ACCEPT gate, for runs that require acceptance (a run created with no acceptance has no gate and every decision is refused). It works from nothing but the durable event stream (and, for ACCEPT, a read of the
@@ -76,21 +90,40 @@ public sealed class AcceptGateService
 {
     private readonly WorkflowTaskService _tasks;
     private readonly IImplementationStateProvider _workspace;
+    private readonly SpecificationFinalization? _finalization;
 
-    public AcceptGateService(WorkflowTaskService tasks, IImplementationStateProvider workspace)
+    /// <param name="finalization">
+    /// How the specifications of a change-based task are finalized when it is accepted. Without it a task with an approved WHAT or HOW cannot be accepted: promoting
+    /// and archiving are the controller's, never skipped.
+    /// </param>
+    public AcceptGateService(WorkflowTaskService tasks, IImplementationStateProvider workspace, SpecificationFinalization? finalization = null)
     {
         ArgumentNullException.ThrowIfNull(tasks);
         ArgumentNullException.ThrowIfNull(workspace);
 
         _tasks = tasks;
         _workspace = workspace;
+        _finalization = finalization;
     }
 
     /// <param name="gateId">The gate being accepted; null means "the open gate".</param>
     /// <param name="workspacePath">Where the reviewed working tree is; it must still be exactly the verified state.</param>
-    public async Task<GateOutcome> AcceptAsync(TaskId taskId, GateId? gateId, string workspacePath, CancellationToken cancellationToken = default)
+    /// <param name="expectedFinalization">
+    /// The fingerprint of the finalization preview the person was shown (<see cref="FinalizationPlan.Fingerprint"/>). Required whenever accepting finalizes a
+    /// specification change, and refused unless what it would do is exactly that; a task without one needs none.
+    /// </param>
+    public async Task<GateOutcome> AcceptAsync(
+        TaskId taskId,
+        GateId? gateId,
+        string workspacePath,
+        CancellationToken cancellationToken = default,
+        string? expectedFinalization = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
+
+        // An interrupted finalization of this workspace is completed first (never undone), and nobody else finalizes it meanwhile. It comes before the run is read: the
+        // recovery may be what completes this very run, and everything below is checked against the authoritative specifications.
+        using var ownership = _finalization is null ? null : await _finalization.EnterAsync(workspacePath, cancellationToken).ConfigureAwait(false);
 
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = Resolve(snapshot.Task, gateId, GateType.Accept);
@@ -113,20 +146,77 @@ public sealed class AcceptGateService
             cancellationToken).ConfigureAwait(false);
         await RequireUnchangedWorkspaceAsync(snapshot.Task, gate, workspacePath, cancellationToken).ConfigureAwait(false);
 
-        var change = await DecideAsync(() => _tasks.AcceptGateAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);
-        return new GateOutcome(gate, change);
+        var plan = await PlanFinalizationAsync(snapshot.Task, workspacePath, expectedFinalization, cancellationToken).ConfigureAwait(false);
+
+        if (plan is null)
+        {
+            var completed = await DecideAsync(() => _tasks.AcceptGateAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);
+            return new GateOutcome(gate, completed);
+        }
+
+        // ACCEPT authorizes this exact finalization and is recorded in the run's history before the first current specification changes; COMPLETED is a separate event, recorded once the finalization is done and verified.
+        var change = await _finalization!.AcceptAsync(_tasks, taskId, gate.Id, plan, workspacePath, cancellationToken).ConfigureAwait(false);
+
+        return new GateOutcome(gate, change, plan);
+    }
+
+    /// <summary>
+    /// What accepting does to the specifications, refused when it cannot be done or is not what the person was shown. Null when the task has no specification change:
+    /// nothing about specifications applies to it.
+    /// </summary>
+    private async Task<FinalizationPlan?> PlanFinalizationAsync(WorkflowTask task, string workspacePath, string? expected, CancellationToken cancellationToken)
+    {
+        if (FinalizationPlanner.ChangeOf(task) is null)
+            return null;
+
+        if (_finalization is null || _workspace is not ISpecificationDocumentReader reader)
+        {
+            throw new GateRefusedException(
+                GateRefusal.FinalizationBlocked,
+                "The task has an approved WHAT or HOW, whose change is finalized into the current specifications when it is accepted, and that cannot be done here. Nothing was recorded.");
+        }
+
+        var plan = await _finalization.PlanAsync(reader, workspacePath, task, cancellationToken).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException("A task with a specification change has a finalization plan.");
+
+        if (plan.IsBlocked)
+        {
+            throw new GateRefusedException(
+                GateRefusal.FinalizationBlocked,
+                $"The accepted change cannot be finalized into the current specifications: {string.Join(" ", plan.Blockers)} Nothing was recorded and nothing was changed; request changes to continue.");
+        }
+
+        // What a person accepts is exactly the preview they were shown, whoever asks on their behalf: an acceptance that names none is refused here, not by the caller.
+        if (string.IsNullOrWhiteSpace(expected))
+        {
+            throw new GateRefusedException(
+                GateRefusal.FinalizationNotBound,
+                "Accepting this task finalizes its specifications, and the acceptance must name the finalization preview it was given. Nothing was recorded. "
+                + $"Read the run's status for the preview and its fingerprint, then accept with that fingerprint (aw accept --finalization {plan.Fingerprint}).");
+        }
+
+        if (!string.Equals(expected, plan.Fingerprint, StringComparison.Ordinal))
+        {
+            throw new GateRefusedException(
+                GateRefusal.FinalizationChanged,
+                "What accepting would do to the specifications is not what you were shown (the files changed since). Nothing was recorded and nothing was changed; read the run's status for the current preview and accept with its current fingerprint.");
+        }
+
+        return plan;
     }
 
     /// <summary>
     /// Closes the gate as not approved and returns the run to RUNNING under a new semantic revision. <paramref name="feedback"/> is required and bounded. It applies
     /// to an ACCEPT gate (the result is changed), to a WHAT gate and to a HOW gate (the proposal is revised, nothing is implemented); never to a CLARIFY question.
     /// </summary>
-    public async Task<GateOutcome> RequestChangesAsync(TaskId taskId, GateId? gateId, string feedback, CancellationToken cancellationToken = default)
+    public async Task<GateOutcome> RequestChangesAsync(TaskId taskId, GateId? gateId, string feedback, CancellationToken cancellationToken = default, string? workspacePath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(feedback);
 
         if (feedback.Length > GateDecision.MaxFeedbackLength)
             throw new ArgumentException($"Feedback must not exceed {GateDecision.MaxFeedbackLength} characters (was {feedback.Length}).", nameof(feedback));
+
+        using var ownership = _finalization is null || workspacePath is null ? null : await _finalization.EnterAsync(workspacePath, cancellationToken).ConfigureAwait(false);
 
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = Resolve(snapshot.Task, gateId, GateType.Accept, alsoGate: GateType.What, andAlsoGate: GateType.How);
@@ -136,8 +226,10 @@ public sealed class AcceptGateService
     }
 
     /// <summary>Closes the gate without accepting it and cancels the run.</summary>
-    public async Task<GateOutcome> CancelAsync(TaskId taskId, GateId? gateId, CancellationToken cancellationToken = default)
+    public async Task<GateOutcome> CancelAsync(TaskId taskId, GateId? gateId, CancellationToken cancellationToken = default, string? workspacePath = null)
     {
+        using var ownership = _finalization is null || workspacePath is null ? null : await _finalization.EnterAsync(workspacePath, cancellationToken).ConfigureAwait(false);
+
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = Resolve(snapshot.Task, gateId, kind: null);
 
@@ -156,7 +248,7 @@ public sealed class AcceptGateService
         if (gate is null)
         {
             // A run created without acceptance has no ACCEPT gate to decide, and none is ever created for it afterwards (a CLARIFY question can still be open).
-            if (kind is not (GateType.Clarify or GateType.What or GateType.How) && task.Acceptance == AcceptanceRequirement.NotRequired)
+            if (kind is not (GateType.Clarify or GateType.What or GateType.How) && task.EffectiveAcceptance == AcceptanceRequirement.NotRequired)
             {
                 throw new GateRefusedException(
                     GateRefusal.AcceptanceNotRequired,

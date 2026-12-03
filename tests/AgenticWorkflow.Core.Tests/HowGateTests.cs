@@ -337,7 +337,8 @@ public sealed class HowGateTests
         stream.ApproveHow(gate.Id, At(5));
 
         RecordPassingImplementation(stream, 6);
-        stream.ChangeWorkflowState(WorkflowState.Completed, "controller completes", At(8));
+        // the approved specification is finalized only after the person accepts, whatever acceptance was configured
+        stream.AcceptGate(stream.OpenAcceptGate(At(8)).Id, At(9));
 
         Assert.Equal(WorkflowState.Completed, stream.State.WorkflowState);
         Assert.Single(stream.State.ImplementationRevisions);
@@ -355,7 +356,8 @@ public sealed class HowGateTests
         Assert.Null(stream.State.LatestHowGate);
 
         RecordPassingImplementation(stream, 4);
-        stream.ChangeWorkflowState(WorkflowState.Completed, "controller completes", At(6));
+        // the approved specification is finalized only after the person accepts, whatever acceptance was configured
+        stream.AcceptGate(stream.OpenAcceptGate(At(6)).Id, At(7));
 
         var untouched = NewTask();
         Assert.False(untouched.State.HasWhatStage);

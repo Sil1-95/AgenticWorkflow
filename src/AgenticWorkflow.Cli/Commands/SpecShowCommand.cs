@@ -29,8 +29,10 @@ internal sealed class SpecShowCommand(CliServices services)
             var workspace = Workspace(store, runId);
             var selected = Selected(gate, request);
 
-            if (selected is null)
-                await WriteSummaryAsync(task, gate, workspace, cancellationToken).ConfigureAwait(false);
+            if (request.Changes)
+                await WriteChangesAsync(store, task, gate, cancellationToken).ConfigureAwait(false);
+            else if (selected is null)
+                await WriteSummaryAsync(store, task, gate, workspace, cancellationToken).ConfigureAwait(false);
             else if (request.Working)
                 await WriteWorkingAsync(ChangeOf(gate), selected, workspace, request.All, cancellationToken).ConfigureAwait(false);
             else
@@ -42,6 +44,12 @@ internal sealed class SpecShowCommand(CliServices services)
         {
             services.Error.WriteLine($"PRESERVED COPY UNAVAILABLE: {e.Message}.");
             services.Error.WriteLine("Nothing is shown in its place; 'aw spec show <run-id> --all --working' reads what the project holds now, which may differ from what was offered.");
+
+            return ExitCodes.RunStateUnreadable;
+        }
+        catch (SpecificationAuthorityUnavailableException e)
+        {
+            services.Error.WriteLine(e.Message);
 
             return ExitCodes.RunStateUnreadable;
         }
@@ -103,7 +111,15 @@ internal sealed class SpecShowCommand(CliServices services)
         return metadata?.Workspace ?? throw new RunStateException(RunStateProblem.Unreadable, $"The run's workspace is unknown ({problem}).");
     }
 
-    private async Task WriteSummaryAsync(WorkflowTask task, Gate gate, string workspace, CancellationToken cancellationToken)
+    /// <summary>What changed, from the preserved copies alone. A copy that cannot be read is said so for its section and not guessed at.</summary>
+    private async Task WriteChangesAsync(RunStore store, WorkflowTask task, Gate gate, CancellationToken cancellationToken)
+    {
+        var review = await ProposalReviewer.BuildAsync(task, gate, new RunSpecificationSnapshotStore(store), cancellationToken).ConfigureAwait(false);
+
+        services.Out.Write(ProposalReviewText.Render(review, task.Id));
+    }
+
+    private async Task WriteSummaryAsync(RunStore store, WorkflowTask task, Gate gate, string workspace, CancellationToken cancellationToken)
     {
         var stage = StageOf(gate);
         var text = new StringBuilder();
@@ -127,6 +143,9 @@ internal sealed class SpecShowCommand(CliServices services)
             RunReportRenderer.AppendWhat(text, task, gate, indent: string.Empty);
         else
             RunReportRenderer.AppendHow(text, task, gate, indent: string.Empty);
+
+        if (await RunProposalReviewReader.TryReadAsync(store, task, gate, cancellationToken).ConfigureAwait(false) is { } review)
+            ProposalReviewText.Append(text, review, task.Id, indent: string.Empty);
 
         services.Out.Write(text.ToString());
     }
@@ -205,12 +224,7 @@ internal sealed class SpecShowCommand(CliServices services)
     /// The text of a file: without a byte order mark, with its line breaks and tabs as they are and every other control character (a terminal escape sequence an
     /// agent could have written) shown as <c>?</c>.
     /// </summary>
-    private static string Decode(ReadOnlySpan<byte> content)
-    {
-        var text = Encoding.UTF8.GetString(content.StartsWith(Encoding.UTF8.Preamble) ? content[Encoding.UTF8.Preamble.Length..] : content);
-
-        return new string(text.Select(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t') ? '?' : c).ToArray());
-    }
+    private static string Decode(ReadOnlySpan<byte> content) => SpecificationText.Decode(content);
 
     private static string Describe(WorkflowTask task, Gate gate)
     {
