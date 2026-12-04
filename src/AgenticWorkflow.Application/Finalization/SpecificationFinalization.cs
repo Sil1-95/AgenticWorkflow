@@ -95,11 +95,15 @@ public sealed class SpecificationFinalization(
             throw new GateRefusedException(GateRefusal.FinalizationBlocked, MissingRecord(JournalDirectory(taskId)));
     }
 
+    /// <summary>What every refusal over damaged, unreadable or lost recovery material ends with: what must not be done, and where that leaves it when the material is gone.</summary>
+    public const string UnrestorableGuidance = "Do not reconstruct accepted content, and do not delete the recovery record as a workaround. "
+        + "If the required material cannot be restored, recovery stays safely blocked and needs manual recovery outside the currently supported product path.";
+
     /// <summary>What is said of an accepted task that has no workspace record: it cannot be completed, and what it was to become is not guessed.</summary>
     public static string MissingRecord(string journalDirectory)
         => "Your ACCEPT is recorded, but the workspace record of its finalization is missing, so the finalization cannot be completed and nothing is guessed. "
            + "The current specification files may be only partly finalized: compare them with the accepted change before relying on them. "
-           + $"Whatever was kept of the accepted result is at '{journalDirectory}'.";
+           + $"Whatever was kept of the accepted result is at '{journalDirectory}'. Restore the missing record. {UnrestorableGuidance}";
 
     /// <summary>
     /// The finalization of an accepted task, in the order the type's summary gives. Called with the workspace's ownership held (<see cref="EnterAsync"/>). The person's ACCEPT
@@ -275,7 +279,8 @@ public sealed class SpecificationFinalization(
         if (task.DecisionFor(gateId) is not { Action: GateAction.Accept })
         {
             if (record.Accepted)
-                throw Blocked(record, new FinalizationConflictException($"the workspace record says gate {gateId} was accepted, but the history of run {taskId} holds no such acceptance"));
+                throw Blocked(record, new FinalizationConflictException(
+                    $"the workspace record says gate {gateId} was accepted, but the history of run {taskId} holds no such acceptance. Restore the record or the history that is wrong. {UnrestorableGuidance}"));
 
             // No ACCEPT was ever recorded, so nothing in the workspace was promoted: the prepared result is not the project's truth and is simply forgotten.
             await DiscardUnacceptedAsync(record, cancellationToken).ConfigureAwait(false);
@@ -290,8 +295,8 @@ public sealed class SpecificationFinalization(
             if (!await Finalizer.HasJournalAsync(record.JournalDirectory, cancellationToken).ConfigureAwait(false))
             {
                 throw Blocked(record, new FinalizationConflictException(
-                    $"the record of the accepted result ('{record.JournalDirectory}') is missing, so the finalization cannot be completed. The accepted content is never "
-                    + "reconstructed: restore that directory, and recovery continues the next time the workspace is used"));
+                    $"the record of the accepted result ('{record.JournalDirectory}') is missing, so the finalization cannot be completed. Restore that directory, and "
+                    + $"recovery continues the next time the workspace is used. {UnrestorableGuidance}"));
             }
 
             await PromoteAsync(record, cancellationToken).ConfigureAwait(false);

@@ -40,7 +40,7 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
             Liveness = live ? Liveness.Live : Liveness.NotLive,
             NativeInteraction = live && task.WorkflowState == WorkflowState.AwaitingHuman && task.PendingGate is null ? ReadNativeInteraction(runId) : null,
             NativeConversation = ReadConversation(runId, unavailable),
-            LastProcess = outcome is null ? null : LastProcess(task, outcome),
+            LastProcess = outcome is null || outcome.IsSupersededBy(task) ? null : LastProcess(task, outcome),
             WorkingTree = await ReadWorkingTreeAsync(task, metadata, unavailable, cancellationToken).ConfigureAwait(false),
             ContinuationBaselineRecorded = ReadBaseline(runId, task),
             WhatFiles = await ReadFilesAsync(task, GateType.What, metadata, cancellationToken).ConfigureAwait(false),

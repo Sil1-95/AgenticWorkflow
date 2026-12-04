@@ -3,19 +3,21 @@
 // Nothing here reads a file or reproduces workflow logic. Every fact is taken from the read model as it is (state, stage, currentness, allowed actions); this module only chooses
 // words and groups them. A value a newer controller adds that this code does not know is shown humanized, never hidden and never guessed.
 
-import { isAcceptedFinalizing, recoveryLine, recoveryNotice, recoveryOf } from "./finalization.js";
+import { ACCEPTED_BLOCKED_LABEL, ACCEPTED_CONFLICT_LABEL, acceptedRecoveryOf, isAcceptedFinalizing, recoveryLine, recoveryNotice } from "./finalization.js";
 import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
 
 const ACCEPTED_FINALIZING = "accepted_awaiting_completion";
 
 /** What a task whose ACCEPT is recorded but not yet completed is called. */
 export const ACCEPTED_FINALIZING_LABEL = "Accepted — finalizing";
-const ACCEPTED_CONFLICT_LABEL = "Accepted — recovery needs you";
+const ACCEPTED_NOT_COMPLETED_LABEL = "Accepted — not completed";
+const PROJECT_RECOVERY_BLOCKED_LINE = "Specification recovery of this project is blocked";
 
-/** The status of a row: an accepted task is finalizing, unless its recovery stopped and needs the person. */
-function rowStatus(summary) {
+/** The status of a row: an accepted task is finalizing, unless its own recovery needs the person or the project's recovery is blocked. */
+function rowStatus(summary, stalled) {
   if (summary.stageReason !== ACCEPTED_FINALIZING) return stateLabel(summary.state);
-  return summary.recoveryConflict ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_FINALIZING_LABEL;
+  if (summary.recoveryConflict) return ACCEPTED_CONFLICT_LABEL;
+  return stalled ? ACCEPTED_NOT_COMPLETED_LABEL : ACCEPTED_FINALIZING_LABEL;
 }
 
 const PENDING_LABEL = {
@@ -38,26 +40,31 @@ export function toneOf(state, pendingRequest) {
   return "idle";
 }
 
-/** One row of the task list, from a controller `TaskSummary`. */
-export function rowOf(summary, now = Date.now()) {
+/**
+ * One row of the task list, from a controller `TaskSummary`.
+ * @param unlistedRecovery a recovery of the project that no task carries. It is never attributed to a row; it only stops an accepted one from claiming to progress.
+ */
+export function rowOf(summary, now = Date.now(), unlistedRecovery = null) {
   if (!summary.readable) {
     return { id: summary.taskId, readable: false, tone: "blocked", intent: "(unreadable task)", project: "", workspace: summary.workspace ?? "", status: "Unreadable", stage: "", pending: null, blocked: summary.problem ?? "its state cannot be read", recovery: null, agents: "", lastActivity: "", streamVersion: null };
   }
   // The list names the Primary only: a selection for another role says nothing about whether an agent of it ever ran, which the task's own view tells.
   const primary = (summary.bindings ?? []).find((b) => b.role === "primary");
+  const stalled = Boolean(unlistedRecovery) && !summary.recoveryConflict && summary.stageReason === ACCEPTED_FINALIZING;
   return {
     id: summary.taskId,
     readable: true,
     // A recovery that stopped is the person's to look at, whatever the task's state; one that recovers by itself asks nothing of them.
-    tone: summary.recoveryConflict ? "attention" : toneOf(summary.state, summary.pendingRequest),
+    tone: summary.recoveryConflict ? "attention" : stalled ? "blocked" : toneOf(summary.state, summary.pendingRequest),
     intent: oneLine(summary.intent, 110),
     project: folderName(summary.workspace),
     workspace: summary.workspace ?? "",
-    status: rowStatus(summary),
+    status: rowStatus(summary, stalled),
     stage: stageLabel(summary.stage),
     pending: summary.pendingRequest ? pendingLabel(summary.pendingRequest) : null,
     blocked: summary.state === "blocked" ? blockKindText(summary.block ?? "other") : null,
-    recovery: summary.recoveryConflict ? recoveryLine(summary.recoveryConflict) : null,
+    recovery: summary.recoveryConflict ? recoveryLine(summary.recoveryConflict) : stalled ? PROJECT_RECOVERY_BLOCKED_LINE : null,
+    recoveryConflict: Boolean(summary.recoveryConflict),
     agents: primary ? `${roleLabel(primary.role)}: ${primary.profile} · ${harnessLabel(primary.harness)}` : "",
     lastActivity: ago(summary.lastEventAt, now),
     streamVersion: summary.streamVersion ?? null,
@@ -66,10 +73,17 @@ export function rowOf(summary, now = Date.now()) {
 
 const TONE_ORDER = { attention: 0, blocked: 1, working: 2, idle: 3, done: 4 };
 
-/** Rows that need a person first, then blocked, then running, then the rest, each newest first. */
+/** A recovery conflict blocks the project's authoritative state, so it comes before every other thing that needs a person. */
+const rank = (row) => (row.recoveryConflict ? -1 : (TONE_ORDER[row.tone] ?? 9));
+
+/** Recovery conflicts first, then rows that need a person, then blocked, then running, then the rest, each newest first. */
 export function sortRows(rows) {
-  return [...rows].sort((a, b) => (TONE_ORDER[a.tone] ?? 9) - (TONE_ORDER[b.tone] ?? 9));
+  return [...rows].sort((a, b) => rank(a) - rank(b));
 }
+
+/** The rows of one list reply, in the order shown. */
+export const rowsOf = (summaries, unlistedRecovery = null, now = Date.now()) =>
+  sortRows(summaries.filter((s) => s.readable !== undefined).map((s) => rowOf(s, now, unlistedRecovery)));
 
 /** How much of the list needs the person: its rows that do, and a recovery of the project that no row carries. */
 export const needsYou = (rows, unlistedRecovery = null) => rows.filter((r) => r.tone === "attention").length + (unlistedRecovery ? 1 : 0);
@@ -236,8 +250,15 @@ function proofLines(task) {
   return lines;
 }
 
+const STOPPED_SENTENCE = {
+  owned: "Specification recovery stopped. Your ACCEPT stands; the task is not completed.",
+  blocked: "Your ACCEPT is recorded. The task is not completed: specification recovery is blocked.",
+};
+
 /** The one sentence under a task's title: what is going on now. */
 export function stageSentence(task) {
+  const stopped = acceptedRecoveryOf(task);
+  if (stopped) return STOPPED_SENTENCE[stopped];
   if (task.state === "blocked") return BLOCKED_STAGE_TEXT;
   if (task.stageReason === "awaiting_human_acceptance") {
     if (isUnverified(task)) return "The work is waiting for your ACCEPT. It has not been verified: no check is defined.";
@@ -248,10 +269,10 @@ export function stageSentence(task) {
 
 /** The read-only part of the detail: header facts, then named sections as markdown. */
 export function detailOf(task, now = Date.now()) {
-  // A conflict that stops the recovery of an accepted finalization is the one case where a person is needed; otherwise the controller finishes it by itself.
-  const needsPerson = isAcceptedFinalizing(task) && recoveryOf(task)?.needsPerson === true;
-  const tone = needsPerson ? "attention" : toneOf(task.state, task.pendingRequest);
-  const acceptedStatus = needsPerson ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_FINALIZING_LABEL;
+  // The controller finishes an accepted finalization by itself unless recovery is blocked; the task needs the person only when the blocked recovery is known to be its own.
+  const stopped = acceptedRecoveryOf(task);
+  const tone = stopped === "owned" ? "attention" : stopped === "blocked" ? "blocked" : toneOf(task.state, task.pendingRequest);
+  const acceptedStatus = stopped === "owned" ? ACCEPTED_CONFLICT_LABEL : stopped === "blocked" ? ACCEPTED_BLOCKED_LABEL : ACCEPTED_FINALIZING_LABEL;
   const sections = [
     { id: "revision", title: "Semantic revision", markdown: bullet(revisionLines(task)) },
     { id: "work", title: "Implementation & verification", markdown: bullet(implementationLines(task)) },

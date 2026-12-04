@@ -4,10 +4,10 @@
 // not shown; a control it offers but whose request cannot be built (a stale proposal, say) is shown disabled with the reason.
 
 import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest, canChangeProfile, continueRequest, requestChangesRequest } from "./commands.js";
-import { finalizationOf, finalizationText, recoveryOf, recoveryText } from "./finalization.js";
+import { blockedOperationReason, finalizationOf, finalizationText, recoveryOf, recoveryText } from "./finalization.js";
 import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
 import { profileChoices } from "./roles.js";
-import { approvedGate, approvedProblem, filesProblem, proposalSections, specificationOf } from "./specification.js";
+import { approvedAwaitsRecovery, approvedGate, approvedProblem, filesProblem, proposalAwaitsRecovery, proposalSections, specificationOf } from "./specification.js";
 import { blockMarker, missingReasonText, roleLabel, stageLabel } from "./text.js";
 
 /**
@@ -34,7 +34,7 @@ export function decisionPanel(task) {
       panel.title = "Decide the WHAT";
       panel.content = proposalSections(task, gate, "what");
       panel.specifications = documents(gate);
-      panel.staleNote = staleNote ?? filesProblem(task, gate);
+      panel.staleNote = staleNote ?? proposalWarning(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("approve", "Approve WHAT", (t) => approveRequest(t), "primary", pending),
@@ -46,7 +46,7 @@ export function decisionPanel(task) {
       panel.title = "Decide the HOW";
       panel.content = proposalSections(task, gate, "how");
       panel.specifications = documents(gate);
-      panel.staleNote = staleNote ?? filesProblem(task, gate);
+      panel.staleNote = staleNote ?? proposalWarning(task, gate);
       panel.inputs = [{ id: "feedback", label: "Feedback (needed to request changes)", multiline: true }];
       panel.actions = [
         action("approve", "Approve HOW", (t) => approveRequest(t), "primary", pending),
@@ -70,7 +70,9 @@ export function decisionPanel(task) {
       panel.actions = [action("abort", "Abort task", (t) => abortRequest(t), "danger", pending)];
   }
   // While a finalization of the workspace is interrupted its files are not authoritative: the decision says so first, whatever it is about.
-  const recovery = recoveryOf(task)?.completed ? null : recoveryText(recoveryOf(task));
+  panel.blocked = blockedOperationReason(task);
+  // A blocked recovery is told in full by the task's own notice above the decision; here only what it means for the decision is said.
+  const recovery = recoveryOf(task)?.completed ? null : (panel.blocked ?? recoveryText(recoveryOf(task)));
   if (recovery) {
     // The files cannot be read until then, which is all those two sections would say again.
     panel.content = panel.content.filter((c) => !/(^|: )Project files$|^Warning: approved files$/.test(c.heading));
@@ -85,6 +87,9 @@ const ACTION_KEY = { answer: "answer", approve: "approve", request_changes: "req
 function action(id, label, build, style, pending) {
   return { id, label, style, build, offered: (pending.allowedActions ?? []).includes(ACTION_KEY[id]) };
 }
+
+/** What to warn of above a proposal's decision: nothing while its files only wait for a recovery that needs no one. */
+const proposalWarning = (task, gate) => (proposalAwaitsRecovery(task, gate) ? null : filesProblem(task, gate));
 
 /** The file sets of these gates that can be read on demand. */
 const documents = (...gates) => gates.map(specificationOf).filter(Boolean);
@@ -105,7 +110,7 @@ function acceptContent(task, gate) {
     const approved = approvedGate(task, stage);
     if (approved) out.push(...proposalSections(task, approved).map((s) => ({ ...s, heading: `Approved ${stageLabel(stage)}: ${s.heading}` })));
   }
-  const drifted = approvedProblem(task);
+  const drifted = approvedAwaitsRecovery(task) ? null : approvedProblem(task);
   if (drifted) out.push({ heading: "Warning: approved files", text: drifted });
   const v = task.verification;
   const run = (v.runs ?? []).find((r) => r.id === gate?.binding?.verificationRunId) ?? (v.runs ?? []).find((r) => r.id === v.currentRunId);
@@ -131,6 +136,7 @@ function acceptContent(task, gate) {
 export function buildFromPanel(task, panel, actionId, values) {
   const found = (panel?.actions ?? []).find((a) => a.id === actionId);
   if (!found) return { ok: false, reason: "That action is not offered here." };
+  if (panel.blocked) return { ok: false, reason: panel.blocked };
   return found.build(task, values ?? {});
 }
 
@@ -138,7 +144,7 @@ export function buildFromPanel(task, panel, actionId, values) {
 export function actionAvailability(task, panel) {
   return Object.fromEntries(
     (panel?.actions ?? []).map((a) => {
-      const probe = a.build(task, { answer: "x", feedback: "x" });
+      const probe = panel.blocked ? { ok: false, reason: panel.blocked } : a.build(task, { answer: "x", feedback: "x" });
       return [a.id, probe.ok ? { enabled: true } : { enabled: false, reason: probe.reason }];
     }),
   );
@@ -152,11 +158,12 @@ export function recoveryPanel(task) {
   const legal = task.recovery?.actions ?? [];
   const missing = task.missingBindings ?? [];
   const actions = [];
-  if (legal.includes("continue")) actions.push({ id: "continue", label: missing.length ? "Resume workflow (choose a profile first)" : "Resume workflow", style: "primary", disabled: missing.length > 0, reason: missing.length ? "A role still needs a profile." : null, build: (t) => continueRequest(t) });
-  if (legal.includes("abort")) actions.push({ id: "abort", label: "Abort task", style: "danger", disabled: false, reason: null, build: (t) => abortRequest(t) });
+  const blocked = blockedOperationReason(task);
+  if (legal.includes("continue")) actions.push({ id: "continue", label: missing.length ? "Resume workflow (choose a profile first)" : "Resume workflow", style: "primary", disabled: Boolean(blocked) || missing.length > 0, reason: blocked ?? (missing.length ? "A role still needs a profile." : null), build: (t) => continueRequest(t) });
+  if (legal.includes("abort")) actions.push({ id: "abort", label: "Abort task", style: "danger", disabled: Boolean(blocked), reason: blocked, build: (t) => abortRequest(t) });
   // A Worker that could not be started, and never did, is repaired by choosing another profile for it before resuming.
   const changeRole = blockMarker(task.block) === "worker_unavailable" && canChangeProfile(task, "worker") ? "worker" : null;
-  return { reason: task.block?.reason ?? task.stateReason, kind: task.block?.kind ?? "other", pendingWork: task.recovery?.pendingWork ?? null, actions, noActions: actions.length === 0, changeRole };
+  return { reason: task.block?.reason ?? task.stateReason, kind: task.block?.kind ?? "other", pendingWork: task.recovery?.pendingWork ?? null, blocked, actions, noActions: actions.length === 0, changeRole };
 }
 
 export const RESUME_HELP = "Resume workflow goes back to the same agent conversation and asks it to continue from the current revision. Only that resumed work counts, judged by the workflow signals and the controller's own checks; text in the terminal never does.";

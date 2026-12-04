@@ -197,7 +197,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
 
         throw new FinalizationConflictException(
             $"The record of the accepted result ('{planPath}') is missing or damaged, so nothing was written and the finalization cannot be completed. "
-            + "The accepted content is never reconstructed: restore that file, and recovery continues the next time the workspace is used.");
+            + $"Restore or repair that file, and recovery continues the next time the workspace is used. {SpecificationFinalization.UnrestorableGuidance}");
     }
 
     /// <summary>Whether the journal says everything promotion acts on, and names a write for every file it says it changes.</summary>
@@ -217,7 +217,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
         {
             throw new FinalizationConflictException(
                 $"The kept record of the accepted result ('{record.JournalDirectory}') belongs to another finalization than the one that was accepted, so nothing was written. "
-                + "Restore the one that was accepted, and recovery continues the next time the workspace is used.");
+                + $"Restore the one that was accepted, and recovery continues the next time the workspace is used. {SpecificationFinalization.UnrestorableGuidance}");
         }
     }
 
@@ -235,9 +235,9 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
         }
 
         throw new FinalizationConflictException(
-            $"The kept copy of the accepted content of '{operation.Path}' ('{kept}') is missing or damaged, so nothing was written. The accepted content is never "
-            + $"reconstructed: restore that copy, or put a file with exactly the accepted bytes ({operation.AfterBytesDigest}) at '{operation.Path}', and recovery "
-            + "continues the next time the workspace is used.",
+            $"The kept copy of the accepted content of '{operation.Path}' ('{kept}') is missing or damaged, so nothing was written. Restore that copy, or put a file "
+            + $"with exactly the accepted bytes ({operation.AfterBytesDigest}) at '{operation.Path}', and recovery continues the next time the workspace is used. "
+            + SpecificationFinalization.UnrestorableGuidance,
             operation.Path);
     }
 

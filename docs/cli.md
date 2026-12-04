@@ -11,7 +11,7 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 |---|---|
 | `aw show [--workspace <dir>]` | Validates the project configuration and what a run with its defaults needs in order to start, and prints what it would use. Starts nothing. Exit 2 if not ready. |
 | `aw run [options] "<task>"` | Starts a task: the agent works, the controller verifies, then the task completes, or opens the ACCEPT gate when ACCEPT is required (acceptance `human`, or an approved WHAT or HOW to finalize). |
-| `aw runs [--limit n]` | Lists recent runs (id, state, start, workspace, first line of the task) to find an id again, saying where an ACCEPT is required to finalize specifications and which accepted run is still finalizing. Reads durable state only. |
+| `aw runs [--limit n]` | Lists recent runs (id, state, start, workspace, first line of the task) to find an id again, saying where an ACCEPT is required to finalize specifications and which accepted run is still finalizing or blocked in recovery. Reads durable state only. |
 | `aw status <run-id> [--json]` | Replays the run's event stream and shows its state, pending gate and recovery options. `--json` prints the [read model](architecture.md#the-taskreadmodel). |
 | `aw answer <run-id> --question <id> --text "…"` | Answers the agent's CLARIFY question. Approves nothing. Refused while the files of an approved WHAT or HOW differ or cannot be read. |
 | `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. A proposal is refused once its files differ from what was offered or cannot be read, and a HOW designed against a WHAT also once that WHAT's files do. |
@@ -146,7 +146,8 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 runs before serving. `aw continue` and `aw abort` also work with no controller, after proving nobody owns the run.
 
 An accepted run that is not completed offers neither retry nor abort: its [finalization is recovered](concepts.md#recovering-an-interrupted-finalization) by the controller when it starts, by
-`aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason.
+`aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason,
+and `aw status` asks for the repair before `aw continue` can complete the run.
 
 ## State and safety
 

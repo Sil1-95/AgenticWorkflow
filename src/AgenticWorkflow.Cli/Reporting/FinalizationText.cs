@@ -42,7 +42,8 @@ internal static class FinalizationText
     }
 
     /// <summary>Why the current specifications cannot be relied on while a finalization was interrupted, and what happens about it.</summary>
-    public static string Recovery(FinalizationRecoveryView view, string indent = "")
+    /// <param name="acceptedHere">Whether the run being reported has a recorded ACCEPT and is not completed, which a record that names no owner cannot say.</param>
+    public static string Recovery(FinalizationRecoveryView view, bool acceptedHere = false, string indent = "")
     {
         var text = new StringBuilder();
 
@@ -59,6 +60,11 @@ internal static class FinalizationText
         {
             text.AppendLine($"{indent}ACCEPT: approved. Your ACCEPT is recorded and stands.");
             text.AppendLine($"{indent}Finalization: interrupted. Workflow: not completed yet.");
+        }
+        else if (acceptedHere)
+        {
+            text.AppendLine($"{indent}ACCEPT: approved. Your ACCEPT is recorded and stands.");
+            text.AppendLine($"{indent}Accepted, not completed; specification recovery is blocked.");
         }
 
         text.AppendLine($"{indent}Specification finalization was interrupted.");

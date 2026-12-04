@@ -6,6 +6,9 @@
 /** A recovery that needs a person is not workflow history, so no stream version moves with it. */
 const conflictPrint = (conflict) => (conflict ? `!${conflict.owner}:${conflict.conflictPath ?? ""}` : "");
 
+/** Every recovery conflict the project's list reports: any of them changes what each of its tasks may do. */
+const projectConflicts = (tasks, unlistedRecovery) => tasks.map((t) => conflictPrint(t.recoveryConflict)).join("") + conflictPrint(unlistedRecovery);
+
 /** A cheap fingerprint of a list: ids with their stream versions and recovery conflicts. Equal fingerprints mean nothing a row shows has changed on the controller. */
 export function listFingerprint(tasks, unlistedRecovery = null) {
   const rows = (tasks ?? []).map((t) => `${t.taskId}:${t.readable ? (t.streamVersion ?? "?") : "unreadable"}${conflictPrint(t.recoveryConflict)}`);
@@ -88,7 +91,7 @@ export class Poller {
     let conflict = this.taskConflict;
     if (open) {
       const row = tasks.find((t) => t.taskId === open);
-      conflict = conflictPrint(row?.recoveryConflict ?? (unlistedRecovery?.owner === open ? unlistedRecovery : null));
+      conflict = projectConflicts(tasks, unlistedRecovery);
       const moved = !row || !row.readable || row.streamVersion == null || row.streamVersion !== this.taskVersion || conflict !== this.taskConflict;
       if (moved) {
         const read = await this.fetchTask(open);

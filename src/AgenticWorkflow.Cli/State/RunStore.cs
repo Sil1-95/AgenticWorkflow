@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Cli.Configuration;
+using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Core;
+using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Persistence.Sqlite;
@@ -46,6 +48,13 @@ internal sealed record RunOutcomeRecord(
     [property: JsonPropertyName("elapsedSeconds")] double ElapsedSeconds)
 {
     public const int CurrentVersion = 1;
+
+    /// <summary>
+    /// Whether the history has overtaken what this process recorded: it ended awaiting an ACCEPT that is recorded by now (the acceptance was interrupted before it could
+    /// note anything). Such a record is left as it is and no longer reported as what the run is doing.
+    /// </summary>
+    public bool IsSupersededBy(WorkflowTask task)
+        => Outcome == nameof(RunOutcome.AwaitingAcceptance) && task.GateDecisions.Any(d => d.Action == GateAction.Accept);
 
     /// <summary>
     /// How the agent's conversation was obtained in that process, when it was a continuation ("resumed native conversation", "fresh session ...", "resume failed");

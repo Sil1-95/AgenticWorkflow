@@ -83,6 +83,9 @@ internal sealed class StatusCommand(CliServices services)
         var text = new StringBuilder();
         var (metadata, metadataProblem) = store.ReadMetadata(runId);
         var (recorded, outcomeProblem) = store.ReadOutcome(runId);
+        var recovery = metadata is null
+            ? null
+            : await new RunFinalizationReader(services, store).ReadRecoveryAsync(metadata.Workspace, task, cancellationToken).ConfigureAwait(false);
 
         text.AppendLine($"Run: {runId}");
         text.AppendLine($"Workspace: {metadata?.Workspace ?? $"unknown ({metadataProblem})"}");
@@ -147,7 +150,7 @@ internal sealed class StatusCommand(CliServices services)
 
         if (task.AcceptedPendingCompletion is not null)
         {
-            text.AppendLine("Completion: not reached (your ACCEPT is recorded; the controller completes the run once the accepted result is finalized)");
+            text.AppendLine($"Completion: not reached (your ACCEPT is recorded; {AcceptedMeaning(recovery)})");
         }
         else if (task.WorkflowState != WorkflowState.Completed)
         {
@@ -163,6 +166,7 @@ internal sealed class StatusCommand(CliServices services)
             RunReportRenderer.AppendReclassification(text, task, indent: string.Empty);
         }
 
+        AppendRecovery(text, task, recovery);
         await AppendGateAsync(text, runId, task, metadata, cancellationToken).ConfigureAwait(false);
 
         var recoverable = RecoverableContinuation.Find(task);
@@ -170,7 +174,7 @@ internal sealed class StatusCommand(CliServices services)
         if (recoverable is not null)
             AppendRecoverableContinuation(text, store, runId, task, recoverable, recorded);
         else
-            AppendExecutionState(text, store, runId, task);
+            AppendExecutionState(text, store, runId, task, recovery);
 
         AppendRecordedOutcome(text, task, recorded, outcomeProblem);
 
@@ -220,6 +224,50 @@ internal sealed class StatusCommand(CliServices services)
             text.AppendLine("Execution: the Primary's; nothing is delegated");
     }
 
+    private static string AcceptedMeaning(FinalizationRecoveryView? recovery) => recovery switch
+    {
+        null => "the run's workspace is unknown, so it cannot be completed",
+        { NeedsPerson: true } => "specification recovery is blocked and needs you",
+        _ => "the controller completes the run once the accepted result is finalized",
+    };
+
+    /// <summary>The unfinished finalization of the run's project, before anything that would act on it.</summary>
+    private static void AppendRecovery(StringBuilder text, WorkflowTask task, FinalizationRecoveryView? recovery)
+    {
+        if (recovery is null)
+            return;
+
+        var accepted = task.AcceptedPendingCompletion is not null;
+
+        text.AppendLine();
+        text.Append(FinalizationText.Recovery(recovery, accepted));
+
+        if (recovery is { NeedsPerson: true, Completed: false } && !accepted && !task.IsTerminal)
+            text.AppendLine("Until it is repaired, the decisions, 'aw continue' and 'aw abort' of this run are refused and record nothing.");
+    }
+
+    /// <summary>What can be done for an accepted run that is not completed: its finalization is rolled forward, unless a person has to repair something first.</summary>
+    private static void AppendAcceptedAction(StringBuilder text, TaskId runId, FinalizationRecoveryView? recovery)
+    {
+        text.AppendLine();
+
+        if (recovery is null)
+        {
+            text.AppendLine("Action: recovery needs you. The run's workspace is unknown, so its accepted finalization cannot be completed until the run's record of it is restored.");
+        }
+        else if (recovery.NeedsPerson)
+        {
+            var where = recovery.ConflictPath is null ? string.Empty : $" at '{recovery.ConflictPath}'";
+
+            text.AppendLine($"Action: repair first. Recovery is blocked{where}: restore or repair what is described under 'Automatic recovery stopped' above.");
+            text.AppendLine($"  Only then can 'aw continue {runId}' complete the accepted finalization. No agent is started and nothing is decided again.");
+        }
+        else
+        {
+            text.AppendLine($"Action: 'aw continue {runId}' completes the accepted finalization. No agent is started and nothing is decided again.");
+        }
+    }
+
     private static string UnverifiedNote(VerificationOutcome outcome)
         => outcome == VerificationOutcome.Unavailable ? " - no check is defined, so nothing was run and the work is not verified" : string.Empty;
 
@@ -234,14 +282,6 @@ internal sealed class StatusCommand(CliServices services)
     /// </summary>
     private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
     {
-        var finalizations = new RunFinalizationReader(services, new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData)));
-
-        if (metadata is not null && await finalizations.ReadRecoveryAsync(metadata.Workspace, task, cancellationToken).ConfigureAwait(false) is { } recovery)
-        {
-            text.AppendLine();
-            text.Append(FinalizationText.Recovery(recovery));
-        }
-
         if (task.PendingGate is { Type: GateType.Clarify } question)
             AppendQuestion(text, runId, task, question);
         else if (task.PendingGate is { Type: GateType.What } proposal)
@@ -581,7 +621,7 @@ internal sealed class StatusCommand(CliServices services)
     /// AWAITING_HUMAN run without a workflow gate was waiting for a person in the agent's own interface. "Live" is the one fact that does not come from the
     /// stream: whether a process still holds the run, where that person can still answer.
     /// </summary>
-    private static void AppendExecutionState(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task)
+    private static void AppendExecutionState(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, FinalizationRecoveryView? recovery)
     {
         if (task.WorkflowState == WorkflowState.Blocked)
         {
@@ -636,10 +676,7 @@ internal sealed class StatusCommand(CliServices services)
             if (task.AcceptedPendingCompletion is not null)
             {
                 if (!store.IsLive(runId))
-                {
-                    text.AppendLine();
-                    text.AppendLine($"Action: 'aw continue {runId}' completes the accepted finalization. No agent is started and nothing is decided again.");
-                }
+                    AppendAcceptedAction(text, runId, recovery);
             }
             else if (!store.IsLive(runId))
             {
@@ -680,6 +717,12 @@ internal sealed class StatusCommand(CliServices services)
             text.AppendLine(problem is not null && !problem.Contains("missing", StringComparison.Ordinal)
                 ? $"Last run result: unavailable ({problem})"
                 : "Last run result: not recorded (the run may still be in progress, or its process ended abnormally)");
+            return;
+        }
+
+        if (recorded.IsSupersededBy(task))
+        {
+            text.AppendLine("Last run result: superseded by your ACCEPT, which was recorded after that process ended.");
             return;
         }
 

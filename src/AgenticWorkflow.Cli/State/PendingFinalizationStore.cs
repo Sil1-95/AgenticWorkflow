@@ -49,7 +49,7 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
 
     private static FinalizationConflictException Unusable(string path, string problem)
         => new($"The record of an interrupted specification finalization ('{path}') {problem}, so it was left as it is: nothing is discarded or completed from a damaged record. "
-               + "Restore it, or inspect the project's specification files before removing it yourself.");
+               + $"Restore or repair that record. {SpecificationFinalization.UnrestorableGuidance}");
 
     public IDisposable? TryAcquireOwnership(string workspacePath)
     {

@@ -33,7 +33,8 @@ task says so; another project's tasks never fill the list. A folder is recognise
 and two folders that only share a name are two projects. A task whose record names no workspace appears only in the global list, `aw ctl tasks` (see [cli.md](cli.md)).
 
 Each task shows its state, current stage and why, and what it waits for. A task whose [accepted finalization](concepts.md#recovering-an-interrupted-finalization) cannot be recovered without you is
-listed first, with the reason, and counted in "need you"; one that recovers by itself is not. The list refreshes by polling the task's `streamVersion`; notifications are sparse and only for tasks that need you.
+listed first, ahead of waiting questions and decisions, with the reason, and counted in "need you"; one that recovers by itself is not. A recovery that cannot be attributed to a task (its record
+cannot be read) is a card for the project above the list, counted once; an accepted task of the project then reads **Accepted — not completed**. The list refreshes by polling the task's `streamVersion`; notifications are sparse and only for tasks that need you.
 **Refresh** and **Tasks** also pick up the space you are in now.
 
 **Choose another folder…** (New task) opens Herdr's folder picker. A task is never started for one project from another project's space:
@@ -132,7 +133,8 @@ cockpit refreshes. Free text is never an approval. Every button shows a pending 
 
 For a task with an approved WHAT or HOW, the ACCEPT card says [what accepting will do](concepts.md#finalization-what-accept-does-to-the-specifications) (**On ACCEPT**): which current specifications
 are created or replaced, where the change is archived, and whatever blocks it. If you accept, the controller does exactly that or refuses. Once your ACCEPT is recorded the card asks nothing again:
-until the task completes it reads **Accepted — finalizing**, or **Accepted — recovery needs you** with the file or the reason.
+until the task completes it reads **Accepted — finalizing**. If recovery cannot go on without you it reads **Accepted — recovery needs you** with the file or the reason, or, when the record names no
+task, **Accepted — not completed; specification recovery is blocked**.
 
 When the agent [concluded that no project change is required](concepts.md#when-nothing-changes), the task and its ACCEPT card say **No project change required**, with the reason and the
 evidence, in place of an implementation. You accept or send it back like any result; the cockpit has no button that declares it.
@@ -172,10 +174,14 @@ agent ends with the work.
 A task opens on a short title (the whole task is under **Show the full task**) and three views: **Current**, **Work** and **History**. Nothing here decides anything; every line is the controller's
 own state, worded for a person, and every action is the button it always was.
 
-* **Current** answers four questions. What needs you comes first: a decision, a recovery or a missing profile, each saying what is asked, why, and what it applies to. **Why is the workflow
+* **Current** answers four questions. A blocked specification recovery leads: that your ACCEPT stands where it was given, that the current specification files are not authoritative, the
+  conflicting file and what to do. What needs you comes first: a decision, a recovery or a missing profile, each saying what is asked, why, and what it applies to. **Why is the workflow
   here?** lists the facts that produced the position (for example *WHAT approved*, *Implementation authorized*, *Verification passed*, *Awaiting your approval for the HOW*), taken from the read
   model, not written by an agent. **Authoritative now** shows the approved WHAT and HOW with their files and whether each is current, stale (its files changed, or the approval no longer
   applies) or only proposed, with **Read the specification files** or **Read the design files** to open them, then the implementation and the Verification, Review and Proof summaries.
+  While a specification finalization is unfinished, whether it recovers by itself or is blocked, the card is titled **Binding now**: what you approved reads **Approved — still binding**,
+  files that cannot be read until then make no approval stale, and no file on disk is called authoritative or the current design. A recovery the controller finishes by itself is stated
+  quietly. An approval that was superseded, or whose files were read and differ, is still stale.
   Standing findings follow. On Work and History a waiting decision is pointed at, so it is never buried.
 * **Proof** is told in the controller's three stops: *PROOF STILL FAILING*, *PROOF INCONCLUSIVE — REPAIR OPPORTUNITY PENDING* (resume the workflow to give the agent its one opportunity) and
   *PROOF INCONCLUSIVE — EVIDENCE REQUIRED* (the opportunity was used; evidence is needed, not code). While the agent is still working on a failed or inconclusive proof it reads *Failed* or
@@ -218,6 +224,9 @@ The cockpit offers only the actions the controller reports as legal:
 * **Abort task** cancels a task that cannot continue, or stops one at a gate without deciding it.
 * An accepted task has no button to retry or abort. The controller finishes its finalization when it starts, and when you decide or start a task in the project; a conflict is resolved
   [outside the cockpit](concepts.md#recovering-an-interrupted-finalization), and `aw continue <run-id>` then completes the task.
+* While a recovery is blocked, the decisions, **Resume workflow** and **Abort task** of the project's tasks are disabled with the reason: the controller would refuse them.
+* While a recovery needs no one, a pending WHAT, HOW or ACCEPT whose specification files cannot be read until then is disabled as temporarily unavailable. Nothing is asked of you: the
+  decision becomes available again by itself.
 * If the controller restarted, interrupted tasks are reconciled before it serves the cockpit. A task whose agent was waiting on a native prompt when the controller died cannot be resumed
   (that session ended with it) and offers **Abort** only.
 

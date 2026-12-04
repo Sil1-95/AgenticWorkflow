@@ -11,8 +11,8 @@ import { exec, writeTextFile, readTextFile, appHome, home, run, notify, props, c
 import { randomUUID } from "crypto";
 
 import { AwClient, explain, KIND } from "./lib/aw.js";
-import { rowOf, sortRows, needsYou, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
-import { recoveryLine } from "./lib/finalization.js";
+import { rowsOf, needsYou, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
+import { NOT_AUTHORITATIVE_TEXT, authorityNoticeOf, authorityTitleOf, blockedRecoveryOf, recoveryLine, recoveryNotice } from "./lib/finalization.js";
 import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
@@ -212,7 +212,7 @@ export default class Cockpit extends View {
       this.loaded = true;
       this.controllerError = null;
       for (const t of change.list) if (t.intent) this.intents.set(t.taskId, t.intent);
-      this.rows = sortRows(change.list.filter((t) => t.readable !== undefined).map((t) => rowOf(t)));
+      this.rows = rowsOf(change.list, change.unlistedRecovery);
       this.unlistedRecovery = change.unlistedRecovery ?? null;
       for (const n of newNotifications(this.seen, change.list, this.firstList)) notify({ title: n.title, body: n.body, level: n.level });
       this.firstList = false;
@@ -1051,7 +1051,7 @@ export default class Cockpit extends View {
 
   /** A recovery no listed task carries: said once for the project, with the owning task a press away when the record names one. */
   renderUnlistedRecovery(recovery) {
-    const kids = [para(recoveryLine(recovery)), para(`Owner: ${recovery.owner}`, { dim: true, size: 11.5 })];
+    const kids = [para(recoveryLine(recovery)), para(NOT_AUTHORITATIVE_TEXT), para(`Owner: ${recovery.owner}`, { dim: true, size: 11.5 })];
     if (recovery.owner !== "unknown") kids.push(h_flex().child(button("recovery-owner", "Open the owning task", { onClick: () => this.openTask(this.cx, recovery.owner) })));
     return card("unlisted-recovery", { tone: "attention", title: "Needs you — specification recovery", children: kids });
   }
@@ -1112,6 +1112,16 @@ export default class Cockpit extends View {
       if (this.fullTask) out.child(card("task-full", { title: "The task as it was given", children: [markdown("task-full-text", head.full)] }));
     }
     out.child(this.renderTabs());
+    const stopped = blockedRecoveryOf(task) ? recoveryNotice(task) : null;
+    if (stopped && this.tab !== "current") {
+      out.child(
+        card("recovery-pointer", {
+          tone: stopped.tone ?? "attention",
+          title: stopped.title,
+          children: [para("Specification recovery is blocked; Current says where and what to do."), h_flex().child(button("recovery-go", "Go to Current", { style: "primary", onClick: () => this.showTab("current") }))],
+        }),
+      );
+    }
     if (attention && this.tab !== "current") {
       out.child(
         card("attention-pointer", {
@@ -1153,6 +1163,9 @@ export default class Cockpit extends View {
     if (cards.length && d.workspace && this.taskProfiles?.workspace !== d.workspace) this.loadProfiles(d.workspace);
 
     const out = v_flex().w_full().gap(10);
+    // A blocked specification recovery comes before everything else the task says: nothing proceeds until it is resolved.
+    const stopped = blockedRecoveryOf(task) ? recoveryNotice(task) : null;
+    if (stopped) out.child(this.renderNotice(stopped));
     if (d.block && !recovery) out.child(card("block", { tone: "blocked", title: "BLOCKED", children: [para(d.block.text), para(d.block.reason, { dim: true })] }));
     if (recovery) out.child(this.renderRecovery(t, task, recovery, d, roles.find((r) => r.role === recovery.changeRole), attention));
     for (const c of cards) out.child(this.renderBindingCard(t, task, c));
@@ -1167,9 +1180,14 @@ export default class Cockpit extends View {
     if (findings.length) out.child(this.renderFindings(t, findings));
     // Assurance results are told once, in "Authoritative now"; what else moved the task back is told here.
     const covered = new Set(["verification_failed", "verification_unavailable", "review_changes", "proof_not_passed"]);
-    for (const n of movedBackNotices(task).filter((x) => !covered.has(x.id))) out.child(card(`notice-${n.id}`, { tone: n.tone ?? "attention", title: n.title, children: [para(n.text)] }));
+    if (stopped) covered.add(stopped.id);
+    for (const n of movedBackNotices(task).filter((x) => !covered.has(x.id))) out.child(this.renderNotice(n));
     if (d.unavailable.length) out.child(para(`Not available right now: ${d.unavailable.join(", ")}`, { dim: true, size: 11.5 }));
     return out;
+  }
+
+  renderNotice(n) {
+    return card(`notice-${n.id}`, { tone: n.tone ?? "attention", title: n.title, children: [para(n.text)] });
   }
 
   renderWhy(t, task) {
@@ -1191,6 +1209,8 @@ export default class Cockpit extends View {
   /** What is authoritative now: the approved WHAT and HOW, the implementation, and the assurance results. */
   renderAuthority(t, task, panel) {
     const kids = [];
+    const authority = authorityNoticeOf(task);
+    if (authority) kids.push(notice(authority.text, authority.tone));
     for (const a of artifactsOf(task)) {
       const row = v_flex().id(`authority-${a.stage}`).w_full().gap(2).child(h_flex().gap(8).items_center().flex_wrap().child(div().w(96).flex_none().text_size(12.5).font_medium().child(a.name)).child(chip(a.text, a.tone)));
       if (a.summary) row.child(div().pl(104).text_size(12).whitespace_normal().child(oneLine(a.summary, 200)));
@@ -1203,7 +1223,7 @@ export default class Cockpit extends View {
     }
     kids.push(this.statusRow(t, "authority-implementation", implementationSummary(task)));
     for (const s of assuranceOf(task)) kids.push(this.statusRow(t, `authority-${s.label.toLowerCase()}`, s));
-    return card("authority", { title: "Authoritative now", children: kids });
+    return card("authority", { title: authorityTitleOf(task), children: kids });
   }
 
   renderFindings(t, findings) {
@@ -1355,7 +1375,8 @@ export default class Cockpit extends View {
       );
     const note = blockedAgentNote(task, this.shownAgents(task));
     if (note) kids.splice(1, 0, notice(note, "attention"));
-    if (recovery.actions.some((a) => a.id === "continue")) kids.push(para(RESUME_HELP, { dim: true, size: 11.5 }));
+    if (recovery.blocked) kids.push(para(recovery.blocked, { dim: true, size: 11.5 }));
+    else if (recovery.actions.some((a) => a.id === "continue")) kids.push(para(RESUME_HELP, { dim: true, size: 11.5 }));
     const stop = attention && attention.title !== "BLOCKED" ? attention.title : null;
     return card("recovery", { tone: "blocked", title: stop ? `BLOCKED — ${stop}` : "BLOCKED — recovery", children: kids });
   }
@@ -1410,7 +1431,8 @@ export default class Cockpit extends View {
           }),
         ),
     );
-    const why = panel.actions.map((a) => (avail[a.id].enabled ? null : `${a.label}: ${avail[a.id].reason}`)).filter(Boolean);
+    // A blocked recovery disables every action for one reason, which the panel's content already says.
+    const why = panel.blocked ? [] : panel.actions.map((a) => (avail[a.id].enabled ? null : `${a.label}: ${avail[a.id].reason}`)).filter(Boolean);
     for (const w of why) kids.push(para(w, { dim: true, size: 11.5 }));
     kids.push(para("This is a workflow decision, made with these buttons. Nothing typed elsewhere counts as approval.", { dim: true, size: 11 }));
     return card("decision", { tone: "attention", title: `Needs you — ${panel.title}`, children: kids });

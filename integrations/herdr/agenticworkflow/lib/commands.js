@@ -4,8 +4,8 @@
 // model currently shows, and refuses (fails closed, with a reason) when the model does not offer that decision. The controller checks the same bindings again and refuses
 // a stale one; nothing here is a substitute for that check, it only means the cockpit never sends a decision the model does not offer.
 
-import { finalizationBlocked, finalizationOf } from "./finalization.js";
-import { approvedProblem, filesProblem } from "./specification.js";
+import { AWAITING_RECOVERY_TEXT, finalizationBlocked, finalizationOf } from "./finalization.js";
+import { approvedAwaitsRecovery, approvedProblem, filesProblem, proposalAwaitsRecovery } from "./specification.js";
 
 const refuse = (reason) => ({ ok: false, reason });
 const accept = (request) => ({ ok: true, request });
@@ -34,6 +34,7 @@ export function approveRequest(task) {
   const { pending, gate } = found;
   if (!allows(pending, "approve")) return refuse("Approving is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This proposal is no longer current and cannot be approved.");
+  if (proposalAwaitsRecovery(task, gate)) return refuse(AWAITING_RECOVERY_TEXT);
   const files = filesProblem(task, gate);
   if (files) return refuse(`${files} Send it back, or abort.`);
   const proposal = gate.type === "what" ? gate.what : gate.how;
@@ -81,6 +82,7 @@ export function acceptRequest(task) {
   if (!allows(pending, "accept")) return refuse("Accepting is not legal for this gate any more.");
   if (!gate.isCurrent) return refuse("This result is no longer current and cannot be accepted.");
   if (task.operational?.workingTree === "changed") return refuse("The working tree changed after this result was recorded, so it cannot be accepted. Send it back, or abort.");
+  if (approvedAwaitsRecovery(task)) return refuse(AWAITING_RECOVERY_TEXT);
   const specification = approvedProblem(task);
   if (specification) return refuse(`${specification} Send it back, or abort.`);
   const finalization = finalizationOf(task);

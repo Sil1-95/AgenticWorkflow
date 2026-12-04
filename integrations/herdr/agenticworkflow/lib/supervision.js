@@ -6,6 +6,7 @@
 // Nothing here is new workflow state. Every line is taken from the controller's read model as it is (states, currentness, requirements, blocks); this module only chooses words
 // and groups them. No fact is read back from a rendered text, and no sentence is written for an agent.
 
+import { recoveryOf, unfinishedRecoveryOf } from "./finalization.js";
 import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf, pendingLabel, stageSentence, wasAccepted } from "./model.js";
 import { approvedGate, fileRole, filesOf, specificationOf } from "./specification.js";
 import { ago, blockKindText, blockText, folderName, oneLine, roleLabel, shortFingerprint, stageLabel } from "./text.js";
@@ -150,6 +151,18 @@ const STAGE_NAME = { what: "WHAT", how: "HOW" };
 const needed = (task, stage) => requiredOf(task, stage) || (task.gates ?? []).some((g) => g.type === stage);
 
 /**
+ * The comparison that can count against an approval of `gate`. While the record of a finalization guards the project, automatic or stopped, the files cannot be read at
+ * all, which says nothing about the approval: the person's decision still binds, and only a comparison that was really made speaks against it.
+ */
+const comparisonOf = (task, gate) => {
+  const files = filesOf(task, gate);
+  return recoveryOf(task) && files?.status === "unavailable" ? null : files;
+};
+
+/** What an approval that stands is called: while a finalization is unfinished it binds, but no file on disk is said to be authoritative. */
+const approvedText = (task) => (unfinishedRecoveryOf(task) ? "Approved — still binding" : "Approved — authoritative now");
+
+/**
  * The file-backed WHAT and HOW: each one's authoritative identity, its files and whether it stands. `standing` is one of current, pending, stale, historical or required.
  * A stage the task neither requires nor has proposed is not listed.
  */
@@ -166,24 +179,24 @@ export function artifactsOf(task) {
     const base = { stage, name, gate: null, files: [], summary: null, spec: null, note: null };
 
     if (approved) {
-      const compared = filesOf(task, approved);
+      const compared = comparisonOf(task, approved);
       const drift = compared && compared.status !== "current" ? compared : null;
       const stale = approved.isCurrent === false || !!drift;
       out.push({
         ...base,
         gate: approved,
         standing: stale ? "stale" : "current",
-        text: stale ? "Approved — stale" : "Approved — authoritative now",
+        text: stale ? "Approved — stale" : approvedText(task),
         tone: stale ? "attention" : "good",
-        files: filesList(approved[stage]),
+        files: filesList(task, approved[stage]),
         summary: approved[stage].summary,
         spec: specificationOf(approved),
         note: drift ? (drift.status === "drifted" ? "The project's files changed after the approval." : "The project's files cannot be checked against the approval.") : open ? `A newer ${name} is proposed${asking ? " and awaits your decision" : ""}.` : null,
       });
     } else if (open) {
-      out.push({ ...base, gate: open, standing: "pending", text: asking ? "Proposed — awaiting your decision" : "Proposed — not approved yet", tone: "attention", files: filesList(open[stage]), summary: open[stage].summary, spec: specificationOf(open) });
+      out.push({ ...base, gate: open, standing: "pending", text: asking ? "Proposed — awaiting your decision" : "Proposed — not approved yet", tone: "attention", files: filesList(task, open[stage]), summary: open[stage].summary, spec: specificationOf(open) });
     } else if (invalidated) {
-      out.push({ ...base, gate: invalidated, standing: "historical", text: "Approval no longer applies", tone: "muted", files: filesList(invalidated[stage]), summary: invalidated[stage].summary, spec: specificationOf(invalidated), note: invalidated.invalidation?.reason ?? null });
+      out.push({ ...base, gate: invalidated, standing: "historical", text: "Approval no longer applies", tone: "muted", files: filesList(task, invalidated[stage]), summary: invalidated[stage].summary, spec: specificationOf(invalidated), note: invalidated.invalidation?.reason ?? null });
     } else {
       out.push({ ...base, standing: "required", text: "Required — not proposed yet", tone: "muted" });
     }
@@ -191,7 +204,7 @@ export function artifactsOf(task) {
   return out;
 }
 
-const filesList = (proposal) => (proposal?.artifacts ?? []).map((a) => ({ path: a.path, role: fileRole(a.role) }));
+const filesList = (task, proposal) => (proposal?.artifacts ?? []).map((a) => ({ path: a.path, role: fileRole(task, a.role) }));
 
 // ---- why is the workflow here --------------------------------------------------------------------------------------------------
 
@@ -242,7 +255,7 @@ export function whyOf(task) {
     if (!needed(task, stage)) continue;
     const approved = approvedGate(task, stage);
     if (approved) {
-      const compared = filesOf(task, approved);
+      const compared = comparisonOf(task, approved);
       if (approved.isCurrent === false || (compared && compared.status !== "current")) add(`${stage}-stale`, `${name} approved, but its files or basis changed since`, "attention");
       else add(`${stage}-approved`, `${name} approved`, "good");
     } else if (pending?.gateType === stage) add(`${stage}-awaiting`, `Awaiting your approval for the ${name}`, "attention");

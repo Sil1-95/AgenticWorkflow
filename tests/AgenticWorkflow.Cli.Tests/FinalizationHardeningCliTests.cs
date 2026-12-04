@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using AgenticWorkflow.Application.Controller;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Cli.Controller;
 using AgenticWorkflow.Cli.Reporting;
 using AgenticWorkflow.Cli.State;
@@ -204,6 +205,7 @@ public sealed partial class FinalizationCliTests
         Assert.Equal(ExitCodes.UsageOrConfiguration, await StartAnotherTaskAsync(harness));
 
         Assert.Contains("missing or damaged, so nothing was written", harness.Error.ToString());
+        Assert.Contains(SpecificationFinalization.UnrestorableGuidance, harness.Error.ToString());
         Assert.Equal(stopped, Snapshot(harness));
         var summary = await SummaryAsync(harness, runId);
         Assert.Equal(new RecoveryAttention(runId.ToString(), OtherSpecPath), summary.RecoveryConflict);
@@ -235,7 +237,7 @@ public sealed partial class FinalizationCliTests
         {
             Assert.Equal(ExitCodes.UsageOrConfiguration, await StartAnotherTaskAsync(harness));
             Assert.Contains(JournalOf(harness, runId), harness.Error.ToString());
-            Assert.Contains("never reconstructed", harness.Error.ToString());
+            Assert.Contains(SpecificationFinalization.UnrestorableGuidance, harness.Error.ToString());
         }
 
         Assert.Equal(stopped, Snapshot(harness));
@@ -254,6 +256,7 @@ public sealed partial class FinalizationCliTests
 
         var status = await StatusAsync(harness, runId);
         Assert.Contains("workspace record of its finalization is missing", status);
+        Assert.Contains($"Restore the missing record. {SpecificationFinalization.UnrestorableGuidance}", status);
         Assert.Equal(new RecoveryAttention(runId.ToString(), null), (await SummaryAsync(harness, runId)).RecoveryConflict);
         harness.ResetOutput();
 
@@ -283,6 +286,8 @@ public sealed partial class FinalizationCliTests
         Assert.Equal(ExitCodes.UsageOrConfiguration, await StartAnotherTaskAsync(harness));
 
         Assert.Contains("nothing is discarded or completed from a damaged record", harness.Error.ToString());
+        Assert.Contains($"Restore or repair that record. {SpecificationFinalization.UnrestorableGuidance}", harness.Error.ToString());
+        Assert.DoesNotContain("removing it", harness.Error.ToString());
         Assert.Equal(stopped, Snapshot(harness));
         Assert.Equal(content, File.ReadAllText(RecordOf(harness)));
     }

@@ -72,17 +72,70 @@ export const recoveryLine = (conflict) => (conflict?.conflictPath ? `Specificati
 /** Whether the person's ACCEPT of this task is recorded and what remains is the controller's finalization, after which the task completes. */
 export const isAcceptedFinalizing = (task) => task?.stageReason === "accepted_awaiting_completion";
 
+/** The finalization that is not finished, whether the controller recovers it by itself or it waits for a person, or null: none, or only the leftover of a finished one. */
+export const unfinishedRecoveryOf = (task) => {
+  const recovery = recoveryOf(task);
+  return recovery && !recovery.completed ? recovery : null;
+};
+
+/** Whether a finalization record guards the project's files and the controller removes it without anyone's help. */
+export const recoversByItself = (task) => recoveryOf(task)?.needsPerson === false;
+
+export const AWAITING_RECOVERY_TEXT = "Temporarily unavailable while specification finalization completes. No action is required; this decision will become available again automatically.";
+
+/** The recovery that stopped and waits for a person, or null: none, or one the controller finishes by itself. */
+export const blockedRecoveryOf = (task) => {
+  const recovery = unfinishedRecoveryOf(task);
+  return recovery?.needsPerson ? recovery : null;
+};
+
+export const ACCEPTED_CONFLICT_LABEL = "Accepted — recovery needs you";
+export const ACCEPTED_BLOCKED_LABEL = "Accepted — not completed; specification recovery is blocked";
+
+export const NOT_AUTHORITATIVE_TEXT = "Current specification files are not authoritative while specification recovery is unfinished.";
+
+/** A recovery the controller finishes by itself is stated quietly; one that stopped asks for attention. */
+const recoveryTone = (recovery) => (recovery.needsPerson ? "attention" : "muted");
+
+/** The heading over what the task rests on: while a finalization is unfinished the specification files are not authoritative, so what is listed is only called binding. */
+export const authorityTitleOf = (task) => (unfinishedRecoveryOf(task) ? "Binding now" : "Authoritative now");
+
+/** What stands beside what is authoritative now while a recovery is unfinished, or null: the current specification files are not it. */
+export function authorityNoticeOf(task) {
+  const recovery = unfinishedRecoveryOf(task);
+  if (!recovery) return null;
+  return { text: NOT_AUTHORITATIVE_TEXT, tone: recoveryTone(recovery) };
+}
+
 /**
- * What the task whose ACCEPT stands says while its finalization is interrupted: the decision is made and nothing is asked again. Only a conflict (a file someone changed)
- * needs the person, and then the file is named.
+ * Where a task whose ACCEPT stands is while a recovery is blocked: `owned` when the recovery is known to be this task's, `blocked` when the project's recovery cannot be
+ * attributed to it (an unreadable record names no owner, and none is guessed). Null when nothing is blocked or the task is not waiting for its completion.
  */
-function acceptedNotice(recovery) {
-  if (recovery.needsPerson) {
-    const lines = ["Your ACCEPT is already recorded.", "Automatic recovery of the accepted finalization stopped and needs you."];
-    if (recovery.conflictPath) lines.push(`Conflicting file: ${recovery.conflictPath}`);
-    if (recovery.conflict) lines.push(recovery.conflict);
-    return { id: "finalization_recovery", title: "Accepted — recovery needs you", text: lines.join("\n") };
-  }
+export function acceptedRecoveryOf(task) {
+  const recovery = blockedRecoveryOf(task);
+  if (!recovery || !isAcceptedFinalizing(task)) return null;
+  return recovery.owner === task.taskId ? "owned" : "blocked";
+}
+
+/** How the person gets a repaired recovery going again; the owner is named only when the record names it. */
+function resumeStep(runId) {
+  return runId ? `then run \`aw continue ${runId}\`` : "then start a task in this project";
+}
+
+/** What the task whose ACCEPT stands says once its recovery stopped: the decision stands, the files cannot be trusted, where it stopped and what to do. */
+function stoppedNotice(task, recovery, owned) {
+  const path = recovery.conflictPath;
+  const lines = owned
+    ? ["Specification recovery stopped.", "Your ACCEPT is already recorded, but current specification files cannot be treated as authoritative until this conflict is resolved."]
+    : ["Specification recovery of this project is blocked.", "Your ACCEPT is already recorded and the task is not completed. Current specification files cannot be treated as authoritative until the recovery is resolved."];
+  if (path) lines.push("", `Conflict: ${path}`);
+  lines.push("", `Required action: ${path ? "resolve the conflict at that file" : "restore or repair what is named below"}, ${resumeStep(task.taskId)}.`);
+  if (recovery.conflict) lines.push("", recovery.conflict);
+  return { id: "finalization_recovery", title: owned ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_BLOCKED_LABEL, tone: owned ? "attention" : "blocked", text: lines.join("\n") };
+}
+
+/** What the task whose ACCEPT stands says while its finalization is only interrupted: the decision is made, nothing is asked again and the controller finishes it. */
+function finalizingNotice() {
   return {
     id: "finalization_recovery",
     title: "Accepted — finalization interrupted",
@@ -94,7 +147,21 @@ function acceptedNotice(recovery) {
 /** The notice that heads the task while the finalization of its workspace is interrupted. */
 export function recoveryNotice(task) {
   const recovery = recoveryOf(task);
-  if (recovery?.completed) return { id: "finalization_recovery", title: "Finalization cleanup pending", tone: "muted", text: recoveryText(recovery) };
-  if (recovery && isAcceptedFinalizing(task) && recovery.owner === task.taskId) return acceptedNotice(recovery);
-  return recovery ? { id: "finalization_recovery", title: recovery.needsPerson ? "Specification recovery needs you" : "Specifications temporarily unavailable", text: recoveryText(recovery) } : null;
+  if (!recovery) return null;
+  if (recovery.completed) return { id: "finalization_recovery", title: "Finalization cleanup pending", tone: "muted", text: recoveryText(recovery) };
+  const accepted = acceptedRecoveryOf(task);
+  if (accepted) return stoppedNotice(task, recovery, accepted === "owned");
+  if (isAcceptedFinalizing(task) && recovery.owner === task.taskId) return finalizingNotice();
+  return { id: "finalization_recovery", title: recovery.needsPerson ? "Specification recovery needs you" : "Specifications temporarily unavailable", tone: recoveryTone(recovery), text: recoveryText(recovery) };
+}
+
+/**
+ * Why no decision or resume can be recorded now, or null. While a recovery is blocked every one of them is refused by the controller, which recovers the workspace before
+ * it records anything; an interruption it can recover by itself blocks nothing here, because the operation itself recovers first.
+ */
+export function blockedOperationReason(task) {
+  const recovery = blockedRecoveryOf(task);
+  if (!recovery) return null;
+  const owner = recovery.owner === "unknown" ? null : recovery.owner;
+  return `Not available while specification recovery is blocked: nothing proceeds while the current specification files are not authoritative. Repair what is named in the recovery notice, ${resumeStep(owner)}.`;
 }

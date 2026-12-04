@@ -196,8 +196,8 @@ test("only a recovery conflict makes an accepted task need the person, and it na
 
   assert.equal(detailOf(task).tone, "attention");
   assert.equal(notice.title, "Accepted — recovery needs you");
-  assert.match(notice.text, /Your ACCEPT is already recorded\./);
-  assert.match(notice.text, /Conflicting file: openspec\/specs\/a\/spec\.md/);
+  assert.match(notice.text, /Your ACCEPT is already recorded, but current specification files cannot be treated as authoritative/);
+  assert.match(notice.text, /^Conflict: openspec\/specs\/a\/spec\.md$/m);
   assert.equal(decisionPanel(task), null);      // no new recovery button either
 });
 

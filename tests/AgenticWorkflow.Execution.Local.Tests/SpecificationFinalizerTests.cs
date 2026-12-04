@@ -421,6 +421,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
 
         Assert.Equal(Spec, conflict.Path);
         Assert.Contains("missing or damaged, so nothing was written", conflict.Message);
+        Assert.Contains(SpecificationFinalization.UnrestorableGuidance, conflict.Message);
         Assert.Contains(Digest("new spec\n"), conflict.Message);
         Assert.Equal(before, Tree());
     }
@@ -458,7 +459,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(Promote);
 
         Assert.Contains("missing or damaged", conflict.Message);
-        Assert.Contains("never reconstructed", conflict.Message);
+        Assert.Contains(SpecificationFinalization.UnrestorableGuidance, conflict.Message);
         Assert.Equal(before, Tree());
     }
 

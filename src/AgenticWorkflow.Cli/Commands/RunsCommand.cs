@@ -13,7 +13,7 @@ namespace AgenticWorkflow.Cli.Commands;
 
 /// <summary>
 /// <c>aw runs</c>: finds the runs in the state root and lists the most recent ones, so a lost run id can be recovered. Each run's state is replayed from its
-/// own event stream exactly as <c>aw status</c> does; metadata supplies the workspace only. Read-only: it needs no project, no runtime and no model, creates
+/// own event stream exactly as <c>aw status</c> does; metadata supplies the workspace only (an accepted, uncompleted run also has its project's recovery record read). Read-only: it needs no project, no runtime and no model, creates
 /// nothing, and a run that cannot be read is listed as such instead of stopping the list. It prints no configuration, no conversation reference and no
 /// recorded process output.
 /// </summary>
@@ -38,9 +38,32 @@ internal sealed class RunsCommand(CliServices services)
             .Take(request.Limit)
             .ToList();
 
-        services.Out.Write(Render(store, entries.Count, recent));
+        var blocked = await BlockedAcceptancesAsync(store, recent, cancellationToken).ConfigureAwait(false);
+
+        services.Out.Write(Render(store, entries.Count, recent, blocked));
 
         return ExitCodes.Success;
+    }
+
+    /// <summary>The listed accepted runs whose finalization cannot go on without a person, so that none of them is called finalizing.</summary>
+    private async Task<IReadOnlySet<TaskId>> BlockedAcceptancesAsync(RunStore store, IReadOnlyList<Entry> listed, CancellationToken cancellationToken)
+    {
+        var blocked = new HashSet<TaskId>();
+
+        foreach (var entry in listed)
+        {
+            if (entry.Task?.AcceptedPendingCompletion is null)
+                continue;
+
+            var recovery = entry.Metadata is { } metadata
+                ? await new RunFinalizationReader(services, store).ReadRecoveryAsync(metadata.Workspace, entry.Task, cancellationToken).ConfigureAwait(false)
+                : null;
+
+            if (recovery is null or { NeedsPerson: true })
+                blocked.Add(entry.RunId);
+        }
+
+        return blocked;
     }
 
     private static async Task<Entry> ReadAsync(RunStore store, TaskId runId, CancellationToken cancellationToken)
@@ -60,7 +83,7 @@ internal sealed class RunsCommand(CliServices services)
         }
     }
 
-    private static string Render(RunStore store, int total, IReadOnlyList<Entry> recent)
+    private static string Render(RunStore store, int total, IReadOnlyList<Entry> recent, IReadOnlySet<TaskId> blocked)
     {
         var text = new StringBuilder();
 
@@ -75,7 +98,7 @@ internal sealed class RunsCommand(CliServices services)
         foreach (var entry in recent)
         {
             text.AppendLine();
-            AppendEntry(text, entry);
+            AppendEntry(text, entry, blocked.Contains(entry.RunId));
         }
 
         text.AppendLine();
@@ -87,7 +110,7 @@ internal sealed class RunsCommand(CliServices services)
         return text.ToString();
     }
 
-    private static void AppendEntry(StringBuilder text, Entry entry)
+    private static void AppendEntry(StringBuilder text, Entry entry, bool recoveryBlocked)
     {
         if (entry.Task is not { } task)
         {
@@ -97,7 +120,7 @@ internal sealed class RunsCommand(CliServices services)
             return;
         }
 
-        text.AppendLine($"{entry.RunId}  {Format.State(task.WorkflowState)}{DescribePending(task)}  started {Time(task.CreatedAt)}  acceptance {AcceptancePolicy.Word(task.Acceptance)}{(task.IsAcceptanceEscalated ? " (ACCEPT required to finalize specifications)" : string.Empty)}");
+        text.AppendLine($"{entry.RunId}  {Format.State(task.WorkflowState)}{(recoveryBlocked ? " (accepted, not completed; specification recovery blocked)" : DescribePending(task))}  started {Time(task.CreatedAt)}  acceptance {AcceptancePolicy.Word(task.Acceptance)}{(task.IsAcceptanceEscalated ? " (ACCEPT required to finalize specifications)" : string.Empty)}");
         AppendWorkspace(text, entry);
         text.AppendLine($"  task: {Format.Excerpt(task.Intent, TaskExcerptLength)}");
     }

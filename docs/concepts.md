@@ -247,17 +247,17 @@ Recovery is decided by the run's history, and after an ACCEPT it only moves forw
 * **The task is already completed.** Only the leftover record is removed. The project files are not touched again, whatever they hold by then.
 
 The controller recovers when it starts. So does the next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project, before it does anything else, so no task ever
-starts from the old or a half-promoted specification. Until then the specification files are not read as current: `aw status` names the owning run and repairs nothing.
+starts from the old or a half-promoted specification. Until then the specification files are not read as current: `aw status` names the owning run and repairs nothing. An approved WHAT or HOW keeps binding meanwhile: files that cannot be read because of the recovery make no approval stale.
 
 **When recovery cannot continue safely it stops, changes nothing further and needs you.** The task, the task list and the cockpit's count of what needs you say so, and `aw status` names the reason:
 
 | Reason | What to do |
 |---|---|
 | A file holds neither the accepted content nor the one it replaces (someone edited it) | Put back one of the two, then `aw continue <run-id>`. |
-| The kept accepted result, or the record of the pending finalization, is missing or damaged | Restore it from where the refusal names it. The accepted content is never reconstructed or guessed, and AgenticWorkflow has no command that overrides or abandons an accepted finalization. |
+| The kept accepted result, or the record of the pending finalization, is missing or damaged | Restore it from where the refusal names it. The accepted content is never reconstructed or guessed, and AgenticWorkflow has no command that overrides or abandons an accepted finalization. Deleting the pending record is not a way out: an accepted run would stay accepted and not completed. If the material cannot be restored, recovery stays safely blocked and needs manual recovery outside the currently supported product path. A record that cannot be read names no run: it is shown as the project's recovery and attributed to no task. |
 | The owning run can no longer be read | Make the run readable again. |
 
-Until it is resolved, no other task of that project starts or is decided. Retrying is safe: nothing is discarded, overwritten or completed from material that cannot be verified.
+Until it is resolved, no other task of that project starts, is decided, resumed or aborted. Retrying is safe: nothing is discarded, overwritten or completed from material that cannot be verified.
 
 ## When nothing changes
 

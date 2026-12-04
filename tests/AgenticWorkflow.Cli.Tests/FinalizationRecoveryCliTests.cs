@@ -444,6 +444,7 @@ public sealed partial class FinalizationCliTests
         Assert.Equal(ExitCodes.UsageOrConfiguration, exit);
         var error = harness.Error.ToString();
         Assert.Contains("holds no such acceptance", error);
+        Assert.Contains(SpecificationFinalization.UnrestorableGuidance, error);
         Assert.Contains(gate.ToString(), error);
         Assert.Contains($"Owner: {runId}", error);
         Assert.Equal(before, Snapshot(harness));      // nothing was guessed: not promoted, not discarded

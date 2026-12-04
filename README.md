@@ -43,6 +43,8 @@ task has a job for them. Each role runs under a profile you chose (harness, mode
 | Toolchains | `dotnet`, `flutter`, and `custom` for any other environment (for example Unity); verification checks are always your own commands, and a `custom` project may start with none (then only your ACCEPT completes a task) |
 | Requires | Windows x64, Git, Herdr with `hc` on `PATH`, Claude Code and/or Pi. The release includes everything else: no .NET SDK, no Node.js, no repository clone. |
 
+**Planned next:** after v0.3.0 validation, the next planned product integration is Codex. It is not part of v0.3.0 and is not supported today; no release date is promised.
+
 ## Safety and security
 
 * The agent cannot complete a task: only the controller's own verification of the final working tree, and your ACCEPT when it is required, can. It is always required to change current specifications.

@@ -4,6 +4,8 @@
 // with `aw spec show`, and whether the project still says what was offered or approved is the read model's own comparison (`operational.whatFiles` and
 // `operational.howFiles`).
 
+import { recoversByItself, unfinishedRecoveryOf } from "./finalization.js";
+
 /** The most of one file the cockpit puts on screen; the rest is read in the project or with `aw spec show`. */
 export const MAX_SHOWN = 100000;
 
@@ -15,6 +17,9 @@ const ROLES = {
   current_how: "current design",
   change_how: "change design",
 };
+
+/** The same files while a finalization is unfinished: what was designed against, since nothing on disk may be called current then. */
+const BASIS_ROLES = { current_what: "specification basis", current_how: "design basis" };
 
 /** What differs between the two stages: its name, where the read model compares its files, and what they are called. */
 const STAGES = {
@@ -40,6 +45,18 @@ const differing = (task, gate) => {
 
 /** The approved WHAT gate a HOW gate was designed against, or null. */
 const basisOf = (task, gate) => (task?.gates ?? []).find((g) => g.id === gate?.how?.whatBasis?.gateId) ?? null;
+
+/** Whether the files of these gates cannot be vouched for only until the controller has finished a finalization by itself: none was read and found different. */
+function awaitsRecovery(task, gates) {
+  const found = gates.map((gate) => differing(task, gate)).filter(Boolean);
+  return recoversByItself(task) && found.length > 0 && found.every((files) => files.status === "unavailable");
+}
+
+/** The same for a decision about the proposal of `gate`. */
+export const proposalAwaitsRecovery = (task, gate) => awaitsRecovery(task, [basisOf(task, gate), gate]);
+
+/** The same for accepting a result, which is judged against what is approved. */
+export const approvedAwaitsRecovery = (task) => awaitsRecovery(task, Object.keys(STAGES).map((stage) => approvedGate(task, stage)));
 
 /** Why the files no longer stand behind a decision about `gate`, or null while nothing says so. A design also rests on the files of its approved WHAT. */
 export function filesProblem(task, gate) {
@@ -72,12 +89,12 @@ export function approvedProblem(task) {
 /** The latest gate of a stage whose approval still stands. */
 export const approvedGate = (task, stage = "what") => [...(task?.gates ?? [])].reverse().find((g) => g.type === stage && g.status === "approved" && g[stage]) ?? null;
 
-/** What a file of a proposal is, as the person reads it. */
-export const fileRole = (role) => ROLES[role] ?? String(role ?? "").replace(/_/g, " ");
+/** What a file of a proposal of `task` is, as the person reads it. */
+export const fileRole = (task, role) => (unfinishedRecoveryOf(task) ? BASIS_ROLES[role] : null) ?? ROLES[role] ?? String(role ?? "").replace(/_/g, " ");
 
 const decisionLine =(d) => `- ${d.choice}\n  \n  Stated in \`${d.artifact}\`${d.section ? `, ${d.section}` : ""}`;
 
-const fileLine = (a) => `- \`${a.path}\` (${ROLES[a.role] ?? a.role})`;
+const fileLine = (task, a) => `- \`${a.path}\` (${fileRole(task, a.role)})`;
 
 function filesText(files) {
   if (!files) return null;
@@ -106,6 +123,9 @@ export const reviewOf = (task, gate) => {
   return review && review.gateId === gate?.id ? review : null;
 };
 
+/** A heading of the controller's review as it reads for `task`: while a finalization is unfinished what a proposal was compared with is its basis, not something current. */
+const headingOf = (task, heading) => (unfinishedRecoveryOf(task) ? String(heading).replace(/current (design|specification)/g, "$1 basis") : heading);
+
 /**
  * What changed in a proposal, as card sections: the decision surface for a person who already knows the rest. Each capability is one section (a design is never
  * merged with another's); within it what changed since the revision they last decided comes first and current truth against the proposal follows as context. A
@@ -115,7 +135,9 @@ export const reviewOf = (task, gate) => {
 export function reviewSections(task, gate) {
   const review = reviewOf(task, gate);
   if (!review) return [];
-  const parts = [...(review.sections ?? [])].sort((a, b) => REVIEW_ORDER.indexOf(a.kind) - REVIEW_ORDER.indexOf(b.kind));
+  const parts = [...(review.sections ?? [])]
+    .sort((a, b) => REVIEW_ORDER.indexOf(a.kind) - REVIEW_ORDER.indexOf(b.kind))
+    .map((s) => ({ ...s, heading: headingOf(task, s.heading) }));
   const groups = new Map();
   for (const part of parts) {
     const key = part.capability ?? `${part.path}\n${part.heading}`;
@@ -148,7 +170,7 @@ export function proposalSections(task, gate, stage = gate?.type) {
     { heading: "Decisions", text: (proposal.decisions ?? []).map(decisionLine).join("\n") },
     ...reviewSections(task, gate),
     { heading: "Designed against", text: basisText(task, gate) },
-    { heading: `${noun[0].toUpperCase()}${noun.slice(1)} an approval binds`, text: (proposal.artifacts ?? []).map(fileLine).join("\n") },
+    { heading: `${noun[0].toUpperCase()}${noun.slice(1)} an approval binds`, text: (proposal.artifacts ?? []).map((a) => fileLine(task, a)).join("\n") },
     { heading: "Project files", text: filesText(filesOf(task, gate)) },
     { heading: "Files of its approved WHAT", text: filesText(basis) },
   ].filter((s) => s.text);
