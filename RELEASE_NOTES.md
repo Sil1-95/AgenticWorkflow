@@ -1,3 +1,41 @@
+# AgenticWorkflow 0.3.0 (Alpha)
+
+Windows x64. Download `AgenticWorkflow-0.3.0-win-x64.zip`, extract it and run `install.ps1`. Alpha software: not for work you cannot check or recover yourself. Finish or abort your tasks before
+[updating from 0.2](#incompatible-with-02).
+
+## What it does
+
+* **Requirements and designs are project files.** A WHAT is written and approved as files in the OpenSpec layout; a HOW is a design per capability. An approval is bound to the exact files and stops
+  standing when they, or what a design was made against, change.
+* **WHAT and HOW are independent and conditional.** Either can be required without the other, by you or on the agent's evidence. A task with neither creates and observes no specification files.
+* **Task context is durable.** What was decided and the state of the work are recorded outside the model's conversation. Agents read them back with a read-only tool; you read the same with `aw context`
+  or the cockpit.
+* **Independent assurance.** Reviewers and provers may run the project's own verification and are held to the verified candidate. A failed proof is repaired or re-checked once by a fresh prover; an
+  inconclusive one is told apart from a failure and says what evidence is missing.
+* **Cockpit supervision.** A task is read through Current, Work and History: what needs you, why the workflow is where it is, what is authoritative and who is working.
+* **ACCEPT finalizes the specifications.** The preview says what will be created, replaced and archived. On your ACCEPT of exactly that, the controller (no agent) makes the accepted WHAT and HOW current
+  truth and archives the change. A task with an approved WHAT or HOW therefore needs ACCEPT even where it is configured without it.
+* **Interrupted finalization rolls forward.** After ACCEPT, an interruption is completed exactly as accepted, on controller start or before the project is next used. A conflict or damaged recovery
+  material stops it, changes nothing further and is shown as needing you.
+
+## Known limitations
+
+* Windows x64 only.
+* No migration: this is pre-release software and its state formats change.
+* If the kept accepted result or the pending-finalization record is lost or damaged after your ACCEPT, the project stays stopped until you restore it. There is no command to override or abandon an
+  accepted finalization.
+* Finalization writes one file at a time. It survives a stopped process; it is not a transaction for programs reading the specifications meanwhile.
+* Concurrent changes to the same specifications are not reconciled or rebased: the later ACCEPT is refused. `RENAMED` requirements are not supported in a delta.
+* Enforcement on agent sessions is not a sandbox, and nothing proves that a caller of a human operation is a person. See `SECURITY.md`.
+
+## Incompatible with 0.2
+
+* Runs recorded by 0.2 are not supported. Finish or abort them before updating.
+* WHAT and HOW proposals are files in the project, not text carried by the proposal.
+* A task with an approved WHAT or HOW can no longer complete without ACCEPT, and accepting it from the command line requires `--finalization <fingerprint>`.
+* The task read model printed by `aw status --json` has `schemaVersion` 4.
+* The project configuration format is unchanged (`"version": 2`).
+
 # AgenticWorkflow 0.2.0 (Alpha)
 
 Windows x64. Download `AgenticWorkflow-0.2.0-win-x64.zip`, extract it and run `install.ps1`. Read [Breaking changes](#breaking-changes) before updating from 0.1.0.

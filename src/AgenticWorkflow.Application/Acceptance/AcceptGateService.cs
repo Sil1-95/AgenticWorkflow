@@ -222,6 +222,8 @@ public sealed class AcceptGateService
         var gate = Resolve(snapshot.Task, gateId, GateType.Accept, alsoGate: GateType.What, andAlsoGate: GateType.How);
 
         var change = await DecideAsync(() => _tasks.RequestChangesAsync(snapshot, gate.Id, feedback.Trim(), cancellationToken)).ConfigureAwait(false);
+        await DiscardPreparedAsync(taskId, ownership, cancellationToken).ConfigureAwait(false);
+
         return new GateOutcome(gate, change);
     }
 
@@ -234,8 +236,14 @@ public sealed class AcceptGateService
         var gate = Resolve(snapshot.Task, gateId, kind: null);
 
         var change = await DecideAsync(() => _tasks.CancelGateAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);
+        await DiscardPreparedAsync(taskId, ownership, cancellationToken).ConfigureAwait(false);
+
         return new GateOutcome(gate, change);
     }
+
+    /// <summary>A preparation a crash left behind for a gate that is now closed without acceptance is removed, while the workspace's ownership is still held.</summary>
+    private Task DiscardPreparedAsync(TaskId taskId, IDisposable? ownership, CancellationToken cancellationToken)
+        => ownership is null ? Task.CompletedTask : _finalization!.TryDiscardPreparedAsync(taskId, cancellationToken);
 
     /// <summary>
     /// The gate a decision is about: the named one if it belongs to the run and is open, otherwise the run's only open gate. <paramref name="kind"/> is the

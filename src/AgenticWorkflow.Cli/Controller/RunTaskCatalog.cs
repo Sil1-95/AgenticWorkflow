@@ -50,7 +50,25 @@ internal sealed class RunTaskCatalog(CliServices services, RunStore store) : ITa
             }
         }
 
-        return new TaskListing(all.Count, summaries);
+        var unlisted = workspace is null ? null : await UnlistedRecoveryAsync(workspace, summaries, cancellationToken).ConfigureAwait(false);
+
+        return new TaskListing(all.Count, summaries, unlisted);
+    }
+
+    /// <summary>
+    /// A recovery of the project that needs a person and that no listed task says: its record cannot be read, or the run that owns it is not among the listed ones or
+    /// cannot be read itself.
+    /// </summary>
+    private async Task<RecoveryAttention?> UnlistedRecoveryAsync(string workspace, IReadOnlyList<TaskSummary> listed, CancellationToken cancellationToken)
+    {
+        if (!Path.IsPathFullyQualified(workspace))
+            return null;
+
+        var recovery = await new RunFinalizationReader(services, store).ReadRecoveryAsync(workspace, task: null, cancellationToken).ConfigureAwait(false);
+
+        return recovery is { NeedsPerson: true } && !listed.Any(s => s.RecoveryConflict?.Owner == recovery.Owner)
+            ? new RecoveryAttention(recovery.Owner, recovery.ConflictPath)
+            : null;
     }
 
     /// <summary>Whether a recorded workspace is the project <paramref name="workspace"/> is, asking the file system once for each directory named.</summary>

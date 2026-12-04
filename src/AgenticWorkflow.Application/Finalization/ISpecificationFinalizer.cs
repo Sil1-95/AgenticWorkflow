@@ -29,11 +29,12 @@ public interface ISpecificationFinalizer
     Task PrepareAsync(string workspacePath, string journalDirectory, FinalizationPlan plan, string taskId, string gateId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Brings the workspace to the accepted result the journal keeps (every remaining file, then the archive and its receipt) and verifies it. Idempotent: what is already
-    /// done is recognized and left. Throws <see cref="FinalizationConflictException"/>, naming the file, where a destination holds neither its before-state nor its accepted
-    /// state; nothing is overwritten then. An I/O failure leaves the work to be repeated.
+    /// Brings the workspace to the accepted result the journal of <paramref name="record"/> keeps (every remaining file, then the archive and its receipt) and verifies it.
+    /// Idempotent: what is already done is recognized and left. Throws <see cref="FinalizationConflictException"/>, naming the file, where a destination holds neither its
+    /// before-state nor its accepted state, or where the journal is not the record's own or does not hold exactly the accepted bytes still to be written; nothing is written
+    /// then. An I/O failure leaves the work to be repeated.
     /// </summary>
-    Task PromoteAsync(string journalDirectory, CancellationToken cancellationToken = default);
+    Task PromoteAsync(PendingFinalization record, CancellationToken cancellationToken = default);
 
     /// <summary>Forgets a journal: one that was prepared but never accepted, or one whose finalization is complete. Does nothing when there is none.</summary>
     Task DiscardAsync(string journalDirectory, CancellationToken cancellationToken = default);

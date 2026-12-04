@@ -14,6 +14,9 @@ A coding agent left alone proposes its own requirements, judges its own tests an
 * **You decide at gates**: answer a question, approve a proposed WHAT or HOW, accept the result. WHAT, HOW, an independent REVIEW and a formal PROVE are stages added only when
   you require them or the agent asks for them, and rigor is only ever added.
 
+**Requirements and designs are files in your project.** An approved WHAT or HOW is written there, per capability, and becomes the project's current specification only when you ACCEPT the result: the
+controller promotes it and archives the change, and completes an interrupted finalization rather than leaving it half done.
+
 See [docs/concepts.md](docs/concepts.md).
 
 ## How the pieces relate
@@ -42,7 +45,7 @@ task has a job for them. Each role runs under a profile you chose (harness, mode
 
 ## Safety and security
 
-* The agent cannot complete a task: only the controller's own verification of the final working tree, and your ACCEPT when you require one, can.
+* The agent cannot complete a task: only the controller's own verification of the final working tree, and your ACCEPT when it is required, can. It is always required to change current specifications.
 * Approvals are bound to the exact proposal you saw and are refused when stale. Typed text is never an approval.
 * Changes outside the writable scope or to protected paths (the project's AgenticWorkflow configuration included) are detected by the controller and prevent successful completion.
   AgenticWorkflow may give the working agent a repair turn while turns remain; otherwise the task blocks. This is not a filesystem sandbox.

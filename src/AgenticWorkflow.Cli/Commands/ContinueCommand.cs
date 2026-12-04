@@ -29,6 +29,18 @@ internal sealed class ContinueCommand(CliServices services)
     {
         try
         {
+            var runId = CommandLine.ParseRunId(request.RunId);
+
+            if (await TryCompleteAcceptedAsync(runId, cancellationToken).ConfigureAwait(false))
+            {
+                services.Out.WriteLine("COMPLETED");
+                services.Out.WriteLine();
+                services.Out.WriteLine("Your ACCEPT was already recorded; its finalization is now complete. No agent or model was involved and nothing was decided again.");
+                services.Out.WriteLine($"Run: {runId}");
+
+                return ExitCodes.Success;
+            }
+
             using var stretch = await PrepareAsync(request, services.Out, cancellationToken).ConfigureAwait(false);
 
             // ---- the same direct path, judged against the original baseline ---------------------------------------------------
@@ -38,6 +50,28 @@ internal sealed class ContinueCommand(CliServices services)
         {
             return GateCommandErrors.Report(services, "CONTINUE", e);
         }
+    }
+
+    /// <summary>
+    /// The one thing there is to continue for a run whose ACCEPT is recorded: the controller's finalization, rolled forward to exactly what was accepted. False, with nothing
+    /// done, for every other run. Throws the refusals of <see cref="GateCommandErrors"/> when the finalization cannot be completed.
+    /// </summary>
+    public async Task<bool> TryCompleteAcceptedAsync(TaskId runId, CancellationToken cancellationToken)
+    {
+        var store = new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData));
+        var tasks = await store.OpenExistingAsync(runId, cancellationToken).ConfigureAwait(false);
+
+        if ((await tasks.LoadAsync(runId, cancellationToken).ConfigureAwait(false)).Task.AcceptedPendingCompletion is null)
+            return false;
+
+        var (metadata, problem) = store.ReadMetadata(runId);
+
+        if (metadata is null)
+            throw new GateRefusedException(GateRefusal.WorkspaceUnavailable, $"The run's workspace is unknown ({problem}), so its accepted finalization cannot be completed.");
+
+        await services.FinalizationFor(store).CompleteAcceptedAsync(tasks, runId, metadata.Workspace, cancellationToken).ConfigureAwait(false);
+
+        return true;
     }
 
     /// <summary>

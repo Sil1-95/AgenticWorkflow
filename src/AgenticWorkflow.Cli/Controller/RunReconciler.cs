@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application;
 using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Cli.Commands;
 using AgenticWorkflow.Cli.Configuration;
 using AgenticWorkflow.Cli.Runtime;
@@ -67,6 +68,9 @@ internal enum ReconcileOutcome
 
     /// <summary>Only the leftovers of an orderly-looking end were cleaned up (an agent host recorded for a run that is no longer RUNNING).</summary>
     CleanedUp,
+
+    /// <summary>The run's accepted finalization was found completed, or was rolled forward to COMPLETED, and its leftovers were removed.</summary>
+    Finalized,
 }
 
 /// <summary>
@@ -82,6 +86,8 @@ internal enum ReconcileOutcome
 /// <item><description><b>Ambiguous</b>: RUNNING with no usable baseline for the work. Nothing durable says what the agent may have changed, so the run is
 /// recorded BLOCKED with a reason that is not a recoverable one: it is for a person to abort or inspect. It is never restarted from a guess.</description></item>
 /// </list>
+/// Before any of that, an unfinished specification finalization the run owns is recovered, exactly as a decision on its project would recover it: forward after an ACCEPT,
+/// discarded without one. A run whose ACCEPT stands is only ever completed that way; it is never resumed or blocked.
 /// Everything else (a run waiting for a person, ended, or held by another process) is left exactly as it is. Every write is one reasoned state change made over the state that was
 /// read, so doing this twice, or racing another process, can never record anything twice.
 /// </summary>
@@ -129,6 +135,18 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
         {
             return ReconcileOutcome.Untouched;
         }
+
+        if (await RecoverFinalizationAsync(runId, cancellationToken).ConfigureAwait(false))
+        {
+            task = (await tasks.LoadAsync(runId, cancellationToken).ConfigureAwait(false)).Task;
+
+            if (task.WorkflowState == WorkflowState.Completed)
+                return ReconcileOutcome.Finalized;
+        }
+
+        // Nothing but the completion can be recorded over an ACCEPT; one that could not be completed stays as it is, and says why where it is read.
+        if (task.AcceptedPendingCompletion is not null)
+            return ReconcileOutcome.Untouched;
 
         var (record, _) = store.ReadSupervision(runId);
         var hasRecord = record is not null || File.Exists(Path.Combine(store.RunDirectory(runId), RunStore.SupervisionFileName));
@@ -225,6 +243,30 @@ internal sealed class RunReconciler(CliServices services, RunStore store, RunSup
         supervisor.Adopt(stretch, attempts + 1);
 
         return ReconcileOutcome.Resumed;
+    }
+
+    /// <summary>Recovers the unfinished specification finalization the run owns. False when it owns none, or when recovery stopped (which its workspace record then says).</summary>
+    private async Task<bool> RecoverFinalizationAsync(TaskId runId, CancellationToken cancellationToken)
+    {
+        if (store.ReadMetadata(runId).Metadata?.Workspace is not { } workspace)
+            return false;
+
+        try
+        {
+            if (services.PendingFinalizations.Find(workspace) is not { } pending || !Guid.TryParse(pending.RunId, out var owner) || owner != runId.Value)
+                return false;
+
+            await services.FinalizationFor(store).RecoverAsync(workspace, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception e) when (e is FinalizationConflictException or GateRefusedException)
+        {
+            // Never the message: it carries paths.
+            log($"run {runId}: its specification finalization could not be recovered ({e.GetType().Name})");
+
+            return false;
+        }
     }
 
     /// <summary>True when the task as given is the unfinished work and the workspace state it started from was kept, so a person can retry it with its scope judged.</summary>

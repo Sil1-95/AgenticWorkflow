@@ -121,7 +121,15 @@ public sealed record TaskListResult : ControllerResult
     public required int Total { get; init; }
 
     public required IReadOnlyList<TaskSummary> Tasks { get; init; }
+
+    /// <summary>A specification recovery of the listed project that needs a person and that no listed task carries (its record names no run, or the run is not listed).</summary>
+    public RecoveryAttention? UnlistedRecovery { get; init; }
 }
+
+/// <summary>That an interrupted or lost specification finalization needs a person, as a list says it: the task's own view says what to do.</summary>
+/// <param name="Owner">The run that owns the finalization, or <c>unknown</c> when its record cannot be read.</param>
+/// <param name="ConflictPath">The file recovery stopped at, relative to the workspace, when it stopped at one.</param>
+public sealed record RecoveryAttention(string Owner, string? ConflictPath);
 
 /// <summary>One task's read model: the same <see cref="TaskReadModel"/>, serialized the same way, as <c>aw status --json</c> writes.</summary>
 public sealed record TaskResult : ControllerResult
@@ -209,6 +217,9 @@ public sealed record TaskSummary
     /// <summary>The roles the task is bound to and what each runs: enough for a list to say which harness and profile work on it. Empty when unreadable.</summary>
     public IReadOnlyList<RoleBindingSummary> Bindings { get; init; } = [];
 
+    /// <summary>Set when the specification finalization this task owns needs a person; never for one that is recovered automatically.</summary>
+    public RecoveryAttention? RecoveryConflict { get; init; }
+
     /// <summary>The longest intent a summary carries.</summary>
     public const int MaxIntentLength = 200;
 
@@ -227,6 +238,9 @@ public sealed record TaskSummary
         Workspace = workspace,
         StreamVersion = model.StreamVersion,
         Block = model.Block?.Kind,
+        RecoveryConflict = model.Operational?.FinalizationRecovery is { NeedsPerson: true } recovery && recovery.Owner == model.TaskId.ToString()
+            ? new RecoveryAttention(recovery.Owner, recovery.ConflictPath)
+            : null,
         Bindings = [.. model.Bindings.Select(b => new RoleBindingSummary(b.Role, b.Profile.Id, b.Configuration.Harness, b.Configuration.Model, b.Configuration.Reasoning))],
     };
 

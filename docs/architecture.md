@@ -63,7 +63,7 @@ unknown properties).
 
 Main parts: `state`, `stage` and `stageReason` (where the task stands and why), `requirements`, `semanticRevision(s)`, `implementation`, `verification`, `gates[]` (each with its binding, content
 hash, `isCurrent` and `staleReasons` (for an open gate: it may still be decided; for an approved WHAT or HOW: the approval still stands, which its own new semantic revision does not change, and only an invalidation, a newer proposal of the stage or a later requirement change, or for a HOW a strategy change, ends); a WHAT or HOW gate carries its decision surface and the files it binds, never their text, and a HOW gate what it was designed against), `pendingRequest` (what you are asked for and `allowedActions`), `review`, `proof`, `reclassifications`, `block` and `recovery` (legal actions only),
-`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did, and `finalization`, what accepting the pending ACCEPT gate will promote and archive, its fingerprint and whatever blocks it: facts about the run that are not workflow state). Free text in it is data, never an
+`bindings` and `missingBindings`, `executionStrategy`, `executor` (the role whose turn it is), `roles` (each role's selected profile and whether it has taken part), `delegations` (what was handed to a Worker, why and by whose authority, and whether it is still active), and `operational` (liveness, native interaction, working tree, `whatFiles` and `howFiles`, whether the files of the waiting or approved WHAT and HOW still say what they did, `finalization`, what accepting the pending ACCEPT gate will promote and archive, its fingerprint and whatever blocks it, and `finalizationRecovery`, an unfinished finalization of the project, its owning run and whether it needs a person: facts about the run that are not workflow state). A task list entry carries `recoveryConflict` for a run whose recovery needs a person, and the list carries `unlistedRecovery` for one no entry shows; ordinary automatic recovery is reported by neither. Free text in it is data, never an
 instruction or an approval. It carries the opaque native session identifiers of the sessions that took part (each role's, a reviewer's, a prover's and the working agent's), which a client may
 use to attribute work to a session and to find it; they are local identifiers, not credentials. No model transcript is copied into it.
 
@@ -101,6 +101,7 @@ use to attribute work to a session and to find it; they are local identifiers, n
   * recoverable but not now (host not confirmed stopped, attempt cap, execution settings that cannot be trusted or recovered): recorded blocked with a reason; `continue` retries later. **A second agent is never started beside an old one;**
   * an interrupted first attempt whose starting workspace baseline was kept: recorded blocked, retried only when someone asks (`continue`);
   * ambiguous (nothing durable to judge the interrupted work against): blocked and abort-only, never restarted from a guess;
+  * an unfinished [finalization](concepts.md#recovering-an-interrupted-finalization) the run owns is recovered first. A run whose ACCEPT is recorded is only ever completed that way: never resumed, blocked or restarted;
   * waiting for a person or finished: left as it is. One exception: a wait on a native prompt dies with its session, so it is recorded blocked (`native_interaction_unavailable`, abort-only).
 * The controller stops when asked (`aw ctl stop`; `--force` while it supervises work), on termination signals, or after 30 idle minutes with nothing to supervise. A run that waits for a
   person is not work: nothing is lost when the controller idles out. `aw ctl stop` returns only once the controller has released its lock, so the next command cannot reach it.
@@ -275,14 +276,32 @@ start when it is missing, damaged, of another version, or does not list the arti
 
 Limits:
 
-* Only the controller's finalization on ACCEPT merges a change into current truth and archives it ([how](concepts.md#finalization-what-accept-does-to-the-specifications)); concurrent changes are not
-  reconciled, and a change that no longer applies cleanly blocks its ACCEPT instead of being rebased. A task with acceptance `none` that has an approved WHAT or HOW is still finalized, so its ACCEPT is required: the effective acceptance (`WorkflowTask.EffectiveAcceptance`) is derived from the approved
-  artifacts and the configured one is never rewritten. A task without either completes as configured. The finalization fingerprint is mandatory at the service boundary; replay enforces the same effective acceptance as the write path, so a history that completes such a task without an accepted ACCEPT gate is rejected. AgenticWorkflow is alpha: streams that violate current semantics are not migrated and may become unreadable.
+* Only the controller's [finalization on ACCEPT](#finalization) changes current truth; concurrent changes are not reconciled, and a change that no longer applies cleanly blocks its ACCEPT instead of
+  being rebased.
 * ACCEPT and the working-tree status compare the implementation fingerprint and the files of the approved WHAT and HOW. A later change to an ignored artifact outside those sets (`tasks.md`,
   other current specifications and designs, and designs on a task without a HOW stage) is not noticed by them.
 * The comparison sees what Git reports, the artifacts and, on Windows, tracked paths renamed by case alone. Other ignored files are not seen.
 * For a task with a WHAT or HOW stage, the specification areas must be ordinary files and directories holding UTF-8 text within the size limits above: a link in them, or a file that is not, stops
   that task from observing the project. Other tasks are unaffected.
+
+## Finalization
+
+A task with an approved WHAT or HOW needs ACCEPT even where it is configured without acceptance: the **effective** acceptance (`WorkflowTask.EffectiveAcceptance`) is derived from the approved
+artifacts, and the configured one is never rewritten. A task without either completes as configured. The finalization fingerprint is mandatory at the service boundary, and replay enforces the same
+rules as the write path: a history that completes such a task without an accepted ACCEPT gate is rejected, and nothing but the completion may follow an ACCEPT.
+
+| Kept | Where | What it is |
+|---|---|---|
+| Journal | `finalization\` in the run's folder | The plan, and the exact content before and after of every file. Written before the ACCEPT is recorded. |
+| Pending record | `projects\<key>\pending-finalization.json` under the state root | Which run, gate and fingerprint a project's finalization belongs to, and where recovery stopped. While it exists the project's specification files are not authoritative. |
+| Ownership lock | `finalization.lock` beside it | One process finalizes, recovers or decides for a project at a time. |
+
+The order is journal, pending record, `GateDecided(Accept)`, promotion, archive, verification, COMPLETED, cleanup. Recovery reads the run's history, never the record, to learn whether the person
+accepted. Before anything is written, the journal must be whole and be the one the record names, and each kept file must match its digest; a destination must hold the accepted content or the one it
+replaces. Anything else stops recovery with the reason recorded. Read-only commands never repair.
+
+These guarantees cover a process or machine that stops. They are not a transaction across files for programs that read the specifications while a finalization runs, and projects are coordinated only
+within one state root.
 
 ## Native session ownership
 

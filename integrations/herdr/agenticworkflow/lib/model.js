@@ -3,13 +3,20 @@
 // Nothing here reads a file or reproduces workflow logic. Every fact is taken from the read model as it is (state, stage, currentness, allowed actions); this module only chooses
 // words and groups them. A value a newer controller adds that this code does not know is shown humanized, never hidden and never guessed.
 
-import { isAcceptedFinalizing, recoveryNotice, recoveryOf } from "./finalization.js";
+import { isAcceptedFinalizing, recoveryLine, recoveryNotice, recoveryOf } from "./finalization.js";
 import { BLOCKED_STAGE_TEXT, ago, blockKindText, blockText, folderName, harnessLabel, oneLine, roleLabel, stageLabel, stageReasonText, stateLabel, strategyText } from "./text.js";
 
 const ACCEPTED_FINALIZING = "accepted_awaiting_completion";
 
 /** What a task whose ACCEPT is recorded but not yet completed is called. */
 export const ACCEPTED_FINALIZING_LABEL = "Accepted — finalizing";
+const ACCEPTED_CONFLICT_LABEL = "Accepted — recovery needs you";
+
+/** The status of a row: an accepted task is finalizing, unless its recovery stopped and needs the person. */
+function rowStatus(summary) {
+  if (summary.stageReason !== ACCEPTED_FINALIZING) return stateLabel(summary.state);
+  return summary.recoveryConflict ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_FINALIZING_LABEL;
+}
 
 const PENDING_LABEL = {
   clarify_answer: "Answer a question",
@@ -34,21 +41,23 @@ export function toneOf(state, pendingRequest) {
 /** One row of the task list, from a controller `TaskSummary`. */
 export function rowOf(summary, now = Date.now()) {
   if (!summary.readable) {
-    return { id: summary.taskId, readable: false, tone: "blocked", intent: "(unreadable task)", project: "", workspace: summary.workspace ?? "", status: "Unreadable", stage: "", pending: null, blocked: summary.problem ?? "its state cannot be read", agents: "", lastActivity: "", streamVersion: null };
+    return { id: summary.taskId, readable: false, tone: "blocked", intent: "(unreadable task)", project: "", workspace: summary.workspace ?? "", status: "Unreadable", stage: "", pending: null, blocked: summary.problem ?? "its state cannot be read", recovery: null, agents: "", lastActivity: "", streamVersion: null };
   }
   // The list names the Primary only: a selection for another role says nothing about whether an agent of it ever ran, which the task's own view tells.
   const primary = (summary.bindings ?? []).find((b) => b.role === "primary");
   return {
     id: summary.taskId,
     readable: true,
-    tone: toneOf(summary.state, summary.pendingRequest),
+    // A recovery that stopped is the person's to look at, whatever the task's state; one that recovers by itself asks nothing of them.
+    tone: summary.recoveryConflict ? "attention" : toneOf(summary.state, summary.pendingRequest),
     intent: oneLine(summary.intent, 110),
     project: folderName(summary.workspace),
     workspace: summary.workspace ?? "",
-    status: summary.stageReason === ACCEPTED_FINALIZING ? ACCEPTED_FINALIZING_LABEL : stateLabel(summary.state),
+    status: rowStatus(summary),
     stage: stageLabel(summary.stage),
     pending: summary.pendingRequest ? pendingLabel(summary.pendingRequest) : null,
     blocked: summary.state === "blocked" ? blockKindText(summary.block ?? "other") : null,
+    recovery: summary.recoveryConflict ? recoveryLine(summary.recoveryConflict) : null,
     agents: primary ? `${roleLabel(primary.role)}: ${primary.profile} · ${harnessLabel(primary.harness)}` : "",
     lastActivity: ago(summary.lastEventAt, now),
     streamVersion: summary.streamVersion ?? null,
@@ -61,6 +70,9 @@ const TONE_ORDER = { attention: 0, blocked: 1, working: 2, idle: 3, done: 4 };
 export function sortRows(rows) {
   return [...rows].sort((a, b) => (TONE_ORDER[a.tone] ?? 9) - (TONE_ORDER[b.tone] ?? 9));
 }
+
+/** How much of the list needs the person: its rows that do, and a recovery of the project that no row carries. */
+export const needsYou = (rows, unlistedRecovery = null) => rows.filter((r) => r.tone === "attention").length + (unlistedRecovery ? 1 : 0);
 
 // ---- detail -----------------------------------------------------------------------------------------------------------------------
 
@@ -97,10 +109,22 @@ export function noChangeOf(task, id = task?.implementation?.latest?.id) {
 
 const FINISHED = new Set(["completed", "cancelled", "failed"]);
 
+/** Whether the person's ACCEPT is recorded: a fact of the completion, which the configured acceptance does not decide (finalizing specifications requires one anyway). */
+export const wasAccepted = (task) => task?.completion?.accept === "accepted";
+
+/** What the task asks of the person at its end: the configured acceptance, raised when accepting is what finalizes its specifications. */
+function acceptanceLine(task) {
+  const configured = task.requirements?.acceptance;
+  if (!configured) return null;
+  if (configured === "human_required") return "ACCEPT: required (you decide)";
+  const applies = task.completion?.accept && task.completion.accept !== "not_applicable";
+  return applies ? "ACCEPT: required (you decide): configured without it, but accepting is what finalizes the specifications" : "ACCEPT: not required";
+}
+
 /** What stays worth saying about a finished task: nothing is being revised and nothing is asked of anyone any more. */
 function resultNotices(task) {
   if (task.state !== "completed" || !isUnverified(task)) return [];
-  const accepted = task.requirements?.acceptance === "human_required";
+  const accepted = wasAccepted(task);
   return [{ id: "completed_unverified", tone: "muted", title: "Completed without verification", text: `The project defines no verification check, so nothing was run.${accepted ? " You accepted the work on your own judgment." : ""}` }];
 }
 
@@ -145,7 +169,8 @@ function revisionLines(task) {
   const req = task.requirements;
   const asked = ["what", "how", "review", "prove"].filter((k) => req?.[k] && req[k].origin !== "none").map((k) => `${stageLabel(k)} ${req[k].satisfied ? "satisfied" : "required"} (${req[k].origin})`);
   if (asked.length) lines.push(`Requirements: ${asked.join(", ")}`);
-  if (req?.acceptance) lines.push(`ACCEPT: ${req.acceptance === "human_required" ? "required (you decide)" : "not required"}`);
+  const acceptance = acceptanceLine(task);
+  if (acceptance) lines.push(acceptance);
   return lines;
 }
 
@@ -226,6 +251,7 @@ export function detailOf(task, now = Date.now()) {
   // A conflict that stops the recovery of an accepted finalization is the one case where a person is needed; otherwise the controller finishes it by itself.
   const needsPerson = isAcceptedFinalizing(task) && recoveryOf(task)?.needsPerson === true;
   const tone = needsPerson ? "attention" : toneOf(task.state, task.pendingRequest);
+  const acceptedStatus = needsPerson ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_FINALIZING_LABEL;
   const sections = [
     { id: "revision", title: "Semantic revision", markdown: bullet(revisionLines(task)) },
     { id: "work", title: "Implementation & verification", markdown: bullet(implementationLines(task)) },
@@ -239,7 +265,7 @@ export function detailOf(task, now = Date.now()) {
     id: task.taskId,
     intent: task.intent,
     tone,
-    status: isAcceptedFinalizing(task) ? ACCEPTED_FINALIZING_LABEL : stateLabel(task.state),
+    status: isAcceptedFinalizing(task) ? acceptedStatus : stateLabel(task.state),
     stage: stageLabel(task.stage),
     stageReason: stageSentence(task),
     stateReason: task.stateReason,

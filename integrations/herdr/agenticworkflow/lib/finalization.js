@@ -50,18 +50,24 @@ export const recoveryOf = (task) => task?.operational?.finalizationRecovery ?? n
  */
 export function recoveryText(recovery) {
   if (!recovery) return null;
+  if (recovery.completed) return `${CLEANUP_PENDING_TEXT}\nOwner: ${recovery.owner}`;
   const lines = ["Specification finalization was interrupted.", "Current specification files are not authoritative yet."];
   if (recovery.needsPerson) {
     lines.push("Automatic recovery stopped and needs you.");
     if (recovery.conflictPath) lines.push(`Conflicting file: ${recovery.conflictPath}`);
     if (recovery.conflict) lines.push(recovery.conflict);
   } else {
-    lines.push("AgenticWorkflow finishes recovery by itself before work can continue: continue, accept, request changes or start a run in this project.");
+    lines.push("AgenticWorkflow finishes recovery by itself before work can continue: when its controller starts, or when you decide or start a task in this project.");
     lines.push(recovery.accepted ? "The accepted specifications are completed exactly as accepted." : "It was never accepted, so nothing was promoted and it is simply discarded.");
   }
   lines.push(`Owner: ${recovery.owner}`);
   return lines.join("\n");
 }
+
+const CLEANUP_PENDING_TEXT = "The accepted finalization finished. Only its leftover record is still to be removed, which AgenticWorkflow does by itself before the specifications are read again.";
+
+/** A list's short line for a recovery that needs the person. */
+export const recoveryLine = (conflict) => (conflict?.conflictPath ? `Specification recovery stopped at ${conflict.conflictPath}` : "Specification recovery stopped and needs inspection");
 
 /** Whether the person's ACCEPT of this task is recorded and what remains is the controller's finalization, after which the task completes. */
 export const isAcceptedFinalizing = (task) => task?.stageReason === "accepted_awaiting_completion";
@@ -88,6 +94,7 @@ function acceptedNotice(recovery) {
 /** The notice that heads the task while the finalization of its workspace is interrupted. */
 export function recoveryNotice(task) {
   const recovery = recoveryOf(task);
+  if (recovery?.completed) return { id: "finalization_recovery", title: "Finalization cleanup pending", tone: "muted", text: recoveryText(recovery) };
   if (recovery && isAcceptedFinalizing(task) && recovery.owner === task.taskId) return acceptedNotice(recovery);
   return recovery ? { id: "finalization_recovery", title: recovery.needsPerson ? "Specification recovery needs you" : "Specifications temporarily unavailable", text: recoveryText(recovery) } : null;
 }

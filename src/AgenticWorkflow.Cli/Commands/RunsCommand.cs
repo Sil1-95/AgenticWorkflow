@@ -97,7 +97,7 @@ internal sealed class RunsCommand(CliServices services)
             return;
         }
 
-        text.AppendLine($"{entry.RunId}  {Format.State(task.WorkflowState)}{DescribePending(task)}  started {Time(task.CreatedAt)}  acceptance {AcceptancePolicy.Word(task.Acceptance)}");
+        text.AppendLine($"{entry.RunId}  {Format.State(task.WorkflowState)}{DescribePending(task)}  started {Time(task.CreatedAt)}  acceptance {AcceptancePolicy.Word(task.Acceptance)}{(task.IsAcceptanceEscalated ? " (ACCEPT required to finalize specifications)" : string.Empty)}");
         AppendWorkspace(text, entry);
         text.AppendLine($"  task: {Format.Excerpt(task.Intent, TaskExcerptLength)}");
     }
@@ -109,7 +109,7 @@ internal sealed class RunsCommand(CliServices services)
     /// The annotation of a wait, from the replayed state only. A workflow gate (ACCEPT, CLARIFY, WHAT) keeps its own wording; an AWAITING_HUMAN without one is the agent
     /// waiting for a person in its own interface. Nothing live is consulted: no runtime, no Herdr, no run file beyond the event stream.
     /// </summary>
-    private static string DescribePending(WorkflowTask task) => task.PendingGate?.Type switch
+    private static string DescribePending(WorkflowTask task) => task.AcceptedPendingCompletion is not null ? " (accepted, finalizing)" : task.PendingGate?.Type switch
     {
         GateType.Clarify => " (question awaits your answer)",
         GateType.What => task.ActiveReclassification is null ? " (WHAT)" : " (WHAT, reclassified)",

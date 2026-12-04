@@ -50,11 +50,11 @@ public sealed partial class FinalizationCliTests
                 throw new SimulatedCrash();
         }
 
-        public Task PromoteAsync(string journalDirectory, CancellationToken cancellationToken = default)
+        public Task PromoteAsync(PendingFinalization record, CancellationToken cancellationToken = default)
         {
             BeforePromote?.Invoke();
 
-            return inner.PromoteAsync(journalDirectory, cancellationToken);
+            return inner.PromoteAsync(record, cancellationToken);
         }
 
         public async Task DiscardAsync(string journalDirectory, CancellationToken cancellationToken = default)

@@ -137,7 +137,7 @@ When the workflow needs you, the task shows a **gate** in the cockpit. Read what
 | Gate | You can |
 |---|---|
 | CLARIFY (the agent asked a question) | answer |
-| WHAT / HOW (a proposed requirement or strategy) | approve, request changes, abort |
+| WHAT / HOW (a proposed requirement or technical design) | approve, request changes, abort |
 | ACCEPT (the result awaits your decision) | accept, request changes, abort |
 
 An approval applies to exactly what you were shown; if the proposal changed meanwhile, the cockpit refuses the decision and refreshes. Typed text is never an approval.
@@ -148,6 +148,9 @@ you are asked again, and nothing that rests on it can be approved or accepted me
 
 A **HOW** is the [technical design](concepts.md#the-how-as-project-files), written per capability to the change's `specs/<capability>/design.md`. It needs no WHAT; where the task has both, you decide the WHAT first. Its
 card works the same way: read the decisions, the files (**Read the design files**) and then approve or send it back.
+
+A task with an approved WHAT or HOW always ends at **ACCEPT**, whatever the project's setting: accepting is what makes the change
+[current truth](concepts.md#finalization-what-accept-does-to-the-specifications), and the card shows what it will create, replace and archive.
 
 ## 8. Answer the agent's own prompts
 

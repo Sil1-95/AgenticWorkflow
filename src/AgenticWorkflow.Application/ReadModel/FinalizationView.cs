@@ -93,6 +93,9 @@ public sealed record FinalizationRecoveryView
     /// <summary>Whether the person's ACCEPT of that finalization stands in the run's history; recovery then completes it. Otherwise nothing was promoted and it is simply discarded.</summary>
     public required bool Accepted { get; init; }
 
+    /// <summary>Whether the run is already completed, its accepted result verified: only the leftover record remains to be removed before the files are read again.</summary>
+    public bool Completed { get; init; }
+
     /// <summary>When automatic recovery stopped: the conflicting file, relative to the workspace.</summary>
     public string? ConflictPath { get; init; }
 

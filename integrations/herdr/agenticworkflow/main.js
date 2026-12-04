@@ -11,7 +11,8 @@ import { exec, writeTextFile, readTextFile, appHome, home, run, notify, props, c
 import { randomUUID } from "crypto";
 
 import { AwClient, explain, KIND } from "./lib/aw.js";
-import { rowOf, sortRows, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
+import { rowOf, sortRows, needsYou, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
+import { recoveryLine } from "./lib/finalization.js";
 import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
@@ -50,6 +51,8 @@ export default class Cockpit extends View {
     this.preferred = null;
     this.scoping = null;
     this.rows = [];
+    // A specification recovery that needs the person and that no listed task carries.
+    this.unlistedRecovery = null;
     // Objectives of the tasks seen so far, to name their tabs, and the folders any task ran in, offered by New Task.
     this.intents = new Map();
     this.recent = [];
@@ -210,6 +213,7 @@ export default class Cockpit extends View {
       this.controllerError = null;
       for (const t of change.list) if (t.intent) this.intents.set(t.taskId, t.intent);
       this.rows = sortRows(change.list.filter((t) => t.readable !== undefined).map((t) => rowOf(t)));
+      this.unlistedRecovery = change.unlistedRecovery ?? null;
       for (const n of newNotifications(this.seen, change.list, this.firstList)) notify({ title: n.title, body: n.body, level: n.level });
       this.firstList = false;
     }
@@ -255,6 +259,7 @@ export default class Cockpit extends View {
       if (moved) {
         // Nothing of another project stays on screen, and a read already under way for it is dropped.
         this.rows = [];
+        this.unlistedRecovery = null;
         this.loaded = false;
         this.firstList = true;
         this.poller?.invalidate();
@@ -941,7 +946,7 @@ export default class Cockpit extends View {
 
   renderBar(t) {
     const cx = this.cx;
-    const needs = this.rows.filter((r) => r.tone === "attention").length;
+    const needs = needsYou(this.rows, this.unlistedRecovery);
     return h_flex()
       .w_full()
       .h(44)
@@ -1019,6 +1024,7 @@ export default class Cockpit extends View {
     // Without a project there is no list: another project's tasks never stand in.
     if (!workspace) return out;
     if (!this.loaded) return out.child(para("Reading this project's tasks…", { dim: true }));
+    if (this.unlistedRecovery) out.child(this.renderUnlistedRecovery(this.unlistedRecovery));
     if (this.rows.length === 0) return out.child(para(`No tasks in ${folderName(workspace)} yet.`, { dim: true }));
     return out.child(this.renderRows(t));
   }
@@ -1041,6 +1047,13 @@ export default class Cockpit extends View {
     const other = [project.root, project.alternative].find((p) => p && !samePath(p, workspace));
     if (other) actions.child(button("scope-other", `Show ${folderName(other)} (${displayPath(other)})`, { onClick: () => { this.preferred = other; this.bindProject(this.cx); this.cx.notify(); } }));
     return card("scope", { title: `Project: ${folderName(workspace)}`, children: [para(displayPath(workspace), { dim: true, size: 11.5 }), actions] });
+  }
+
+  /** A recovery no listed task carries: said once for the project, with the owning task a press away when the record names one. */
+  renderUnlistedRecovery(recovery) {
+    const kids = [para(recoveryLine(recovery)), para(`Owner: ${recovery.owner}`, { dim: true, size: 11.5 })];
+    if (recovery.owner !== "unknown") kids.push(h_flex().child(button("recovery-owner", "Open the owning task", { onClick: () => this.openTask(this.cx, recovery.owner) })));
+    return card("unlisted-recovery", { tone: "attention", title: "Needs you — specification recovery", children: kids });
   }
 
   renderRows(t) {
@@ -1066,7 +1079,8 @@ export default class Cockpit extends View {
           .gap(3)
           .child(div().text_size(13.5).font_medium().truncate().child(r.intent))
           .child(div().text_size(11.5).text_color(t.dim).truncate().child([r.project, r.agents].filter(Boolean).join("   ")))
-          .when(Boolean(r.blocked), (el) => el.child(div().text_size(11.5).text_color(t.blocked).truncate().child(r.blocked))),
+          .when(Boolean(r.blocked), (el) => el.child(div().text_size(11.5).text_color(t.blocked).truncate().child(r.blocked)))
+          .when(Boolean(r.recovery), (el) => el.child(div().text_size(11.5).text_color(t.blocked).truncate().child(r.recovery))),
       )
       .child(
         v_flex()

@@ -27,6 +27,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
     private sealed class SimulatedCrash : Exception;
 
     private string? _crashAt;
+    private FinalizationPlan? _prepared;
 
     public SpecificationFinalizerTests()
     {
@@ -81,12 +82,22 @@ public sealed class SpecificationFinalizerTests : IDisposable
 
     private FinalizationPlan DefaultPlan() => Plan(Replace(Spec, "old spec\n", "new spec\n"), Replace(Design, "old design\n", "new design\n", FinalizationFileRole.How), Create(Created, "billing\n"));
 
-    private Task Prepare(FinalizationPlan plan) => _finalizer.PrepareAsync(_root, _journal, plan, "task", "gate");
+    private Task Prepare(FinalizationPlan plan)
+    {
+        _prepared = plan;
+
+        return _finalizer.PrepareAsync(_root, _journal, plan, "task", "gate");
+    }
+
+    /// <summary>The workspace record of what was last prepared: what a promotion is authorized by.</summary>
+    private PendingFinalization Record() => new(_root, "task", "gate", _prepared?.Fingerprint ?? "finalization-sha256:none", _journal, Accepted: true);
+
+    private Task Promote() => _finalizer.PromoteAsync(Record());
 
     private async Task Finalize(FinalizationPlan plan)
     {
         await Prepare(plan);
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
     }
 
     /// <summary>The process dies at <paramref name="checkpoint"/> while promoting; what is on disk then is what a recovery starts from.</summary>
@@ -95,7 +106,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await Prepare(plan);
         _crashAt = checkpoint;
 
-        await Assert.ThrowsAsync<SimulatedCrash>(() => _finalizer.PromoteAsync(_journal));
+        await Assert.ThrowsAsync<SimulatedCrash>(() => Promote());
 
         _crashAt = null;
     }
@@ -216,7 +227,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         Assert.Equal("old spec\n", Read(Spec));
         Assert.True(Exists(Active));
 
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -232,7 +243,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         Assert.True(Exists(Active));
         Assert.False(Exists(Archive));
 
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -244,7 +255,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
 
         Assert.True(Exists($"{Archive}/{LocalSpecificationFinalizer.ReceiptName}"));
 
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -255,7 +266,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await CrashAt(DefaultPlan(), LocalSpecificationFinalizer.VerifiedCheckpoint);
         var done = Tree();
 
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         Assert.Equal(done, Tree());
         AssertAccepted();
@@ -267,8 +278,8 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await Finalize(DefaultPlan());
         var done = Tree();
 
-        await _finalizer.PromoteAsync(_journal);
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
+        await Promote();
 
         Assert.Equal(done, Tree());
     }
@@ -279,7 +290,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await Finalize(DefaultPlan());
         File.Delete(Full($"{Archive}/{LocalSpecificationFinalizer.ReceiptName}"));
 
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -291,13 +302,13 @@ public sealed class SpecificationFinalizerTests : IDisposable
         Directory.CreateDirectory(Full(Design + ".aw-finalizing"));
         await Prepare(DefaultPlan());
 
-        await Assert.ThrowsAnyAsync<Exception>(() => _finalizer.PromoteAsync(_journal));
+        await Assert.ThrowsAnyAsync<Exception>(() => Promote());
 
         Assert.False(Exists(Archive));
         Assert.True(Exists(Active));
 
         Directory.Delete(Full(Design + ".aw-finalizing"));
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -310,7 +321,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         Write(Design, "a manual edit\n");
         var stopped = Tree();
 
-        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => _finalizer.PromoteAsync(_journal));
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => Promote());
 
         Assert.Equal(Design, conflict.Path);
         Assert.Contains(Design, conflict.Message);
@@ -326,7 +337,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await Finalize(DefaultPlan());
         Write(Spec, "edited after promotion\n");
 
-        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => _finalizer.PromoteAsync(_journal));
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => Promote());
 
         Assert.Equal(Spec, conflict.Path);
         Assert.Equal("edited after promotion\n", Read(Spec));
@@ -338,7 +349,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await CrashAt(DefaultPlan(), LocalSpecificationFinalizer.ArchivedCheckpoint);
         Write($"{Active}/stray.md", "stray\n");
 
-        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => _finalizer.PromoteAsync(_journal));
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => Promote());
 
         Assert.Equal(Archive, conflict.Path);
         Assert.True(Exists($"{Active}/stray.md"));
@@ -347,7 +358,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
     [Fact]
     public async Task A_missing_journal_is_a_conflict_not_a_guess()
     {
-        await Assert.ThrowsAsync<FinalizationConflictException>(() => _finalizer.PromoteAsync(_journal));
+        await Assert.ThrowsAsync<FinalizationConflictException>(() => Promote());
     }
 
     [Fact]
@@ -369,7 +380,7 @@ public sealed class SpecificationFinalizerTests : IDisposable
         await Prepare(DefaultPlan());
 
         await Prepare(DefaultPlan());
-        await _finalizer.PromoteAsync(_journal);
+        await Promote();
 
         AssertAccepted();
     }
@@ -385,6 +396,122 @@ public sealed class SpecificationFinalizerTests : IDisposable
         Assert.Contains("\"gate\": \"gate\"", receipt);
         Assert.Contains(Spec, receipt);
         Assert.Contains(Created, receipt);
+    }
+
+    // ---- damaged recovery material ---------------------------------------------------------------------------------------------
+
+    /// <summary>The journal keeps the accepted copies by number, in the order the files are promoted (path order): created, design, spec.</summary>
+    private string Kept(int index) => Path.Combine(_journal, "after", index.ToString());
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_kept_copy_that_is_damaged_or_gone_is_never_written_and_nothing_else_is_either(bool damaged)
+    {
+        await Prepare(DefaultPlan());
+
+        if (damaged)
+            File.WriteAllBytes(Kept(2), new byte[Encoding.UTF8.GetByteCount("new spec\n")]);   // the zeroed file a hard crash can leave
+        else
+            File.Delete(Kept(2));
+
+        var before = Tree();
+
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(Promote);
+
+        Assert.Equal(Spec, conflict.Path);
+        Assert.Contains("missing or damaged, so nothing was written", conflict.Message);
+        Assert.Contains(Digest("new spec\n"), conflict.Message);
+        Assert.Equal(before, Tree());
+    }
+
+    [Fact]
+    public async Task A_kept_copy_is_not_needed_for_a_file_that_already_holds_the_accepted_bytes()
+    {
+        await CrashAt(DefaultPlan(), LocalSpecificationFinalizer.PromotedCheckpoint + Created);
+        Directory.Delete(Path.Combine(_journal, "after"), recursive: true);
+
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(Promote);
+
+        // the way out the message offers: the accepted bytes themselves, put where they belong
+        Assert.Equal(Design, conflict.Path);
+        Write(Design, "new design\n");
+        Write(Spec, "new spec\n");
+
+        await Promote();
+
+        AssertAccepted();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"Version\":2,\"Operations\":[],\"Files\":[]}")]
+    public async Task A_damaged_journal_is_a_named_conflict_and_nothing_is_written(string content)
+    {
+        await Prepare(DefaultPlan());
+        File.WriteAllText(Path.Combine(_journal, "plan.json"), content);
+        var before = Tree();
+
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(Promote);
+
+        Assert.Contains("missing or damaged", conflict.Message);
+        Assert.Contains("never reconstructed", conflict.Message);
+        Assert.Equal(before, Tree());
+    }
+
+    [Fact]
+    public async Task A_journal_that_lost_the_writes_of_the_files_it_changes_is_damaged_not_complete()
+    {
+        await Prepare(DefaultPlan());
+        var planPath = Path.Combine(_journal, "plan.json");
+        var plan = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(planPath))!;
+        plan["Operations"] = new System.Text.Json.Nodes.JsonArray();
+        File.WriteAllText(planPath, plan.ToJsonString());
+        var before = Tree();
+
+        await Assert.ThrowsAsync<FinalizationConflictException>(Promote);
+
+        Assert.Equal(before, Tree());
+        Assert.True(Exists(Active));
+    }
+
+    [Theory]
+    [InlineData("task")]
+    [InlineData("gate")]
+    [InlineData("fingerprint")]
+    public async Task The_journal_of_another_finalization_is_never_promoted(string differs)
+    {
+        await Prepare(DefaultPlan());
+        var record = Record();
+        var before = Tree();
+
+        var other = differs switch
+        {
+            "task" => record with { RunId = "another task" },
+            "gate" => record with { GateId = "another gate" },
+            _ => record with { Fingerprint = "finalization-sha256:another" },
+        };
+
+        var conflict = await Assert.ThrowsAsync<FinalizationConflictException>(() => _finalizer.PromoteAsync(other));
+
+        Assert.Contains("another finalization", conflict.Message);
+        Assert.Equal(before, Tree());
+    }
+
+    [Fact]
+    public async Task The_temporary_files_an_interrupted_write_left_are_removed_by_the_promotion_that_finishes_it()
+    {
+        await CrashAt(DefaultPlan(), LocalSpecificationFinalizer.PromotedCheckpoint + Created);
+        Write(Created + ".aw-finalizing", "half a wri");
+        Write(Design + ".aw-finalizing", "half a wri");
+
+        await Promote();
+
+        AssertAccepted();
+        Assert.DoesNotContain(Tree().Keys, k => k.EndsWith(".aw-finalizing", StringComparison.Ordinal));
     }
 
     private void AssertAccepted()

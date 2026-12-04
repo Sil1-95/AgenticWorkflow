@@ -16,7 +16,7 @@ A task moves through some or all of these stages. Only IMPLEMENT and VERIFY alwa
 | **VERIFY** | The controller runs the configured checks (build, tests, …) against the working tree. A failure sends the agent a repair turn, up to `maxTurns`. A project left [unchanged](#when-nothing-changes) needs the agent's explicit conclusion first. | The controller. The agent's own claim of success is never evidence. |
 | **REVIEW** | A *fresh* reviewer session inspects the implementation and submits one structured report: pass, or changes required with findings. | A reviewer bound to its own profile. |
 | **PROVE** | The Primary writes a *Proof Contract* (1–8 claims, each tied to evidence: a verification check, a current review pass, or a stated observation). A fresh prover judges every claim, running what the claim needs. | A prover bound to its own profile. |
-| **ACCEPT** | The result waits for your decision. Without this stage the controller completes work that passed verification itself. | You accept, request changes, or abort. |
+| **ACCEPT** | The result waits for your decision. A task has this stage when the project or the task asks for it, and always when accepting is what [finalizes its specifications](#finalization-what-accept-does-to-the-specifications). Without it the controller completes work that passed verification itself. | You accept, request changes, or abort. |
 
 A reviewer or prover is given authoritative state and the diff-relevant facts, never a transcript. A review or proof pass is never an ACCEPT.
 
@@ -225,8 +225,39 @@ approved; a current specification or design the approval was not written against
 requirement that is not there, or adds one that is); the archive location is taken; or a file cannot be written. Nothing is rebased, merged or overwritten, and no agent is asked to resolve it:
 the ACCEPT gate stays open and the person requests changes (which starts a new approval cycle) or aborts.
 
-Accepting is ordered so that the project is never left half-finalized. The controller first keeps the exact accepted result in the run's folder outside the project and makes a pending-finalization record for the project under the state root; your ACCEPT of that exact finalization is then recorded in the run's own history (the record only guards the project and links to the run; it is never the authority for your decision), and only after that does anything in `openspec/specs` change. Then the files are promoted, the change is archived, the result is verified, and last the task is completed. ACCEPT and COMPLETED are two separate facts in the history: ACCEPT authorizes the finalization and stands from the moment it is recorded (nothing can revoke it, so request changes and abort are no longer offered for that gate), COMPLETED says it finished. Between the two the task is accepted and not completed, and `aw status` and the cockpit say so ("ACCEPT: approved. Finalization: interrupted. Workflow: not completed yet.", "Accepted — finalizing") instead of asking for the ACCEPT again. Recovery only moves forward. If the process dies before the ACCEPT is recorded, nothing in the project changed and the preparation is discarded. If it dies after, the next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project first completes exactly the accepted result (work already done is recognized) and only then proceeds, so no task ever starts from the old or a half-promoted specification. Meanwhile the specification files are not read as current: `aw status` says "Specification finalization was interrupted" and names the owning run, and repairs nothing. If a file holds neither the accepted content nor the one it replaces (someone edited it), recovery stops, overwrites nothing, and names the file; put the file back and continue. A task that was accepted and completed is final: accepting it again is refused.
-A task with the acceptance `none` has no ACCEPT and is not finalized: its change stays where it is.
+### How an acceptance is carried out
+
+Accepting is ordered so that the project is never left half-finalized:
+
+1. The controller keeps the exact accepted result in the run's folder outside the project, and records under the state root that a finalization of this project is pending.
+2. Your ACCEPT of that exact finalization is recorded in the run's own history. That history is the authority for your decision; the pending record only guards the project and names the run.
+3. Only then do the current specifications change: the files are promoted, the change is archived and the result is verified.
+4. Last, the task is completed, and the pending record and the kept result are removed.
+
+**ACCEPT and COMPLETED are two separate facts.** ACCEPT authorizes the finalization and stands from the moment it is recorded: nothing can revoke it, and request changes and abort are no longer offered
+for that gate. COMPLETED says the finalization finished. Between the two the task is accepted and not completed, and `aw status` and the cockpit say so ("Accepted — finalizing") instead of asking
+for the ACCEPT again. A task that was accepted and completed is final: accepting it again is refused.
+
+### Recovering an interrupted finalization
+
+Recovery is decided by the run's history, and after an ACCEPT it only moves forward:
+
+* **No ACCEPT was recorded.** Nothing in the project changed; the preparation is discarded.
+* **ACCEPT was recorded.** Exactly the accepted result is completed (work already done is recognized), verified, and the task completed. No agent is involved and nothing is decided again.
+* **The task is already completed.** Only the leftover record is removed. The project files are not touched again, whatever they hold by then.
+
+The controller recovers when it starts. So does the next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project, before it does anything else, so no task ever
+starts from the old or a half-promoted specification. Until then the specification files are not read as current: `aw status` names the owning run and repairs nothing.
+
+**When recovery cannot continue safely it stops, changes nothing further and needs you.** The task, the task list and the cockpit's count of what needs you say so, and `aw status` names the reason:
+
+| Reason | What to do |
+|---|---|
+| A file holds neither the accepted content nor the one it replaces (someone edited it) | Put back one of the two, then `aw continue <run-id>`. |
+| The kept accepted result, or the record of the pending finalization, is missing or damaged | Restore it from where the refusal names it. The accepted content is never reconstructed or guessed, and AgenticWorkflow has no command that overrides or abandons an accepted finalization. |
+| The owning run can no longer be read | Make the run readable again. |
+
+Until it is resolved, no other task of that project starts or is decided. Retrying is safe: nothing is discarded, overwritten or completed from material that cannot be verified.
 
 ## When nothing changes
 
@@ -354,7 +385,9 @@ State is durable, so a task can always be inspected. A task is in one of a few s
   terminal while the task is blocked records nothing. How long a task's history has grown never blocks it.
 * **Blocked, not recoverable.** The verification stayed unresolved, a stage rule was violated, or nothing durable says what an interrupted agent was doing. Only **Abort** is offered; AgenticWorkflow
   never restarts an agent from a guess.
-* **Controller restarted.** The next controller reconciles interrupted work before serving anyone: it resumes what followed a decision when that is provably resumable, leaves an interrupted
+* **Accepted, not completed.** A finalization your ACCEPT authorized was interrupted. It is only ever [rolled forward](#recovering-an-interrupted-finalization): such a task is never resumed, blocked,
+  sent back or aborted.
+* **Controller restarted.** The next controller reconciles interrupted work before serving anyone: it completes accepted finalizations, resumes what followed a decision when that is provably resumable, leaves an interrupted
   first attempt blocked for you to resume, never starts a second agent beside an old one, and blocks the rest with a reason.
 * **Missing binding.** Bind a profile to the role, then resume the workflow.
 

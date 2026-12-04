@@ -16,7 +16,8 @@ public interface ITaskCatalog
     Task<TaskReadOutcome> ReadAsync(TaskId taskId, CancellationToken cancellationToken);
 }
 
-public sealed record TaskListing(int Total, IReadOnlyList<TaskSummary> Tasks);
+/// <param name="UnlistedRecovery">A specification recovery of the listed project that needs a person and that none of <paramref name="Tasks"/> carries.</param>
+public sealed record TaskListing(int Total, IReadOnlyList<TaskSummary> Tasks, RecoveryAttention? UnlistedRecovery = null);
 
 /// <summary>Either the model or the reason there is none (<see cref="ControllerErrorCodes.NotFound"/> or <see cref="ControllerErrorCodes.StateUnreadable"/>).</summary>
 public sealed record TaskReadOutcome
@@ -144,7 +145,7 @@ public sealed class ControllerDispatcher(
 
         var listing = await catalog.ListAsync(limit, request.Workspace, cancellationToken).ConfigureAwait(false);
 
-        return ControllerReply.Success(new TaskListResult { Total = listing.Total, Tasks = listing.Tasks });
+        return ControllerReply.Success(new TaskListResult { Total = listing.Total, Tasks = listing.Tasks, UnlistedRecovery = listing.UnlistedRecovery });
     }
 
     private async Task<ControllerReply> ReadAsync(ReadTaskRequest request, CancellationToken cancellationToken)

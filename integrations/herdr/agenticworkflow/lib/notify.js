@@ -9,6 +9,7 @@ import { folderName, oneLine } from "./text.js";
 /** The signal a task row currently gives, or null. Each distinct signal is announced once per task. */
 export function signalOf(row) {
   if (!row.readable) return null;
+  if (row.recoveryConflict) return "recovery";
   if (row.pendingRequest === "native_agent_interaction") return "native";
   if (row.pendingRequest) return `decision:${row.pendingRequest}:${row.stage}`;
   if (row.state === "blocked") return `blocked:${row.block ?? "other"}`;
@@ -37,6 +38,7 @@ export function newNotifications(seen, rows, first = false) {
 
 function titleFor(signal) {
   if (signal === "native") return "The agent needs you in its session";
+  if (signal === "recovery") return "Specification recovery needs you";
   if (signal.startsWith("decision:")) return pendingLabel(signal.split(":")[1]);
   if (signal.startsWith("blocked")) return "A task is BLOCKED";
   if (signal === "completed") return "Task completed";

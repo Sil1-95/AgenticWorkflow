@@ -14,6 +14,7 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
     private const int CurrentVersion = 1;
     private const string RecordFileName = "pending-finalization.json";
     private const string LockFileName = "finalization.lock";
+    private const string TemporarySuffix = ".tmp";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -32,15 +33,23 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
         {
             var stored = JsonSerializer.Deserialize<StoredRecord>(File.ReadAllText(path), Json);
 
-            return stored is { Version: CurrentVersion, Record: { } record } && !string.IsNullOrWhiteSpace(record.RunId) && !string.IsNullOrWhiteSpace(record.JournalDirectory)
+            return stored is { Version: CurrentVersion, Record: { } record } && IsUsable(record)
                 ? record
-                : throw new FinalizationConflictException($"The record of an interrupted specification finalization ('{path}') is not understood.");
+                : throw Unusable(path, "is not understood");
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
-            throw new FinalizationConflictException($"The record of an interrupted specification finalization ('{path}') cannot be read ({e.GetType().Name}).");
+            throw Unusable(path, $"cannot be read ({e.GetType().Name})");
         }
     }
+
+    private static bool IsUsable(PendingFinalization record)
+        => Guid.TryParse(record.RunId, out _) && Guid.TryParse(record.GateId, out _)
+           && !string.IsNullOrWhiteSpace(record.Workspace) && !string.IsNullOrWhiteSpace(record.Fingerprint) && !string.IsNullOrWhiteSpace(record.JournalDirectory);
+
+    private static FinalizationConflictException Unusable(string path, string problem)
+        => new($"The record of an interrupted specification finalization ('{path}') {problem}, so it was left as it is: nothing is discarded or completed from a damaged record. "
+               + "Restore it, or inspect the project's specification files before removing it yourself.");
 
     public IDisposable? TryAcquireOwnership(string workspacePath)
     {
@@ -59,7 +68,7 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
     public void Write(PendingFinalization record)
     {
         var path = RecordPath(record.Workspace);
-        var temporary = path + ".tmp";
+        var temporary = path + TemporarySuffix;
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -76,8 +85,12 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
     {
         var path = RecordPath(workspacePath);
 
-        if (File.Exists(path))
-            File.Delete(path);
+        if (!File.Exists(path))
+            return;
+
+        // The leftover of a write a crash interrupted goes first, so the record outlives it.
+        File.Delete(path + TemporarySuffix);
+        File.Delete(path);
     }
 
     /// <summary>Throws while the project has a record: the files may be half-promoted. Whatever the record's state, nothing here repairs anything.</summary>

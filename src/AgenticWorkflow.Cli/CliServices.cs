@@ -63,7 +63,27 @@ internal sealed class CliServices
     }
 
     /// <summary>How a decision on <paramref name="store"/>'s runs finalizes specifications: the accepted result is kept in the run's directory, outside the project, and the workspace's record under the state root.</summary>
-    public SpecificationFinalization FinalizationFor(RunStore store) => new(Finalizer, PendingFinalizations, runId => Path.Combine(store.RunDirectory(runId), "finalization"), store.OpenExistingAsync);
+    public SpecificationFinalization FinalizationFor(RunStore store)
+        => new(Finalizer, PendingFinalizations, runId => Path.Combine(store.RunDirectory(runId), "finalization"), store.OpenExistingAsync, runId => TryNoteRecoveredCompletion(store, runId));
+
+    /// <summary>A run a recovery completed must not go on reporting that it ended awaiting the ACCEPT. A note about the run, never state, so failing to write it changes nothing.</summary>
+    private void TryNoteRecoveredCompletion(RunStore store, TaskId runId)
+    {
+        try
+        {
+            store.WriteOutcome(runId, new RunOutcomeRecord(
+                RunOutcomeRecord.CurrentVersion,
+                nameof(RunOutcome.Completed),
+                ExitCodes.Success,
+                "accepted: the accepted finalization was completed by recovery",
+                Clock.UtcNow,
+                0));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Error.WriteLine($"warning: the run outcome could not be recorded ({e.GetType().Name}).");
+        }
+    }
 
     public required IClock Clock { get; init; }
 

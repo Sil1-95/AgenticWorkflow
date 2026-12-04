@@ -198,6 +198,10 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
     {
         await SettledAsync(resume.TaskId, cancellationToken).ConfigureAwait(false);
 
+        // A run whose ACCEPT stands has only its finalization left: it is completed here, and no work is scheduled.
+        if (await new ContinueCommand(Quiet()).TryCompleteAcceptedAsync(resume.TaskId, cancellationToken).ConfigureAwait(false))
+            return WorkflowOutcome.Recorded(resume.TaskId, workScheduled: false);
+
         if (supervisor.Owns(resume.TaskId))
             return WorkflowOutcome.Refused(ControllerErrorCodes.RunOwned, "The controller is already working on this run.");
 

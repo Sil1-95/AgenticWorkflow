@@ -46,6 +46,15 @@ internal static class FinalizationText
     {
         var text = new StringBuilder();
 
+        if (view.Completed)
+        {
+            text.AppendLine($"{indent}Specification finalization finished: the accepted run is completed, and only its leftover record is still to be removed.");
+            text.AppendLine($"{indent}AgenticWorkflow removes it by itself before further work reads the specifications.");
+            text.AppendLine($"{indent}Owner: {view.Owner}");
+
+            return text.ToString();
+        }
+
         if (view.Accepted)
         {
             text.AppendLine($"{indent}ACCEPT: approved. Your ACCEPT is recorded and stands.");
@@ -64,7 +73,7 @@ internal static class FinalizationText
         }
         else
         {
-            text.AppendLine($"{indent}AgenticWorkflow must finish recovery before work can continue; it does so automatically the next time you continue, accept, request changes or start a run in this project.");
+            text.AppendLine($"{indent}AgenticWorkflow must finish recovery before work can continue; it does so by itself when the controller starts, and the next time you continue the run or decide or start a run in this project.");
             text.AppendLine(view.Accepted
                 ? $"{indent}The accepted specifications will be completed exactly as accepted."
                 : $"{indent}It was never accepted, so nothing was promoted and it will simply be discarded.");

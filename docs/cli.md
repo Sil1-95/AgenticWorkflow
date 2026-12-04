@@ -10,8 +10,8 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 | Command | Does |
 |---|---|
 | `aw show [--workspace <dir>]` | Validates the project configuration and what a run with its defaults needs in order to start, and prints what it would use. Starts nothing. Exit 2 if not ready. |
-| `aw run [options] "<task>"` | Starts a task: the agent works, the controller verifies, then the task completes (acceptance `none`) or opens the ACCEPT gate (`human`). |
-| `aw runs [--limit n]` | Lists recent runs (id, state, start, workspace, first line of the task) to find an id again. Reads durable state only. |
+| `aw run [options] "<task>"` | Starts a task: the agent works, the controller verifies, then the task completes, or opens the ACCEPT gate when ACCEPT is required (acceptance `human`, or an approved WHAT or HOW to finalize). |
+| `aw runs [--limit n]` | Lists recent runs (id, state, start, workspace, first line of the task) to find an id again, saying where an ACCEPT is required to finalize specifications and which accepted run is still finalizing. Reads durable state only. |
 | `aw status <run-id> [--json]` | Replays the run's event stream and shows its state, pending gate and recovery options. `--json` prints the [read model](architecture.md#the-taskreadmodel). |
 | `aw answer <run-id> --question <id> --text "…"` | Answers the agent's CLARIFY question. Approves nothing. Refused while the files of an approved WHAT or HOW differ or cannot be read. |
 | `aw approve <run-id> --gate <id>` | Approves a WHAT or HOW proposal; the agent continues in its own conversation. `--gate` is required: an approval always names what it approves. A proposal is refused once its files differ from what was offered or cannot be read, and a HOW designed against a WHAT also once that WHAT's files do. |
@@ -19,7 +19,7 @@ cockpit performs. `aw --help` and `aw <command> --help` are authoritative for sy
 | `aw context <run-id> [--history [--after <revision>] \| --work] [--page [--cursor <cursor>]] [--json]` | [Reads a task's context](#reading-a-tasks-context): the task as given, what is approved, every later change of it and the current work. Read-only. |
 | `aw accept <run-id> [--gate <id>] [--finalization <fingerprint>]` | Accepts the result at the ACCEPT gate; the task completes. For a task with an approved WHAT or HOW, the controller first [promotes it into the current specifications and archives the change](concepts.md#finalization-what-accept-does-to-the-specifications); `aw status` shows what (and why your ACCEPT is required even where the project is configured without acceptance), and `--finalization <fingerprint>` is required: an acceptance without it, or with a stale one, is refused with nothing recorded. No agent or model is involved. |
 | `aw request-changes <run-id> --feedback "…" [--gate <id>]` | Declines a gate and sends feedback; the agent's native conversation resumes. |
-| `aw continue <run-id>` | Resumes the workflow after a runtime failure interrupted its work (the first attempt, or what followed your decision). Records no new decision. |
+| `aw continue <run-id>` | Resumes the workflow after a runtime failure interrupted its work (the first attempt, or what followed your decision). For an accepted run whose finalization was interrupted, [completes it](concepts.md#recovering-an-interrupted-finalization). Records no new decision. |
 | `aw bind <run-id> --role <primary\|worker\|reviewer\|prover> --profile <id>` | Binds a role the task needs to a project profile, or [replaces the binding](configuration.md#changing-a-tasks-bindings) of a role that never started. Starts nothing; then `aw continue`. |
 | `aw abort <run-id>` | Cancels a blocked task, or stops one waiting at a gate without deciding it. |
 
@@ -71,7 +71,7 @@ Control characters other than line breaks and tabs are shown as `?` in the text 
 | Command | Does |
 |---|---|
 | `aw ctl health` | Controller identity, version, transport and protocol versions. Starts the controller if needed (`--no-start` to forbid). |
-| `aw ctl tasks [--workspace <dir>] [--limit n]` / `aw ctl task <task-id>` | The task list, every project's or with `--workspace` one project's (the same folder however its path is written), or one task's read model (the same document as `aw status --json`). The limit applies after filtering. A run that records no workspace appears only in the unfiltered list. |
+| `aw ctl tasks [--workspace <dir>] [--limit n]` / `aw ctl task <task-id>` | The task list, every project's or with `--workspace` one project's (the same folder however its path is written), or one task's read model (the same document as `aw status --json`). The limit applies after filtering. A run that records no workspace appears only in the unfiltered list. An entry carries `recoveryConflict` when the run's [finalization recovery](concepts.md#recovering-an-interrupted-finalization) needs a person, and the reply `unlistedRecovery` for one no entry shows. |
 | `aw ctl send [--request-file <absolute path>]` | Sends one typed request (JSON on standard input, or from a file that is read once and deleted). This is how the cockpit drives workflow operations. A request that starts agent work may carry `display` (`space`, and `session`, by default the caller's `HC_SESSION`) to show the agents in a [task tab](herdr.md#agents-in-the-tasks-tab). |
 | `aw ctl stop [--force]` | Stops the controller and returns once it has stopped. Refused while it supervises work, unless `--force`. |
 | `aw ctl serve` | Runs the controller in the foreground, for debugging. |
@@ -144,6 +144,9 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 `aw status <run-id>` states what is legal. A recoverable block offers `aw continue`; a block that cannot be resumed safely offers `aw abort` only; a missing binding offers `aw bind` then
 `aw continue`. Both are described in [concepts.md](concepts.md#recovery-at-a-high-level). If the controller died, run any `aw ctl` command: the next controller reconciles interrupted
 runs before serving. `aw continue` and `aw abort` also work with no controller, after proving nobody owns the run.
+
+An accepted run that is not completed offers neither retry nor abort: its [finalization is recovered](concepts.md#recovering-an-interrupted-finalization) by the controller when it starts, by
+`aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason.
 
 ## State and safety
 

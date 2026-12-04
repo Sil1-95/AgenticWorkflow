@@ -3,9 +3,13 @@
 // The cockpit never keeps its own copy of workflow state. It asks `aw ctl` for the list (and, for the open task, the task) on an interval, and re-renders only when a task's
 // `streamVersion` (monotonic) moved or something it shows changed. Commands do not update state optimistically; after a command the view is simply re-read.
 
-/** A cheap fingerprint of a list: ids with their stream versions. Equal fingerprints mean nothing a row shows has changed on the controller. */
-export function listFingerprint(tasks) {
-  return (tasks ?? []).map((t) => `${t.taskId}:${t.readable ? (t.streamVersion ?? "?") : "unreadable"}`).join("|");
+/** A recovery that needs a person is not workflow history, so no stream version moves with it. */
+const conflictPrint = (conflict) => (conflict ? `!${conflict.owner}:${conflict.conflictPath ?? ""}` : "");
+
+/** A cheap fingerprint of a list: ids with their stream versions and recovery conflicts. Equal fingerprints mean nothing a row shows has changed on the controller. */
+export function listFingerprint(tasks, unlistedRecovery = null) {
+  const rows = (tasks ?? []).map((t) => `${t.taskId}:${t.readable ? (t.streamVersion ?? "?") : "unreadable"}${conflictPrint(t.recoveryConflict)}`);
+  return rows.join("|") + conflictPrint(unlistedRecovery);
 }
 
 export class Poller {
@@ -22,6 +26,7 @@ export class Poller {
     this.listPrint = null;
     this.openTaskId = null;
     this.taskVersion = null;
+    this.taskConflict = "";
     this.failing = false;
     // Moved whenever what a running poll is reading stops being what is wanted; the poll then reads again instead of reporting.
     this.epoch = 0;
@@ -75,13 +80,16 @@ export class Poller {
       return false;
     }
     const tasks = list.value?.tasks ?? [];
-    const print = listFingerprint(tasks);
+    const unlistedRecovery = list.value?.unlistedRecovery ?? null;
+    const print = listFingerprint(tasks, unlistedRecovery);
     const change = {};
 
     let version = this.taskVersion;
+    let conflict = this.taskConflict;
     if (open) {
       const row = tasks.find((t) => t.taskId === open);
-      const moved = !row || !row.readable || row.streamVersion == null || row.streamVersion !== this.taskVersion;
+      conflict = conflictPrint(row?.recoveryConflict ?? (unlistedRecovery?.owner === open ? unlistedRecovery : null));
+      const moved = !row || !row.readable || row.streamVersion == null || row.streamVersion !== this.taskVersion || conflict !== this.taskConflict;
       if (moved) {
         const read = await this.fetchTask(open);
         if (epoch !== this.epoch) return true;
@@ -100,9 +108,11 @@ export class Poller {
     if (print !== this.listPrint || recovered) {
       this.listPrint = print;
       change.list = tasks;
+      change.unlistedRecovery = unlistedRecovery;
     }
     if (recovered) change.recovered = true;
     this.taskVersion = version;
+    this.taskConflict = conflict;
     if (Object.keys(change).length) this.onChange(change);
     return false;
   }

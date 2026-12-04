@@ -6,7 +6,7 @@
 // Nothing here is new workflow state. Every line is taken from the controller's read model as it is (states, currentness, requirements, blocks); this module only chooses words
 // and groups them. No fact is read back from a rendered text, and no sentence is written for an agent.
 
-import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf, pendingLabel, stageSentence } from "./model.js";
+import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf, pendingLabel, stageSentence, wasAccepted } from "./model.js";
 import { approvedGate, fileRole, filesOf, specificationOf } from "./specification.js";
 import { ago, blockKindText, blockText, folderName, oneLine, roleLabel, shortFingerprint, stageLabel } from "./text.js";
 
@@ -281,7 +281,7 @@ export function whyOf(task) {
     else if (proof.state === "stale") add("proof", "The earlier proof no longer applies; a fresh one is due");
   }
 
-  if (task.state === "completed") add("completed", task.requirements?.acceptance === "human_required" ? "You accepted the result" : "The task is complete", "good");
+  if (task.state === "completed") add("completed", wasAccepted(task) ? "You accepted the result" : "The task is complete", "good");
   else if (pending && pending.kind !== "native_agent_interaction") add("pending", `Awaiting your decision: ${pendingLabel(pending.kind).toLowerCase()}`, "attention");
   else if (pending) add("pending", "An agent is waiting for you in its own session", "attention");
   if (task.state === "blocked") add("blocked", blockKindText(task.block?.kind ?? "other"), "blocked");

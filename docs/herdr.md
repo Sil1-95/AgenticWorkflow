@@ -32,7 +32,8 @@ The task list shows **this project's tasks only**, with **New task** and **Edit 
 task says so; another project's tasks never fill the list. A folder is recognised as the same project however its path is written (letter case on Windows, separators, links and junctions),
 and two folders that only share a name are two projects. A task whose record names no workspace appears only in the global list, `aw ctl tasks` (see [cli.md](cli.md)).
 
-Each task shows its state, current stage and why, and what it waits for. The list refreshes by polling the task's `streamVersion`; notifications are sparse and only for tasks that need you.
+Each task shows its state, current stage and why, and what it waits for. A task whose [accepted finalization](concepts.md#recovering-an-interrupted-finalization) cannot be recovered without you is
+listed first, with the reason, and counted in "need you"; one that recovers by itself is not. The list refreshes by polling the task's `streamVersion`; notifications are sparse and only for tasks that need you.
 **Refresh** and **Tasks** also pick up the space you are in now.
 
 **Choose another folder…** (New task) opens Herdr's folder picker. A task is never started for one project from another project's space:
@@ -53,7 +54,7 @@ Spaces on other machines are not supported. A cockpit tab stays with the space i
 | Worker | Used only when execution is delegated. Required with Delegate execution. |
 | Reviewer | A fresh, independent review when required. |
 | Prover | An independent proof when required. |
-| ACCEPT | Whether the result waits for your decision. |
+| ACCEPT | Whether the result waits for your decision. A task with an approved WHAT or HOW needs it whatever is selected. |
 | Require | WHAT, HOW, REVIEW and PROVE, each on its own. The execution strategy adds and removes none of them. |
 
 The project's defaults are selected. What you change applies to this task only, and is recorded with it when it starts; later changes to the project do not move it. Each profile is shown as
@@ -128,6 +129,10 @@ nothing is recorded ([concepts.md](concepts.md#when-an-approved-what-stops-being
 
 An approval carries the exact task, gate, semantic revision, binding and content hash that the cockpit showed. If anything changed meanwhile, the controller refuses the decision and the
 cockpit refreshes. Free text is never an approval. Every button shows a pending state, waits for the controller's reply and then refreshes; nothing is shown optimistically.
+
+For a task with an approved WHAT or HOW, the ACCEPT card says [what accepting will do](concepts.md#finalization-what-accept-does-to-the-specifications) (**On ACCEPT**): which current specifications
+are created or replaced, where the change is archived, and whatever blocks it. If you accept, the controller does exactly that or refuses. Once your ACCEPT is recorded the card asks nothing again:
+until the task completes it reads **Accepted — finalizing**, or **Accepted — recovery needs you** with the file or the reason.
 
 When the agent [concluded that no project change is required](concepts.md#when-nothing-changes), the task and its ACCEPT card say **No project change required**, with the reason and the
 evidence, in place of an implementation. You accept or send it back like any result; the cockpit has no button that declares it.
@@ -211,6 +216,8 @@ The cockpit offers only the actions the controller reports as legal:
   Workflow remains blocked.** and offers **Resume workflow**.
 * **The Worker could not be started.** Make its profile usable on this machine, or [change the Worker's profile](#a-tasks-roles) if no Worker session ever started, then **Resume workflow**.
 * **Abort task** cancels a task that cannot continue, or stops one at a gate without deciding it.
+* An accepted task has no button to retry or abort. The controller finishes its finalization when it starts, and when you decide or start a task in the project; a conflict is resolved
+  [outside the cockpit](concepts.md#recovering-an-interrupted-finalization), and `aw continue <run-id>` then completes the task.
 * If the controller restarted, interrupted tasks are reconciled before it serves the cockpit. A task whose agent was waiting on a native prompt when the controller died cannot be resumed
   (that session ended with it) and offers **Abort** only.
 

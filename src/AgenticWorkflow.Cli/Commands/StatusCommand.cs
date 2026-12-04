@@ -145,7 +145,11 @@ internal sealed class StatusCommand(CliServices services)
         ReviewText.Append(text, task);
         ProofText.Append(text, task);
 
-        if (task.WorkflowState != WorkflowState.Completed)
+        if (task.AcceptedPendingCompletion is not null)
+        {
+            text.AppendLine("Completion: not reached (your ACCEPT is recorded; the controller completes the run once the accepted result is finalized)");
+        }
+        else if (task.WorkflowState != WorkflowState.Completed)
         {
             var eligibility = DirectPathCompletion.Evaluate(task);
             text.AppendLine($"Completion: not reached ({(eligibility.IsEligible ? EligibleMeaning(task.EffectiveAcceptance) : string.Join(", ", eligibility.Reasons))})");
@@ -230,7 +234,9 @@ internal sealed class StatusCommand(CliServices services)
     /// </summary>
     private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
     {
-        if (metadata is not null && new RunFinalizationReader(services, new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData))).ReadRecovery(metadata, task) is { } recovery)
+        var finalizations = new RunFinalizationReader(services, new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData)));
+
+        if (metadata is not null && await finalizations.ReadRecoveryAsync(metadata.Workspace, task, cancellationToken).ConfigureAwait(false) is { } recovery)
         {
             text.AppendLine();
             text.Append(FinalizationText.Recovery(recovery));
@@ -627,7 +633,15 @@ internal sealed class StatusCommand(CliServices services)
         // recording anything still reads RUNNING, and nothing here rewrites or infers a state from it.
         if (task.WorkflowState == WorkflowState.Running)
         {
-            if (!store.IsLive(runId))
+            if (task.AcceptedPendingCompletion is not null)
+            {
+                if (!store.IsLive(runId))
+                {
+                    text.AppendLine();
+                    text.AppendLine($"Action: 'aw continue {runId}' completes the accepted finalization. No agent is started and nothing is decided again.");
+                }
+            }
+            else if (!store.IsLive(runId))
             {
                 text.AppendLine();
                 text.AppendLine("Agent session: no aw process currently holds this run, so nothing is working on it; its process ended without recording what happened.");

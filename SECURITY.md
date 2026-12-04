@@ -35,6 +35,9 @@ AgenticWorkflow is a **local, single-user** tool. This page states what it prote
   specifications and the files of whatever was approved are refused to file tools, a turn that changed them blocks the task, also when it was interrupted and is only compared on resumption, and
   nothing relies on an approval whose files differ. A shell command can still write them; that is detected, not prevented. A task with neither stage protects nothing under `openspec/` beyond
   its scope.
+* **Current truth changes only on your ACCEPT.** The controller, never an agent, promotes accepted specifications, and only the exact result whose fingerprint your ACCEPT named. A finalization that
+  was interrupted is completed from a kept copy verified by digest; a conflict, or a missing or damaged record, stops it for you ([recovery](docs/concepts.md#recovering-an-interrupted-finalization)).
+  The kept copy and the records are local files like the rest of the state, and files are written one at a time: another program can read the specifications half-finalized.
 * **Own sessions only.** The controller ends only what it started: its own isolated Herdr core, or, when you watch a task in your Herdr app, terminals carrying its own labels on your core.
   It never starts or stops your core, and never ends or types into any other terminal.
 * **Typing to an agent decides nothing.** A shown agent is an ordinary terminal you can type into. That text reaches the agent, never the workflow: it approves nothing, and the controller still

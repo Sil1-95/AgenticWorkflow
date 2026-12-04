@@ -295,6 +295,9 @@ internal static class Help
         says now; a run whose record cannot be used is not continued (exit 4). If the interrupted turn changed current specifications or the files of an approved WHAT or HOW,
         nothing is started and the run is BLOCKED as a specification violation (exit 38). Cancel instead with 'aw abort'.
 
+        A run whose ACCEPT is recorded but whose specification finalization was interrupted has nothing to retry: continuing it completes that finalization exactly as
+        accepted, with no agent and no new decision. When it cannot be completed, the refusal names what stands in the way and nothing is guessed.
+
         """;
 
     private const string Bind = """

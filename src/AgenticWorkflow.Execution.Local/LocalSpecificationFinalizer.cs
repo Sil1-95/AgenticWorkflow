@@ -14,10 +14,11 @@ namespace AgenticWorkflow.Execution.Local;
 /// makes the journal valid. It changes nothing in the workspace.
 /// </para>
 /// <para>
-/// <see cref="PromoteAsync"/> is the only thing that changes the workspace, and the caller calls it only once the person's ACCEPT is durably recorded. It first checks every
-/// destination: one holding its accepted bytes is done, one holding its before-state is to be written, anything else is a conflict that is reported with the file's path
-/// before a single file is touched (no third-party edit is ever overwritten, and nothing is rolled back). Then each file is written next to its destination and renamed
-/// over it (an atomic replace), the change's directory is renamed to its archive location, the receipt is written in it, and the whole result is verified. Every step
+/// <see cref="PromoteAsync"/> is the only thing that changes the workspace, and the caller calls it only once the person's ACCEPT is durably recorded. It first checks the
+/// journal is the record's own and every destination: one holding its accepted bytes is done, one holding its before-state is to be written, anything else is a conflict
+/// that is reported with the file's path before a single file is touched (no third-party edit is ever overwritten, and nothing is rolled back). The kept copy of every file
+/// to be written must hold exactly the accepted bytes, also checked before anything is touched: damaged recovery material is never written into the project. Then each file
+/// is written next to its destination, flushed, and renamed over it (an atomic replace), the change's directory is renamed to its archive location, the receipt is written in it, and the whole result is verified. Every step
 /// recognizes work already done, so a promotion that was interrupted anywhere, even after it had finished, is simply repeated.
 /// </para>
 /// </summary>
@@ -41,6 +42,8 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
     private const string BeforeDirectory = "before";
     private const string AfterDirectory = "after";
     private const string TemporarySuffix = ".aw-finalizing";
+    private const string UnchangedAction = "unchanged";
+    private const int JournalVersion = 2;
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -77,11 +80,17 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
         }
     }
 
-    public Task PromoteAsync(string journalDirectory, CancellationToken cancellationToken = default)
+    public async Task PromoteAsync(PendingFinalization record, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(record);
+
+        var journalDirectory = record.JournalDirectory;
         var journal = Read(journalDirectory);
+
+        RequireSameFinalization(journal, record);
+
         var root = journal.Workspace;
-        var toWrite = new List<JournalOperation>();
+        var toWrite = new List<(JournalOperation Operation, byte[] Accepted)>();
 
         // Everything is checked before anything is written, so a conflict leaves the workspace exactly as this recovery found it.
         foreach (var operation in journal.Operations)
@@ -100,7 +109,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
                     operation.Path);
             }
 
-            toWrite.Add(operation);
+            toWrite.Add((operation, await ReadAcceptedAsync(journalDirectory, operation, cancellationToken).ConfigureAwait(false)));
         }
 
         var active = Full(root, journal.ActiveDirectory);
@@ -115,16 +124,20 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
                 journal.ArchiveDirectory);
         }
 
-        foreach (var operation in toWrite)
+        foreach (var (operation, accepted) in toWrite)
         {
             var destination = Full(root, operation.Path);
             var temporary = destination + TemporarySuffix;
 
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(Path.Combine(journalDirectory, AfterDirectory, operation.Index.ToString()), temporary, overwrite: true);
+            await WriteDurableAsync(temporary, accepted, cancellationToken).ConfigureAwait(false);
             File.Move(temporary, destination, overwrite: true);
             checkpoint?.Invoke(PromotedCheckpoint + operation.Path);
         }
+
+        // A write that a crash interrupted may have left its temporary file beside a destination that holds the accepted bytes by now.
+        foreach (var operation in journal.Operations)
+            File.Delete(Full(root, operation.Path) + TemporarySuffix);
 
         checkpoint?.Invoke(AllPromotedCheckpoint);
 
@@ -138,16 +151,15 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
 
         if (!File.Exists(receipt))
         {
-            File.WriteAllText(receipt + TemporarySuffix, Receipt(journal), new UTF8Encoding(false));
+            await WriteDurableAsync(receipt + TemporarySuffix, new UTF8Encoding(false).GetBytes(Receipt(journal)), cancellationToken).ConfigureAwait(false);
             File.Move(receipt + TemporarySuffix, receipt);
         }
 
+        File.Delete(receipt + TemporarySuffix);
         checkpoint?.Invoke(ArchivedCheckpoint);
 
         Verify(journal);
         checkpoint?.Invoke(VerifiedCheckpoint);
-
-        return Task.CompletedTask;
     }
 
     public Task DiscardAsync(string journalDirectory, CancellationToken cancellationToken = default)
@@ -176,13 +188,57 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
 
         try
         {
-            return JsonSerializer.Deserialize<Journal>(File.ReadAllText(planPath, Encoding.UTF8), Json)
-                   ?? throw new FinalizationConflictException("The record of the accepted result is unreadable, so it was left as it is.");
+            if (JsonSerializer.Deserialize<Journal>(File.ReadAllText(planPath, Encoding.UTF8), Json) is { } journal && IsWhole(journal))
+                return journal;
         }
         catch (Exception e) when (e is JsonException or FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new FinalizationConflictException($"The record of the accepted result ('{planPath}') is missing or unreadable, so it cannot be completed.");
         }
+
+        throw new FinalizationConflictException(
+            $"The record of the accepted result ('{planPath}') is missing or damaged, so nothing was written and the finalization cannot be completed. "
+            + "The accepted content is never reconstructed: restore that file, and recovery continues the next time the workspace is used.");
+    }
+
+    /// <summary>Whether the journal says everything promotion acts on, and names a write for every file it says it changes.</summary>
+    private static bool IsWhole(Journal journal)
+        => journal is { Version: JournalVersion, Workspace: not null, TaskId: not null, GateId: not null, Fingerprint: not null, ActiveDirectory: not null, ArchiveDirectory: not null, Operations: not null, Files: not null }
+           && journal.Operations.All(o => o is { Path: not null, AfterBytesDigest: not null })
+           && journal.Files.All(f => f is { Path: not null, Action: not null, Digest: not null })
+           && journal.Files.Count(f => f.Action != UnchangedAction) == journal.Operations.Count
+           && journal.Files.Where(f => f.Action != UnchangedAction).All(f => journal.Operations.Any(o => o.Path == f.Path && o.AfterBytesDigest == f.Digest));
+
+    private static void RequireSameFinalization(Journal journal, PendingFinalization record)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        if (journal.TaskId != record.RunId || journal.GateId != record.GateId || journal.Fingerprint != record.Fingerprint
+            || !string.Equals(journal.Workspace, Path.GetFullPath(record.Workspace), comparison))
+        {
+            throw new FinalizationConflictException(
+                $"The kept record of the accepted result ('{record.JournalDirectory}') belongs to another finalization than the one that was accepted, so nothing was written. "
+                + "Restore the one that was accepted, and recovery continues the next time the workspace is used.");
+        }
+    }
+
+    /// <summary>The kept copy of one accepted file, refused unless it is exactly the accepted bytes.</summary>
+    private static async Task<byte[]> ReadAcceptedAsync(string journalDirectory, JournalOperation operation, CancellationToken cancellationToken)
+    {
+        var kept = Path.Combine(journalDirectory, AfterDirectory, operation.Index.ToString());
+
+        if (File.Exists(kept))
+        {
+            var bytes = await File.ReadAllBytesAsync(kept, cancellationToken).ConfigureAwait(false);
+
+            if (SpecificationContent.Of(bytes).BytesDigest == operation.AfterBytesDigest)
+                return bytes;
+        }
+
+        throw new FinalizationConflictException(
+            $"The kept copy of the accepted content of '{operation.Path}' ('{kept}') is missing or damaged, so nothing was written. The accepted content is never "
+            + $"reconstructed: restore that copy, or put a file with exactly the accepted bytes ({operation.AfterBytesDigest}) at '{operation.Path}', and recovery "
+            + "continues the next time the workspace is used.",
+            operation.Path);
     }
 
     private static void RequireDestinations(string root, FinalizationPlan plan)
@@ -225,7 +281,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
         }
 
         var files = plan.Files.Select(f => new JournalFile(f.Path, f.Role.ToString().ToLowerInvariant(), f.Kind.ToString().ToLowerInvariant(), f.AfterBytesDigest)).ToList();
-        var journal = new Journal(2, root, taskId, gateId, plan.Fingerprint, plan.ActiveDirectory, plan.ArchiveDirectory, operations, files);
+        var journal = new Journal(JournalVersion, root, taskId, gateId, plan.Fingerprint, plan.ActiveDirectory, plan.ArchiveDirectory, operations, files);
         var temporary = Path.Combine(journalDirectory, PlanFile + ".tmp");
 
         await WriteDurableAsync(temporary, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(journal, Json)), cancellationToken).ConfigureAwait(false);

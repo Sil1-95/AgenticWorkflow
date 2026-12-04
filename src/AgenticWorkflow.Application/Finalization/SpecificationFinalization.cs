@@ -18,14 +18,17 @@ namespace AgenticWorkflow.Application.Finalization;
 /// <para>
 /// Recovery only moves forward. Without an ACCEPT in the run's history nothing in the workspace changed, so the prepared finalization is simply discarded. With one, the
 /// journal's exact accepted result is completed (what is already done is recognized), verified, and the task completed, before any other work may read the specifications.
-/// A record that says ACCEPT where the history holds none is never guessed at: recovery stops and names the run and gate.
+/// A record that says ACCEPT where the history holds none is never guessed at: recovery stops and names the run and gate. Once the history holds the COMPLETED, the
+/// accepted result was verified before it was recorded, so only the leftovers are removed: the workspace is not touched again, whatever it holds by then.
 /// </para>
 /// </summary>
+/// <param name="recovered">Told the run whose accepted finalization a recovery found or brought to COMPLETED, so the host can bring its own notes of the run up to date.</param>
 public sealed class SpecificationFinalization(
     ISpecificationFinalizer finalizer,
     IPendingFinalizationStore pending,
     Func<TaskId, string> journalDirectory,
-    Func<TaskId, CancellationToken, Task<WorkflowTaskService>> openTasks)
+    Func<TaskId, CancellationToken, Task<WorkflowTaskService>> openTasks,
+    Action<TaskId>? recovered = null)
 {
     private const int AcquireAttempts = 20;
     private static readonly TimeSpan AcquireDelay = TimeSpan.FromMilliseconds(100);
@@ -46,7 +49,7 @@ public sealed class SpecificationFinalization(
     /// </summary>
     public async Task RecoverAsync(string workspacePath, CancellationToken cancellationToken)
     {
-        if (Pending.Find(workspacePath) is null)
+        if (FindOrRefuse(workspacePath) is null)
             return;
 
         using var ownership = await AcquireAsync(workspacePath, cancellationToken).ConfigureAwait(false);
@@ -75,6 +78,28 @@ public sealed class SpecificationFinalization(
 
         return ownership;
     }
+
+    /// <summary>
+    /// Completes the finalization of a task whose ACCEPT is recorded and that is not completed yet. Refuses, saying why, when it cannot: nothing the person accepted is ever
+    /// reconstructed, so a task whose workspace record is gone stays accepted and not completed.
+    /// </summary>
+    public async Task CompleteAcceptedAsync(WorkflowTaskService tasks, TaskId taskId, string workspacePath, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+
+        await RecoverAsync(workspacePath, cancellationToken).ConfigureAwait(false);
+
+        var task = (await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false)).Task;
+
+        if (task.WorkflowState != WorkflowState.Completed)
+            throw new GateRefusedException(GateRefusal.FinalizationBlocked, MissingRecord(JournalDirectory(taskId)));
+    }
+
+    /// <summary>What is said of an accepted task that has no workspace record: it cannot be completed, and what it was to become is not guessed.</summary>
+    public static string MissingRecord(string journalDirectory)
+        => "Your ACCEPT is recorded, but the workspace record of its finalization is missing, so the finalization cannot be completed and nothing is guessed. "
+           + "The current specification files may be only partly finalized: compare them with the accepted change before relying on them. "
+           + $"Whatever was kept of the accepted result is at '{journalDirectory}'.";
 
     /// <summary>
     /// The finalization of an accepted task, in the order the type's summary gives. Called with the workspace's ownership held (<see cref="EnterAsync"/>). The person's ACCEPT
@@ -207,7 +232,7 @@ public sealed class SpecificationFinalization(
     {
         try
         {
-            await Finalizer.PromoteAsync(record.JournalDirectory, cancellationToken).ConfigureAwait(false);
+            await Finalizer.PromoteAsync(record, cancellationToken).ConfigureAwait(false);
         }
         catch (FinalizationConflictException e)
         {
@@ -239,62 +264,98 @@ public sealed class SpecificationFinalization(
 
     private async Task RecoverOwnedAsync(string workspacePath, CancellationToken cancellationToken)
     {
-        PendingFinalization? record;
-
-        try
-        {
-            record = Pending.Find(workspacePath);
-        }
-        catch (FinalizationConflictException e)
-        {
-            throw new GateRefusedException(GateRefusal.FinalizationBlocked, $"{e.Message} The specification files are not authoritative until it is resolved.");
-        }
-
-        if (record is null)
+        if (FindOrRefuse(workspacePath) is not { } record)
             return;
 
         var taskId = new TaskId(Guid.Parse(record.RunId));
         var gateId = new GateId(Guid.Parse(record.GateId));
-        var tasks = await OpenAsync(record, taskId, cancellationToken).ConfigureAwait(false);
-        var task = (await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false)).Task;
+        var (tasks, task) = await OpenAsync(record, taskId, cancellationToken).ConfigureAwait(false);
 
         // The run's history is the authority on whether the person accepted. The record only says what to finish.
-        var accepted = task.DecisionFor(gateId) is { Action: GateAction.Accept };
-        var completed = accepted && task.WorkflowState == WorkflowState.Completed;
-
-        if (!accepted)
+        if (task.DecisionFor(gateId) is not { Action: GateAction.Accept })
         {
             if (record.Accepted)
                 throw Blocked(record, new FinalizationConflictException($"the workspace record says gate {gateId} was accepted, but the history of run {taskId} holds no such acceptance"));
 
             // No ACCEPT was ever recorded, so nothing in the workspace was promoted: the prepared result is not the project's truth and is simply forgotten.
-            await ForgetAsync(record, cancellationToken).ConfigureAwait(false);
+            await DiscardUnacceptedAsync(record, cancellationToken).ConfigureAwait(false);
 
             return;
         }
 
-        if (await Finalizer.HasJournalAsync(record.JournalDirectory, cancellationToken).ConfigureAwait(false))
-            await PromoteAsync(record, cancellationToken).ConfigureAwait(false);
-        else if (!completed)
-            throw Blocked(record, new FinalizationConflictException("the record of the accepted result is missing, so the finalization cannot be completed"));
+        // COMPLETED is recorded only over a verified result, so a completed run leaves nothing to promote: its journal and record are leftovers, however damaged, and the
+        // workspace may have moved on since.
+        if (task.WorkflowState != WorkflowState.Completed)
+        {
+            if (!await Finalizer.HasJournalAsync(record.JournalDirectory, cancellationToken).ConfigureAwait(false))
+            {
+                throw Blocked(record, new FinalizationConflictException(
+                    $"the record of the accepted result ('{record.JournalDirectory}') is missing, so the finalization cannot be completed. The accepted content is never "
+                    + "reconstructed: restore that directory, and recovery continues the next time the workspace is used"));
+            }
 
-        if (!completed)
+            await PromoteAsync(record, cancellationToken).ConfigureAwait(false);
             await RecordCompletionAsync(tasks, taskId, cancellationToken).ConfigureAwait(false);
+        }
+
+        recovered?.Invoke(taskId);
 
         await TryCleanUpAsync(record, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<WorkflowTaskService> OpenAsync(PendingFinalization record, TaskId taskId, CancellationToken cancellationToken)
+    /// <summary>The workspace's record, if it has one. A record that cannot be used refuses the work: nothing is discarded or completed from it.</summary>
+    private PendingFinalization? FindOrRefuse(string workspacePath)
     {
         try
         {
-            return await openTasks(taskId, cancellationToken).ConfigureAwait(false);
+            return Pending.Find(workspacePath);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (FinalizationConflictException e)
+        {
+            throw new GateRefusedException(GateRefusal.FinalizationBlocked, $"{e.Message} The specification files are not authoritative until it is resolved.");
+        }
+    }
+
+    private async Task DiscardUnacceptedAsync(PendingFinalization record, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ForgetAsync(record, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new GateRefusedException(
                 GateRefusal.FinalizationBlocked,
-                $"{SpecificationAuthorityUnavailableException.Describe(record.RunId, null, null)} Its run could not be opened ({e.Message}).");
+                $"A finalization that was never accepted could not be discarded ({e.Message}). Nothing was promoted; it is discarded the next time the workspace is used.");
+        }
+    }
+
+    /// <summary>
+    /// Forgets what was prepared for a task whose open gate was just decided without accepting it: it can never be accepted. Only a leftover, so failing to remove it
+    /// changes nothing.
+    /// </summary>
+    public async Task TryDiscardPreparedAsync(TaskId taskId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Finalizer.DiscardAsync(JournalDirectory(taskId), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private async Task<(WorkflowTaskService Tasks, WorkflowTask Task)> OpenAsync(PendingFinalization record, TaskId taskId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tasks = await openTasks(taskId, cancellationToken).ConfigureAwait(false);
+
+            return (tasks, (await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false)).Task);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw Blocked(record, new FinalizationConflictException($"run {taskId}, whose history decides whether the finalization is completed or discarded, could not be read ({e.Message})"));
         }
     }
 

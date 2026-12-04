@@ -70,7 +70,7 @@ export function decisionPanel(task) {
       panel.actions = [action("abort", "Abort task", (t) => abortRequest(t), "danger", pending)];
   }
   // While a finalization of the workspace is interrupted its files are not authoritative: the decision says so first, whatever it is about.
-  const recovery = recoveryText(recoveryOf(task));
+  const recovery = recoveryOf(task)?.completed ? null : recoveryText(recoveryOf(task));
   if (recovery) {
     // The files cannot be read until then, which is all those two sections would say again.
     panel.content = panel.content.filter((c) => !/(^|: )Project files$|^Warning: approved files$/.test(c.heading));
