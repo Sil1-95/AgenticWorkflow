@@ -6,9 +6,9 @@
 // Nothing here is new workflow state. Every line is taken from the controller's read model as it is (states, currentness, requirements, blocks); this module only chooses words
 // and groups them. No fact is read back from a rendered text, and no sentence is written for an agent.
 
-import { recoveryOf, unfinishedRecoveryOf } from "./finalization.js";
+import { endedUnpromoted, recoveryOf, unfinishedRecoveryOf } from "./finalization.js";
 import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf, pendingLabel, stageSentence, wasAccepted } from "./model.js";
-import { approvedGate, fileRole, filesOf, specificationOf } from "./specification.js";
+import { approvedFileRole, approvedGate, fileRole, filesOf, promotedFiles, specificationOf } from "./specification.js";
 import { ago, blockKindText, blockText, folderName, oneLine, roleLabel, shortFingerprint, stageLabel } from "./text.js";
 
 export const TABS = [
@@ -162,6 +162,35 @@ const comparisonOf = (task, gate) => {
 /** What an approval that stands is called: while a finalization is unfinished it binds, but no file on disk is said to be authoritative. */
 const approvedText = (task) => (unfinishedRecoveryOf(task) ? "Approved — still binding" : "Approved — authoritative now");
 
+/** Whether the task's approved files were promoted into the current specifications: it is completed by the person's ACCEPT, which finalizes them. */
+const isFinalized = (task) => task.state === "completed" && wasAccepted(task);
+
+/**
+ * How an approval that stands lists its files. Once the task is over, the files as approved are provenance, kept apart as `approvedFiles` under `approvedHeading` and
+ * read on demand from the task's preserved copies: `files` are then only the current ones a finalization promoted the approval into, and none where the task ended
+ * without ACCEPT.
+ */
+function approvedFilesOf(task, gate) {
+  const spec = specificationOf(gate);
+  const finalized = isFinalized(task);
+  if (!finalized && !endedUnpromoted(task)) return { files: filesList(task, gate[gate.type]), spec };
+  return {
+    files: finalized ? promotedFiles(task, gate) : [],
+    approvedFiles: (gate[gate.type].artifacts ?? []).map((a) => ({ path: a.path, role: approvedFileRole(a.role) })),
+    approvedHeading: finalized ? APPROVED_FILES_HEADING : UNPROMOTED_FILES_HEADING,
+    spec: spec && { ...spec, noun: `approved ${spec.noun}` },
+  };
+}
+
+/** The standing of an approval that was not superseded: authority while the task lives or once it is promoted, only history where it never will be. */
+function standingApproval(task) {
+  if (endedUnpromoted(task)) return { standing: "historical", text: "Approved — not promoted", tone: "muted" };
+  return { standing: "current", text: approvedText(task), tone: "good" };
+}
+
+/** What an approval is where the files it was given for no longer bear it out, or where it was superseded. */
+const STALE_APPROVAL = { standing: "stale", text: "Approved — stale", tone: "attention" };
+
 /**
  * The file-backed WHAT and HOW: each one's authoritative identity, its files and whether it stands. `standing` is one of current, pending, stale, historical or required.
  * A stage the task neither requires nor has proposed is not listed.
@@ -176,21 +205,19 @@ export function artifactsOf(task) {
     const open = gates.find((g) => g.status === "open" && g[stage]);
     const invalidated = [...gates].reverse().find((g) => g.status === "invalidated" && g[stage]);
     const asking = open && task.pendingRequest?.gateId === open.id;
-    const base = { stage, name, gate: null, files: [], summary: null, spec: null, note: null };
+    const base = { stage, name, gate: null, files: [], approvedFiles: [], approvedHeading: null, summary: null, spec: null, note: null };
 
     if (approved) {
-      const compared = comparisonOf(task, approved);
+      // The project's files say nothing about an approval that was never promoted into them.
+      const compared = endedUnpromoted(task) ? null : comparisonOf(task, approved);
       const drift = compared && compared.status !== "current" ? compared : null;
-      const stale = approved.isCurrent === false || !!drift;
+      const stale = !endedUnpromoted(task) && (approved.isCurrent === false || !!drift);
       out.push({
         ...base,
         gate: approved,
-        standing: stale ? "stale" : "current",
-        text: stale ? "Approved — stale" : approvedText(task),
-        tone: stale ? "attention" : "good",
-        files: filesList(task, approved[stage]),
+        ...(stale ? STALE_APPROVAL : standingApproval(task)),
+        ...approvedFilesOf(task, approved),
         summary: approved[stage].summary,
-        spec: specificationOf(approved),
         note: drift ? (drift.status === "drifted" ? "The project's files changed after the approval." : "The project's files cannot be checked against the approval.") : open ? `A newer ${name} is proposed${asking ? " and awaits your decision" : ""}.` : null,
       });
     } else if (open) {
@@ -205,6 +232,26 @@ export function artifactsOf(task) {
 }
 
 const filesList = (task, proposal) => (proposal?.artifacts ?? []).map((a) => ({ path: a.path, role: fileRole(task, a.role) }));
+
+/** The most files of one list the summary of a WHAT or HOW names; the rest are counted. */
+const FILES_SHOWN = 3;
+
+function listed(files) {
+  const lines = files.slice(0, FILES_SHOWN).map((f) => `${f.path} — ${f.role}`);
+  const more = files.length - lines.length;
+  return more > 0 ? [...lines, `and ${more} more file${more === 1 ? "" : "s"}`] : lines;
+}
+
+export const APPROVED_FILES_HEADING = "As approved (provenance; the change has since been archived):";
+
+export const UNPROMOTED_FILES_HEADING = "As approved (provenance; the task ended without ACCEPT, so nothing was promoted):";
+
+/** The lines that name the files of one entry of `artifactsOf`: what stands now, then, apart and said to be so, what was approved. */
+export function fileLines({ files, approvedFiles = [], approvedHeading }) {
+  if (!approvedFiles.length) return listed(files);
+  const nonePromoted = approvedHeading === APPROVED_FILES_HEADING ? ["No specification file was promoted from this approval."] : [];
+  return [...(files.length ? listed(files) : nonePromoted), approvedHeading, ...listed(approvedFiles)];
+}
 
 // ---- why is the workflow here --------------------------------------------------------------------------------------------------
 
@@ -400,7 +447,7 @@ export function historyOf(task) {
     }
     add({ id: `gate-${g.id}-opened`, kind: "gate", title: g.type === "accept" ? "The result was ready for ACCEPT" : `${name} proposed`, detail: oneLine(proposal?.summary, 200) || null, at: g.openedAt, standing: g.status === "open" ? "pending" : "historical" });
     const decision = g.decision;
-    if (g.status === "approved" || g.status === "accepted") add({ id: `gate-${g.id}-decided`, kind: "gate", title: g.type === "accept" ? "You accepted the result" : `${name} approved`, at: decision?.decidedAt ?? g.openedAt, standing: stale ? "stale" : g.isCurrent ? "current" : "historical", tone: "good" });
+    if (g.status === "approved" || g.status === "accepted") add({ id: `gate-${g.id}-decided`, kind: "gate", title: g.type === "accept" ? "You accepted the result" : `${name} approved`, at: decision?.decidedAt ?? g.openedAt, standing: endedUnpromoted(task) ? "historical" : stale ? "stale" : g.isCurrent ? "current" : "historical", tone: "good" });
     else if (g.status === "changes_requested") add({ id: `gate-${g.id}-decided`, kind: "gate", title: `You requested changes to the ${name}`, detail: oneLine(decision?.feedback, 200) || null, at: decision?.decidedAt ?? g.openedAt });
     else if (g.status === "cancelled") add({ id: `gate-${g.id}-decided`, kind: "gate", title: `The ${name} proposal was withdrawn`, at: decision?.decidedAt ?? g.openedAt });
     else if (g.status === "invalidated") {

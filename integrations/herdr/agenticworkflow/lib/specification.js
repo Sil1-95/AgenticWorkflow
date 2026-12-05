@@ -101,6 +101,33 @@ export function answerProblem(task) {
   return null;
 }
 
+/** The file of a change that each stage promotes into the capability's current one on ACCEPT. */
+const PROMOTED = {
+  what: { proposed: "change_what", file: "spec.md", current: "current_what" },
+  how: { proposed: "change_how", file: "design.md", current: "current_how" },
+};
+
+/** The same files as a recovery leaves them to be called: where an approval of `task` was promoted, which nothing may call current while one is unfinished. */
+const PROMOTED_ROLES = { current_what: "promoted specification", current_how: "promoted design" };
+
+/** What a file as approved is once the approval is finalized: the current files it was made against are only its basis by then. */
+export const approvedFileRole = (role) => BASIS_ROLES[role] ?? ROLES[role] ?? String(role ?? "").replace(/_/g, " ");
+
+/**
+ * Where an accepted and finalized `gate` of `task` was promoted: for each capability file of its change, the file of the same capability under the current
+ * specifications, as `{path, role}`. The gate keeps naming what was approved, where it was approved; the change has since been archived. A file that belongs to no
+ * capability, or that the approval only rested on, was promoted nowhere.
+ */
+export function promotedFiles(task, gate) {
+  const proposal = gate?.[gate.type];
+  if (!proposal) return [];
+  const { proposed, file, current } = PROMOTED[gate.type];
+  const changed = `${proposal.root}/changes/${proposal.change}/specs/`;
+  return (proposal.artifacts ?? [])
+    .filter((a) => a.role === proposed && a.path.startsWith(changed) && a.path.endsWith(`/${file}`))
+    .map((a) => ({ path: `${proposal.root}/specs/${a.path.slice(changed.length)}`, role: (unfinishedRecoveryOf(task) ? PROMOTED_ROLES : ROLES)[current] }));
+}
+
 /** The latest gate of a stage whose approval still stands. */
 export const approvedGate = (task, stage = "what") => [...(task?.gates ?? [])].reverse().find((g) => g.type === stage && g.status === "approved" && g[stage]) ?? null;
 

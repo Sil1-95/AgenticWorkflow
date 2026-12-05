@@ -462,7 +462,8 @@ public sealed record HumanRequestView
 
     /// <summary>
     /// The decisions that are legal at the workflow level now. A decision can still be refused when it is made for a reason that is not workflow state (a process
-    /// still holds the run; the working tree no longer matches what was verified): see <see cref="TaskReadModel.Operational"/>.
+    /// still holds the run; the working tree no longer matches what was verified): see <see cref="TaskReadModel.Operational"/>, whose
+    /// <see cref="OperationalView.UnavailableActions"/> names the blockers the host knows of.
     /// </summary>
     public required IReadOnlyList<HumanAction> AllowedActions { get; init; }
 }

@@ -13,7 +13,7 @@ import { randomUUID } from "crypto";
 import { AwClient, explain, KIND } from "./lib/aw.js";
 import { rowsOf, needsYou, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
 import { NOT_AUTHORITATIVE_TEXT, authorityNoticeOf, authorityTitleOf, blockedRecoveryOf, recordedOutcome, recoveryLine, recoveryNotice } from "./lib/finalization.js";
-import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
+import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, fileLines, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
 import { CONTEXT_PARTS, newContext, pageSections, readContextPage, readLabel, staleContext } from "./lib/task-context.js";
@@ -1216,8 +1216,7 @@ export default class Cockpit extends View {
     for (const a of artifactsOf(task)) {
       const row = v_flex().id(`authority-${a.stage}`).w_full().gap(2).child(h_flex().gap(8).items_center().flex_wrap().child(div().w(96).flex_none().text_size(12.5).font_medium().child(a.name)).child(chip(a.text, a.tone)));
       if (a.summary) row.child(div().pl(104).text_size(12).whitespace_normal().child(oneLine(a.summary, 200)));
-      for (const f of a.files.slice(0, 3)) row.child(div().pl(104).text_size(11).text_color(t.dim).whitespace_normal().child(`${f.path} — ${f.role}`));
-      if (a.files.length > 3) row.child(div().pl(104).text_size(11).text_color(t.dim).child(`and ${a.files.length - 3} more file${a.files.length - 3 === 1 ? "" : "s"}`));
+      for (const line of fileLines(a)) row.child(div().pl(104).text_size(11).text_color(t.dim).whitespace_normal().child(line));
       if (a.note) row.child(div().pl(104).child(notice(a.note, "attention")));
       kids.push(row);
       // The decision card already offers the files of the proposal it is about.

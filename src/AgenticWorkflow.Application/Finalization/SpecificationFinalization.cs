@@ -441,8 +441,8 @@ public sealed class SpecificationFinalization(
             if (!await Finalizer.HasJournalAsync(record.JournalDirectory, cancellationToken).ConfigureAwait(false))
             {
                 throw Blocked(record, new FinalizationConflictException(
-                    $"the record of the accepted result ('{record.JournalDirectory}') is missing, so the finalization cannot be completed. Restore that directory, and "
-                    + $"recovery continues the next time the workspace is used. {UnrestorableGuidance}"));
+                    $"the record of the accepted result ('{record.JournalDirectory}') is missing, so the finalization cannot be completed. Restore that directory "
+                    + $"before recovery can resume. {UnrestorableGuidance}"));
             }
 
             if (await TryPromoteAsync(record, cancellationToken).ConfigureAwait(false) is { } stopped)

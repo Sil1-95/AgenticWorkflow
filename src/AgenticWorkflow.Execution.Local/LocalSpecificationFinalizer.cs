@@ -105,7 +105,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
                 throw new FinalizationConflictException(
                     $"'{operation.Path}' holds neither the accepted specification nor the one it replaces, so it was left as it is and recovery stopped. "
                     + $"The accepted content is kept at '{Path.Combine(journalDirectory, AfterDirectory, operation.Index.ToString())}'. "
-                    + "Put the accepted content (or the original) back, or remove your change, and recovery continues the next time the workspace is used.",
+                    + "Repair is required before recovery can resume: put the accepted content (or the original) back, or remove your change.",
                     operation.Path);
             }
 
@@ -197,7 +197,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
 
         throw new FinalizationConflictException(
             $"The record of the accepted result ('{planPath}') is missing or damaged, so nothing was written and the finalization cannot be completed. "
-            + $"Restore or repair that file, and recovery continues the next time the workspace is used. {SpecificationFinalization.UnrestorableGuidance}");
+            + $"Restore or repair that file before recovery can resume. {SpecificationFinalization.UnrestorableGuidance}");
     }
 
     /// <summary>Whether the journal says everything promotion acts on, and names a write for every file it says it changes.</summary>
@@ -217,7 +217,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
         {
             throw new FinalizationConflictException(
                 $"The kept record of the accepted result ('{record.JournalDirectory}') belongs to another finalization than the one that was accepted, so nothing was written. "
-                + $"Restore the one that was accepted, and recovery continues the next time the workspace is used. {SpecificationFinalization.UnrestorableGuidance}");
+                + $"Restore the one that was accepted before recovery can resume. {SpecificationFinalization.UnrestorableGuidance}");
         }
     }
 
@@ -236,7 +236,7 @@ public sealed class LocalSpecificationFinalizer(Action<string>? checkpoint = nul
 
         throw new FinalizationConflictException(
             $"The kept copy of the accepted content of '{operation.Path}' ('{kept}') is missing or damaged, so nothing was written. Restore that copy, or put a file "
-            + $"with exactly the accepted bytes ({operation.AfterBytesDigest}) at '{operation.Path}', and recovery continues the next time the workspace is used. "
+            + $"with exactly the accepted bytes ({operation.AfterBytesDigest}) at '{operation.Path}', before recovery can resume. "
             + SpecificationFinalization.UnrestorableGuidance,
             operation.Path);
     }

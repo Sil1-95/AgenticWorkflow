@@ -1,6 +1,7 @@
 using System.Text;
 using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.ReadModel;
+using AgenticWorkflow.Cli.State;
 
 namespace AgenticWorkflow.Cli.Reporting;
 
@@ -79,6 +80,10 @@ internal static class FinalizationText
         {
             text.AppendLine($"{indent}Automatic recovery stopped and needs you: {view.Conflict}");
             text.AppendLine($"{indent}Automatic retries have stopped.");
+
+            // A record that cannot be read names no run to continue.
+            if (view.Owner != RunFinalizationReader.UnknownOwner)
+                text.AppendLine($"{indent}Repair is required. After the repair, 'aw continue {view.Owner}' or another recovery trigger resumes recovery.");
 
             if (view.ConflictPath is not null)
                 text.AppendLine($"{indent}Conflicting file: {view.ConflictPath}");

@@ -644,7 +644,9 @@ public sealed partial class FinalizationCliTests
         Assert.True((await StatusJsonAsync(harness, runId)).GetProperty("operational").GetProperty("finalizationRecovery").GetProperty("needsPerson").GetBoolean());
         var status = await StatusAsync(harness, runId);
         Assert.Contains("Automatic retries have stopped.", status);
-        Assert.Contains($"aw continue {runId}", status);
+        Assert.Contains($"Repair is required. After the repair, 'aw continue {runId}' or another recovery trigger resumes recovery.", status);
+        Assert.Contains("Repair is required before recovery can resume", status);
+        Assert.DoesNotContain("next time the workspace is used", status);
         await AssertAcceptedNotCompletedAsync(harness, runId, gate);
 
         // repairing it is the person's, and so is saying that it is done

@@ -24,7 +24,8 @@ internal static class ProposalReviewText
             {
                 text.AppendLine($"{indent}  {Format.Printable(section.Heading)}{(section.Path.Length == 0 ? string.Empty : $": {Format.Printable(section.Path)}")}");
 
-                foreach (var line in section.Body.Split('\n').Where(l => l.Length > 0))
+                // A CRLF is a line break like any other here; a carriage return left on its own is still shown as the control character it is.
+                foreach (var line in section.Body.Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0))
                     text.AppendLine($"{indent}    {Format.Printable(line)}");
             }
         }

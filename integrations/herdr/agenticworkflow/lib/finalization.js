@@ -109,8 +109,14 @@ export const NOT_AUTHORITATIVE_TEXT = "Current specification files are not autho
 /** A recovery the controller finishes by itself is stated quietly; one that stopped asks for attention. */
 const recoveryTone = (recovery) => (recovery.needsPerson ? "attention" : "muted");
 
-/** The heading over what the task rests on: while a finalization is unfinished the specification files are not authoritative, so what is listed is only called binding. */
-export const authorityTitleOf = (task) => (unfinishedRecoveryOf(task) ? "Binding now" : "Authoritative now");
+/** Whether the task ended without the ACCEPT that promotes: what was approved in it was given and stays on record, but never became the project's. */
+export const endedUnpromoted = (task) => task?.state === "cancelled" || task?.state === "failed";
+
+/**
+ * The heading over what the task rests on. A task that ended without ACCEPT makes nothing authoritative. While a finalization is unfinished the specification files are
+ * not authoritative either, so what is listed is only called binding.
+ */
+export const authorityTitleOf = (task) => (endedUnpromoted(task) ? "As the task ended" : unfinishedRecoveryOf(task) ? "Binding now" : "Authoritative now");
 
 /** What stands beside what is authoritative now while a recovery is unfinished, or null: the current specification files are not it. */
 export function authorityNoticeOf(task) {

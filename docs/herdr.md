@@ -179,6 +179,10 @@ own state, worded for a person, and every action is the button it always was.
   here?** lists the facts that produced the position (for example *WHAT approved*, *Implementation authorized*, *Verification passed*, *Awaiting your approval for the HOW*), taken from the read
   model, not written by an agent. **Authoritative now** shows the approved WHAT and HOW with their files and whether each is current, stale (its files changed, or the approval no longer
   applies) or only proposed, with **Read the specification files** or **Read the design files** to open them, then the implementation and the Verification, Review and Proof summaries.
+  Once you have accepted a task and it is completed, the files listed there are the current ones its approval was promoted into, under `openspec/specs/`. What was approved, whose change is
+  archived by then, is listed apart as provenance, and **Read the approved specification files** or **Read the approved design files** opens it.
+  A cancelled task's card is titled **As the task ended**: what you approved in it reads **Approved — not promoted**, since nothing became the project's without your ACCEPT, and its files
+  are listed and readable as provenance only.
   While a specification finalization is unfinished, whether it recovers by itself or is blocked, the card is titled **Binding now**: what you approved reads **Approved — still binding**,
   files that cannot be read until then make no approval stale, and no file on disk is called authoritative or the current design. A recovery the controller finishes by itself is stated
   quietly. An approval that was superseded, or whose files were read and differ, is still stale.

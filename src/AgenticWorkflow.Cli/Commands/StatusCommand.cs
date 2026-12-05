@@ -170,7 +170,7 @@ internal sealed class StatusCommand(CliServices services)
 
         var refused = RefusesOperations(task, recovery);
 
-        await AppendGateAsync(text, runId, task, metadata, refused, cancellationToken).ConfigureAwait(false);
+        await AppendGateAsync(text, runId, task, metadata, recovery, refused, cancellationToken).ConfigureAwait(false);
 
         var recoverable = RecoverableContinuation.Find(task);
 
@@ -290,10 +290,14 @@ internal sealed class StatusCommand(CliServices services)
     /// actions that decide it) and the history of gates already decided. Whether the working tree still matches the verified state is the one fact read from
     /// outside the stream, and it is only informational here: <c>aw accept</c> checks it again at the moment of the decision.
     /// </summary>
-    private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, bool refused, CancellationToken cancellationToken)
+    private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, FinalizationRecoveryView? recovery, bool refused, CancellationToken cancellationToken)
     {
         if (task.PendingGate is { Type: GateType.Clarify } question)
-            AppendQuestion(text, runId, task, question, refused);
+        {
+            var blocker = await AnswerAvailability.FindStaleApprovalAsync(services.SpecificationDocuments, task, metadata?.Workspace, recovery, cancellationToken).ConfigureAwait(false);
+
+            AppendQuestion(text, runId, task, question, blocker, refused);
+        }
         else if (task.PendingGate is { Type: GateType.What } proposal)
             AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false), refused);
         else if (task.PendingGate is { Type: GateType.How } how)
@@ -483,7 +487,7 @@ internal sealed class StatusCommand(CliServices services)
     /// The open CLARIFY question, entirely from the replayed stream: what is asked, why it matters, the semantic revision it was asked under, whether it is
     /// still current, and the two actions. It needs no agent session and no <c>hc attach</c>: the answer is given with a command.
     /// </summary>
-    private static void AppendQuestion(StringBuilder text, TaskId runId, WorkflowTask task, Gate question, bool refused)
+    private static void AppendQuestion(StringBuilder text, TaskId runId, WorkflowTask task, Gate question, StaleApproval? blocker, bool refused)
     {
         var asked = question.Clarification!;
         var semantic = task.SemanticRevisions.First(r => r.Id == question.SemanticRevisionId);
@@ -508,10 +512,16 @@ internal sealed class StatusCommand(CliServices services)
 
         text.AppendLine("Actions:");
 
-        if (task.IsCurrent(question))
+        if (task.IsCurrent(question) && blocker is null)
             text.AppendLine($"  aw answer {runId} --question {question.Id} --text \"<your answer>\"");
 
         text.AppendLine($"  aw abort {runId}");
+
+        if (task.IsCurrent(question) && blocker is not null)
+        {
+            text.AppendLine($"  'aw answer' is not available: the {AnswerAvailability.DescribeStale(blocker)}");
+            text.AppendLine($"  {AnswerAvailability.StaleRemedy}");
+        }
     }
 
     private async Task<string> DescribeWorkspaceAsync(RunMetadata? metadata, ImplementationRevision reviewed, VerificationOutcome outcome, CancellationToken cancellationToken)

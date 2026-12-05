@@ -5,13 +5,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { decisionPanel } from "../lib/controls.js";
+import { authorityTitleOf } from "../lib/finalization.js";
 import { movedBackNotices } from "../lib/model.js";
 import { CONTEXT_PARTS, newContext, readContextPage, readLabel } from "../lib/task-context.js";
 import {
   DEFAULT_TAB,
   HISTORY_PAGE,
   TABS,
+  APPROVED_FILES_HEADING,
+  UNPROMOTED_FILES_HEADING,
   artifactsOf,
+  fileLines,
   assignmentOf,
   assuranceOf,
   attentionOf,
@@ -443,4 +447,130 @@ test("Current is the first view and the decision comes before anything else on i
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "attention first, then why, then what is authoritative, then findings");
   // On Work and History a waiting decision is pointed at, not buried.
   assert.match(main, /attention && this\.tab !== "current"/);
+});
+
+// ---- once accepted and finalized -------------------------------------------------------------------------------------------------
+
+/** A task with an approved WHAT and HOW, completed by the person's ACCEPT. */
+function completedTask(overrides = {}) {
+  const approvedHow = { ...howTask().gates[1], status: "approved", decision: null, isCurrent: true, staleReasons: [] };
+  return howTask({
+    state: "completed",
+    stage: "completion",
+    stageReason: "completed",
+    pendingRequest: null,
+    gates: [approvedWhatGate(), approvedHow],
+    completion: { accept: "accepted", acceptGateId: GATE, isEligible: false, blockingReasons: [] },
+    operational: { ...howTask().operational, whatFiles: null, howFiles: null },
+    ...overrides,
+  });
+}
+
+test("a completed WHAT and HOW name the current files they were promoted into as authoritative now", () => {
+  const done = completedTask();
+  const [what, how] = artifactsOf(done);
+
+  assert.equal(authorityTitleOf(done), "Authoritative now");
+  assert.deepEqual([what.text, how.text], ["Approved — authoritative now", "Approved — authoritative now"]);
+  assert.deepEqual(what.files, [{ path: "openspec/specs/uploader/spec.md", role: "current specification" }]);
+  assert.deepEqual(how.files, [{ path: "openspec/specs/uploader/design.md", role: "current design" }]);
+});
+
+test("what was approved stays available apart, as provenance, with the paths it was approved under", () => {
+  const done = completedTask();
+  const before = JSON.stringify(done);
+  const [what, how] = artifactsOf(done);
+
+  assert.deepEqual(what.approvedFiles.map((f) => f.path), WHAT.artifacts.map((a) => a.path));
+  assert.deepEqual(how.approvedFiles, [
+    { path: "openspec/changes/aw-1/specs/uploader/design.md", role: "change design" },
+    { path: "openspec/specs/uploader/design.md", role: "design basis" },
+  ]);
+  assert.deepEqual([what.spec.noun, how.spec.noun], ["approved specification files", "approved design files"]);
+  assert.deepEqual(what.spec.paths, WHAT.artifacts.map((a) => a.path), "they are read under the identity the gate bound");
+  assert.equal(JSON.stringify(done), before, "no gate or artifact identity is rewritten");
+
+  const lines = fileLines(what);
+  const apart = lines.indexOf(APPROVED_FILES_HEADING);
+  assert.deepEqual(lines.slice(0, apart), ["openspec/specs/uploader/spec.md — current specification"]);
+  assert.ok(lines.slice(apart + 1).some((l) => l.startsWith("openspec/changes/aw-1/")));
+  assert.ok(historyOf(done).some((e) => e.title === "WHAT approved") && historyOf(done).some((e) => e.title === "HOW approved"));
+});
+
+test("only what the change proposed for a capability is called promoted: not what it rested on, nor a design that names no capability", () => {
+  const rests = { ...HOW, artifacts: [...HOW.artifacts, { path: "openspec/specs/network/design.md", role: "current_how", textDigest: "text-sha256:n", bytesDigest: "sha256:n" }] };
+  const done = completedTask();
+  const [, how] = artifactsOf({ ...done, gates: [done.gates[0], { ...done.gates[1], how: rests }] });
+  assert.deepEqual(how.files.map((f) => f.path), ["openspec/specs/uploader/design.md"]);
+
+  const generic = { ...HOW, artifacts: [{ path: "openspec/changes/aw-1/design.md", role: "change_how", textDigest: "text-sha256:g", bytesDigest: "sha256:g" }] };
+  const [, old] = artifactsOf({ ...done, gates: [done.gates[0], { ...done.gates[1], how: generic }] });
+  assert.deepEqual(old.files, []);
+  assert.equal(fileLines(old)[0], "No specification file was promoted from this approval.");
+});
+
+test("a task that is still going lists what was approved where it was approved", () => {
+  const running = completedTask({ state: "running", stage: "implement", completion: { accept: "not_ready", acceptGateId: null, isEligible: false, blockingReasons: [] } });
+
+  const [what] = artifactsOf(running);
+
+  assert.equal(what.text, "Approved — authoritative now");
+  assert.deepEqual(what.files.map((f) => f.path), WHAT.artifacts.map((a) => a.path));
+  assert.deepEqual(what.approvedFiles, []);
+  assert.ok(!fileLines(what).includes(APPROVED_FILES_HEADING));
+});
+
+// ---- ended without ACCEPT ---------------------------------------------------------------------------------------------------------
+
+const cancelled = (gates, overrides = {}) => completedTask({ state: "cancelled", stage: "completion", stageReason: "cancelled", gates, completion: { accept: "not_accepted", acceptGateId: null, isEligible: null, blockingReasons: [] }, ...overrides });
+const approvedHowGate = () => completedTask().gates[1];
+
+for (const [name, gates, stage, proposal] of [
+  ["WHAT", () => [approvedWhatGate()], 0, WHAT],
+  ["HOW", () => [approvedWhatGate(), approvedHowGate()], 1, HOW],
+]) {
+  test(`a cancelled task keeps its approved ${name} as provenance that was not promoted and is no authority`, () => {
+    const ended = cancelled(gates());
+    const before = JSON.stringify(ended);
+    const entry = artifactsOf(ended)[stage];
+
+    assert.equal(authorityTitleOf(ended), "As the task ended");
+    assert.deepEqual([entry.text, entry.standing, entry.tone], ["Approved — not promoted", "historical", "muted"]);
+    assert.deepEqual(entry.files, [], "nothing is current, and no promotion is invented");
+    assert.deepEqual(entry.approvedFiles.map((f) => f.path), proposal.artifacts.map((a) => a.path));
+    assert.deepEqual(entry.spec.paths, proposal.artifacts.map((a) => a.path), "the exact approved files stay readable");
+    assert.equal(entry.spec.gateId, entry.gate.id);
+    assert.match(entry.spec.noun, /^approved /);
+    assert.deepEqual(fileLines(entry).slice(0, 2), [UNPROMOTED_FILES_HEADING, `${proposal.artifacts[0].path} — ${entry.approvedFiles[0].role}`]);
+
+    const shown = JSON.stringify([authorityTitleOf(ended), artifactsOf(ended).map(({ gate, spec, ...rest }) => [rest, fileLines(rest)])]);
+    assert.doesNotMatch(shown, /authoritative|current (specification|design)|promoted (specification|design)/i);
+    assert.ok(artifactsOf(ended).every((a) => a.files.length === 0));
+
+    const decided = historyOf(ended).find((e) => e.title === `${name} approved`);
+    assert.equal(decided.standing, "historical", "the approval stays a fact of the history, not something current");
+    assert.equal(JSON.stringify(ended), before, "no gate or approval is erased or rewritten");
+  });
+}
+
+test("what the project's files say now, or a recovery of the project, does not turn a cancelled approval into anything else", () => {
+  const drifted = cancelled([approvedWhatGate()], { operational: { ...howTask().operational, howFiles: null, whatFiles: { gateId: WHAT_GATE, status: "drifted", differences: ["x changed"] } } });
+  const recovering = cancelled([approvedWhatGate()], { operational: { ...howTask().operational, whatFiles: null, howFiles: null, finalizationRecovery: { owner: "99999999-0000-4000-8000-000000000009", accepted: true, completed: false, needsPerson: false, conflict: null, conflictPath: null } } });
+  const failed = cancelled([approvedWhatGate()], { state: "failed" });
+
+  for (const t of [drifted, recovering, failed]) {
+    const [what] = artifactsOf(t);
+    assert.equal(authorityTitleOf(t), "As the task ended");
+    assert.deepEqual([what.text, what.note, what.files], ["Approved — not promoted", null, []]);
+  }
+});
+
+test("while another finalization of the project is unfinished, a completed task calls nothing on disk current", () => {
+  const done = completedTask();
+  const waiting = { ...done, operational: { ...done.operational, finalizationRecovery: { owner: "99999999-0000-4000-8000-000000000009", accepted: true, completed: false, needsPerson: false, conflict: null, conflictPath: null } } };
+  const [what, how] = artifactsOf(waiting);
+
+  assert.equal(authorityTitleOf(waiting), "Binding now");
+  assert.deepEqual([what.files[0].role, how.files[0].role], ["promoted specification", "promoted design"]);
+  assert.doesNotMatch(JSON.stringify([what, how].map(({ files, approvedFiles }) => ({ files, approvedFiles }))), /current/);
 });

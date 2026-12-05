@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Text.Json;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.Specifications;
 using AgenticWorkflow.Cli.State;
 using AgenticWorkflow.Core.Identity;
@@ -215,6 +217,176 @@ public sealed class SpecificationSafetyCliTests
         var after = await run.LoadAsync();
         Assert.Equal(before.LastSequence, after.LastSequence);
         Assert.Equal(gate, after.PendingGate!.Id);
+    }
+
+    [Theory]
+    [InlineData("changed", "no longer matches")]
+    [InlineData("unreadable", "cannot be checked against")]
+    public async Task Status_offers_no_answer_that_is_certain_to_be_refused_and_offers_it_again_once_the_files_are_restored(string files, string why)
+    {
+        using var run = await ProposedAsync();
+        run.Harness.Factory.Signals!.ByTurn[2] = new AgentClarificationSignal("Which symbol?", "Two would do.");
+        var (asked, question) = await CommandAsync(run.Harness, "approve", run.Id.ToString(), "--gate", run.Harness.PrintedWhatId().ToString());
+        Assert.True(asked == 19, question);
+        var answer = $"aw answer {run.Id} --question {run.Harness.PrintedQuestionId()}";
+        var path = Full(run.Harness, run.Proposal);
+        var approved = File.ReadAllBytes(path);
+        Assert.Contains(answer, (await CommandAsync(run.Harness, "status", run.Id.ToString())).Out);
+
+        File.WriteAllBytes(path, files == "changed" ? "another requirement\n"u8.ToArray() : [0xC3, 0x28]);
+        var (_, status) = await CommandAsync(run.Harness, "status", run.Id.ToString());
+
+        Assert.DoesNotContain(answer, status);
+        Assert.Contains($"aw abort {run.Id}", status);
+        Assert.Contains($"'aw answer' is not available: the approved WHAT {why} the project files, so an answer would be refused and nothing recorded.", status);
+        Assert.Contains("Restore the approved files and then answer, or abort and start the task again from the specifications as they are now.", status);
+
+        File.WriteAllBytes(path, approved);
+        var (_, restored) = await CommandAsync(run.Harness, "status", run.Id.ToString());
+
+        Assert.Contains(answer, restored);
+        Assert.DoesNotContain("'aw answer' is not available", restored);
+    }
+
+    [Fact]
+    public async Task Status_does_not_judge_files_that_only_an_unfinished_finalization_keeps_from_being_read()
+    {
+        using var run = await ProposedAsync();
+        run.Harness.Factory.Signals!.ByTurn[2] = new AgentClarificationSignal("Which symbol?", "Two would do.");
+        var (asked, question) = await CommandAsync(run.Harness, "approve", run.Id.ToString(), "--gate", run.Harness.PrintedWhatId().ToString());
+        Assert.True(asked == 19, question);
+        var gate = run.Harness.PrintedQuestionId();
+        // another run's finalization guards the workspace; 'aw answer' would recover it before comparing anything
+        run.Harness.Services().PendingFinalizations.Write(new PendingFinalization(run.Harness.Workspace, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "finalization-sha256:0", run.Harness.Home, Accepted: false));
+
+        var (_, status) = await CommandAsync(run.Harness, "status", run.Id.ToString());
+
+        Assert.Contains("WHAT files: not checked", status);
+        Assert.Contains($"aw answer {run.Id} --question {gate}", status);
+        Assert.DoesNotContain("'aw answer' is not available", status);
+    }
+
+    // ---- what is legal and what can be done now, in the read model -----------------------------------------------------------
+
+    private static async Task<JsonElement> ReadModelAsync(Run run)
+    {
+        var (exit, output) = await CommandAsync(run.Harness, "status", run.Id.ToString(), "--json");
+        Assert.True(exit == 0, output);
+
+        using var document = JsonDocument.Parse(output[output.IndexOf('{')..(output.LastIndexOf('}') + 1)]);
+
+        return document.RootElement.Clone();
+    }
+
+    private static string[] Allowed(JsonElement model) => [.. model.GetProperty("pendingRequest").GetProperty("allowedActions").EnumerateArray().Select(a => a.GetString()!)];
+
+    private static JsonElement[] Unavailable(JsonElement model) => [.. model.GetProperty("operational").GetProperty("unavailableActions").EnumerateArray()];
+
+    /// <summary>A question open over an approved WHAT, or over an approved WHAT and HOW.</summary>
+    private static async Task<(Run Run, GateId Question)> AskedAsync(string over)
+    {
+        Run run;
+        GateId approve;
+        int turn;
+
+        if (over == "HOW")
+        {
+            (run, approve) = await HowProposedAsync();
+            turn = 3;
+        }
+        else
+        {
+            run = await ProposedAsync();
+            approve = run.Harness.PrintedWhatId();
+            turn = 2;
+        }
+
+        run.Harness.Factory.Signals!.ByTurn[turn] = new AgentClarificationSignal("Which symbol?", "Two would do.");
+        var (exit, output) = await CommandAsync(run.Harness, "approve", run.Id.ToString(), "--gate", approve.ToString());
+        Assert.True(exit == 19, output);
+
+        return (run, run.Harness.PrintedQuestionId());
+    }
+
+    [Theory]
+    [InlineData("WHAT", "changed", "WHAT", "approved_specifications_changed", "no longer matches")]
+    [InlineData("HOW", "changed", "HOW", "approved_specifications_changed", "no longer matches")]
+    [InlineData("WHAT", "unreadable", "WHAT", "approved_specifications_unavailable", "cannot be checked against")]
+    [InlineData("HOW", "unreadable", "WHAT", "approved_specifications_unavailable", "cannot be checked against")]   // nothing can be read then, so the first approval compared is the one named
+    public async Task An_answer_over_approved_files_that_do_not_stand_stays_legal_and_is_listed_as_unavailable(string stage, string files, string named, string reason, string why)
+    {
+        var (run, question) = await AskedAsync(stage);
+        using var _ = run;
+        var path = Full(run.Harness, stage == "WHAT" ? run.Delta : $"{run.Change}/specs/feature/design.md");
+        var approved = File.ReadAllBytes(path);
+        var answer = $"aw answer {run.Id} --question {question}";
+
+        var healthy = await ReadModelAsync(run);
+
+        Assert.Equal(["answer", "abort"], Allowed(healthy));
+        Assert.Empty(Unavailable(healthy));
+
+        File.WriteAllBytes(path, files == "changed" ? "something else\n"u8.ToArray() : [0xC3, 0x28]);
+        var before = await run.LoadAsync();
+        var model = await ReadModelAsync(run);
+
+        Assert.Equal(["answer", "abort"], Allowed(model));
+        var entry = Assert.Single(Unavailable(model));
+        Assert.Equal(("answer", reason), (entry.GetProperty("action").GetString(), entry.GetProperty("reason").GetString()));
+        Assert.Equal($"The approved {named} {why} the project files, so an answer would be refused and nothing recorded. {AnswerAvailability.StaleRemedy}", entry.GetProperty("explanation").GetString());
+
+        // the human status and the command itself say the same
+        var (_, status) = await CommandAsync(run.Harness, "status", run.Id.ToString());
+        Assert.DoesNotContain(answer, status);
+        Assert.Contains($"'aw answer' is not available: the approved {named} {why} the project files", status);
+        var (exit, refused) = await CommandAsync(run.Harness, "answer", run.Id.ToString(), "--question", question.ToString(), "--text", "The first.");
+        Assert.True(exit == 18, refused);
+        Assert.Equal(before.LastSequence, (await run.LoadAsync()).LastSequence);
+
+        File.WriteAllBytes(path, approved);
+
+        Assert.Empty(Unavailable(await ReadModelAsync(run)));
+    }
+
+    [Fact]
+    public async Task An_answer_is_not_listed_as_unavailable_while_only_a_finalization_that_recovers_by_itself_keeps_the_files_from_being_read()
+    {
+        var (run, question) = await AskedAsync("WHAT");
+        using var _ = run;
+        var journal = Path.Combine(run.Harness.Home, "never-accepted");
+        // prepared for a decision that was never recorded: recovery finds no ACCEPT in the history of the run and forgets it
+        run.Harness.Services().PendingFinalizations.Write(new PendingFinalization(run.Harness.Workspace, run.Id.ToString(), Guid.NewGuid().ToString(), "finalization-sha256:0", journal, Accepted: false));
+
+        var model = await ReadModelAsync(run);
+
+        Assert.Equal("unavailable", model.GetProperty("operational").GetProperty("whatFiles").GetProperty("status").GetString());
+        Assert.Equal(["answer", "abort"], Allowed(model));
+        Assert.Empty(Unavailable(model));
+
+        // and the command bears that out: it finishes the recovery first and then records the answer
+        var (_, output) = await CommandAsync(run.Harness, "answer", run.Id.ToString(), "--question", question.ToString(), "--text", "The first.");
+        Assert.True((await run.LoadAsync()).DecisionFor(question) is not null, output);
+    }
+
+    [Fact]
+    public async Task An_answer_is_listed_as_unavailable_while_a_recovery_of_the_project_is_blocked()
+    {
+        var (run, question) = await AskedAsync("WHAT");
+        using var _ = run;
+        var journal = Path.Combine(run.Harness.Home, "never-accepted");
+        run.Harness.Services().PendingFinalizations.Write(new PendingFinalization(run.Harness.Workspace, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "finalization-sha256:0", journal, Accepted: true, BlockedReason: "a file was changed"));
+
+        var model = await ReadModelAsync(run);
+
+        Assert.Equal(["answer", "abort"], Allowed(model));
+        var entry = Assert.Single(Unavailable(model));
+        Assert.Equal(("answer", "specification_recovery_blocked"), (entry.GetProperty("action").GetString(), entry.GetProperty("reason").GetString()));
+        var before = await run.LoadAsync();
+        var (_, status) = await CommandAsync(run.Harness, "status", run.Id.ToString());
+        Assert.Contains("Actions: none while the project's specification recovery is blocked.", status);
+        var (exit, refused) = await CommandAsync(run.Harness, "answer", run.Id.ToString(), "--question", question.ToString(), "--text", "The first.");
+        Assert.True(exit != 0, refused);
+        Assert.Equal(before.LastSequence, (await run.LoadAsync()).LastSequence);
     }
 
     // ---- controller-owned files changed in an interrupted turn -------------------------------------------------------------

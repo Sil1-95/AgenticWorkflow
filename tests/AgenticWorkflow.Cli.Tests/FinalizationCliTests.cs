@@ -838,6 +838,20 @@ public sealed partial class FinalizationCliTests
         Assert.Contains("Legacy", changes);
     }
 
+    [Fact]
+    public void A_review_with_CRLF_line_endings_is_printed_as_its_lines_and_other_control_characters_still_show()
+    {
+        const string body = "ADDED: Logging\r\n\r\nEffective specification against the current one:\r\n@@ -1 +1,2 @@\n+Logged.\r\n+bell\u0007 and a lone\rreturn\r\n";
+        var review = new ProposalReview(Guid.NewGuid(), "WHAT", 1, null, [new ReviewSection(ReviewKind.AgainstCurrent, "openspec/changes/aw-1/specs/feature/spec.md", "feature", "Requirements", body)]);
+
+        var lines = ProposalReviewText.Render(review, new TaskId(Guid.NewGuid())).ReplaceLineEndings("\n").Split('\n');
+
+        Assert.Equal(
+            ["    ADDED: Logging", "    Effective specification against the current one:", "    @@ -1 +1,2 @@", "    +Logged.", "    +bell? and a lone?return"],
+            lines.Where(line => line.StartsWith("    ", StringComparison.Ordinal)));
+        Assert.Contains("\r\n", review.Sections[0].Body);   // what is stored is left as it is
+    }
+
     /// <summary>Reads the specification files the way the product does, for the layout of a run's change.</summary>
     private sealed class CliHarnessReader(CliHarness harness)
     {

@@ -79,8 +79,39 @@ public sealed record OperationalView
     /// </summary>
     public ProposalReview? Review { get; init; }
 
+    /// <summary>
+    /// The decisions of <see cref="HumanRequestView.AllowedActions"/> that the host knows would be refused as things are now, and why. It takes nothing away from what is
+    /// legal at the workflow level: a client that shows only what can be done now combines the two. It is not exhaustive (so far it covers <c>answer</c>), so an action
+    /// it does not name can still be refused when it is made. Empty when nothing is known to stand in the way.
+    /// </summary>
+    public IReadOnlyList<UnavailableActionView> UnavailableActions { get; init; } = [];
+
     /// <summary>What the host could not read, one short line each (a missing metadata file, an unreadable record). Nothing was repaired or guessed.</summary>
     public required IReadOnlyList<string> Unavailable { get; init; }
+}
+
+/// <summary>What stands in the way of a decision that is legal at the workflow level.</summary>
+public enum UnavailableActionReason
+{
+    /// <summary>An approved WHAT or HOW no longer matches the project files.</summary>
+    ApprovedSpecificationsChanged,
+
+    /// <summary>An approved WHAT or HOW cannot be compared with the project files, and no unfinished finalization that recovers by itself explains it.</summary>
+    ApprovedSpecificationsUnavailable,
+
+    /// <summary>A specification recovery of the project stopped and waits for a person.</summary>
+    SpecificationRecoveryBlocked,
+}
+
+/// <summary>A decision that is legal at the workflow level and would be refused now.</summary>
+public sealed record UnavailableActionView
+{
+    public required HumanAction Action { get; init; }
+
+    public required UnavailableActionReason Reason { get; init; }
+
+    /// <summary>The same in words, for a person.</summary>
+    public required string Explanation { get; init; }
 }
 
 /// <summary>The files of one WHAT or HOW gate as the workspace holds them now.</summary>

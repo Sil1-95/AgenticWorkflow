@@ -32,7 +32,7 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
 
         var live = store.IsLive(runId);
 
-        return new OperationalView
+        var view = new OperationalView
         {
             Project = metadata is null
                 ? null
@@ -50,7 +50,15 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
             Review = await ReadReviewAsync(task, cancellationToken).ConfigureAwait(false),
             Unavailable = unavailable,
         };
+
+        return view with { UnavailableActions = await ReadUnavailableActionsAsync(task, metadata, view.FinalizationRecovery, cancellationToken).ConfigureAwait(false) };
     }
+
+    /// <summary>The decisions known to be refused now: so far only an answer, by the same finding <c>aw status</c> prints.</summary>
+    private async Task<IReadOnlyList<UnavailableActionView>> ReadUnavailableActionsAsync(WorkflowTask task, RunMetadata? metadata, FinalizationRecoveryView? recovery, CancellationToken cancellationToken)
+        => await AnswerAvailability.FindUnavailableAsync(services.SpecificationDocuments, task, metadata?.Workspace, recovery, cancellationToken).ConfigureAwait(false) is { } answer
+            ? [answer]
+            : [];
 
     private NativeInteractionView? ReadNativeInteraction(TaskId runId)
     {
