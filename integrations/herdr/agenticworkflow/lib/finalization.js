@@ -53,11 +53,11 @@ export function recoveryText(recovery) {
   if (recovery.completed) return `${CLEANUP_PENDING_TEXT}\nOwner: ${recovery.owner}`;
   const lines = ["Specification finalization was interrupted.", "Current specification files are not authoritative yet."];
   if (recovery.needsPerson) {
-    lines.push("Automatic recovery stopped and needs you.");
+    lines.push("Automatic recovery stopped and needs you. Automatic retries have stopped.");
     if (recovery.conflictPath) lines.push(`Conflicting file: ${recovery.conflictPath}`);
     if (recovery.conflict) lines.push(recovery.conflict);
   } else {
-    lines.push("AgenticWorkflow finishes recovery by itself before work can continue: when its controller starts, or when you decide or start a task in this project.");
+    lines.push("AgenticWorkflow finishes recovery by itself before work can continue: its controller retries it while it runs, and a decision or a new task in this project finishes it first.");
     lines.push(recovery.accepted ? "The accepted specifications are completed exactly as accepted." : "It was never accepted, so nothing was promoted and it is simply discarded.");
   }
   lines.push(`Owner: ${recovery.owner}`);
@@ -68,6 +68,18 @@ const CLEANUP_PENDING_TEXT = "The accepted finalization finished. Only its lefto
 
 /** A list's short line for a recovery that needs the person. */
 export const recoveryLine = (conflict) => (conflict?.conflictPath ? `Specification recovery stopped at ${conflict.conflictPath}` : "Specification recovery stopped and needs inspection");
+
+/**
+ * What to say once the controller has recorded a decision, as `{tone, text}`: `done`, unless it answers that the ACCEPT is recorded and its finalization did not finish.
+ * That is never a refusal: the decision stands and only the completion is outstanding.
+ */
+export function recordedOutcome(done, reply) {
+  const unfinished = reply?.unfinishedFinalization;
+  if (!unfinished) return { tone: "good", text: done };
+  if (unfinished.needsPerson)
+    return { tone: "attention", text: `ACCEPT recorded.\nFinalization stopped and needs you; the task is not completed yet. Automatic retries have stopped; the task says what to repair.\n${unfinished.detail}` };
+  return { tone: "muted", text: `ACCEPT recorded.\nFinalization was interrupted and is still pending; the task is not completed yet.\nNo action is required: the controller retries it by itself.\nWhat stopped it: ${unfinished.detail}` };
+}
 
 /** Whether the person's ACCEPT of this task is recorded and what remains is the controller's finalization, after which the task completes. */
 export const isAcceptedFinalizing = (task) => task?.stageReason === "accepted_awaiting_completion";
@@ -129,7 +141,7 @@ function stoppedNotice(task, recovery, owned) {
     ? ["Specification recovery stopped.", "Your ACCEPT is already recorded, but current specification files cannot be treated as authoritative until this conflict is resolved."]
     : ["Specification recovery of this project is blocked.", "Your ACCEPT is already recorded and the task is not completed. Current specification files cannot be treated as authoritative until the recovery is resolved."];
   if (path) lines.push("", `Conflict: ${path}`);
-  lines.push("", `Required action: ${path ? "resolve the conflict at that file" : "restore or repair what is named below"}, ${resumeStep(task.taskId)}.`);
+  lines.push("", `Automatic retries have stopped. Required action: ${path ? "resolve the conflict at that file" : "restore or repair what is named below"}, ${resumeStep(task.taskId)}.`);
   if (recovery.conflict) lines.push("", recovery.conflict);
   return { id: "finalization_recovery", title: owned ? ACCEPTED_CONFLICT_LABEL : ACCEPTED_BLOCKED_LABEL, tone: owned ? "attention" : "blocked", text: lines.join("\n") };
 }

@@ -21,51 +21,79 @@ internal sealed class AcceptCommand(CliServices services)
         var runId = CommandLine.ParseRunId(request.RunId);
         var gateId = CommandLine.ParseGateId(request.Gate);
 
+        GateOutcome outcome;
+
         try
         {
-            var outcome = await RecordAsync(runId, gateId, cancellationToken, request.Finalization).ConfigureAwait(false);
-
-            var task = outcome.Change.Task;
-            var implementation = task.ImplementationRevisions.First(r => r.Id == outcome.Gate.ImplementationRevisionId);
-
-            var verification = task.Verifications.First(v => v.Id == outcome.Gate.VerificationRunId);
-
-            services.Out.WriteLine("COMPLETED");
-            services.Out.WriteLine();
-            var noChange = task.NoChangeFor(implementation.Id);
-
-            services.Out.WriteLine(verification.Outcome == VerificationOutcome.Unavailable
-                ? "You accepted a result the controller could not verify (the project defines no check). No agent or model was involved."
-                : noChange is null
-                    ? "You accepted the verified result. No agent or model was involved."
-                    : "You accepted the conclusion that no project change is required; nothing was implemented. No agent or model was involved.");
-            services.Out.WriteLine($"Run: {runId}");
-            services.Out.WriteLine($"State: {Format.State(task.WorkflowState)}");
-            services.Out.WriteLine($"Accepted gate: {outcome.Gate.Id}");
-            services.Out.WriteLine($"Implementation: {(noChange is null ? Format.ShortFingerprint(implementation.Fingerprint.Value) : RunReportRenderer.NoImplementation(implementation))}");
-
-            if (noChange is not null)
-            {
-                var section = new StringBuilder();
-                NoChangeSection.Append(section, task, noChange, current: true);
-                services.Out.Write(section.ToString());
-            }
-
-            services.Out.WriteLine($"Verification: {verification.Outcome.ToString().ToUpperInvariant()}");
-
-            if (outcome.Finalization is { } finalization)
-                services.Out.Write(FinalizationText.Result(finalization));
-
-            return ExitCodes.Success;
+            outcome = await RecordAsync(runId, gateId, cancellationToken, request.Finalization).ConfigureAwait(false);
         }
         catch (Exception e) when (GateCommandErrors.Handles(e))
         {
             return GateCommandErrors.Report(services, "ACCEPT", e);
         }
+
+        // From here on the ACCEPT is recorded: whatever fails, nothing may say or suggest otherwise.
+        try
+        {
+            return Report(runId, outcome);
+        }
+        catch (Exception e)
+        {
+            services.Error.WriteLine($"Your ACCEPT is recorded and stands. An unexpected failure occurred while reporting it ({e.GetType().Name}: {e.Message}).");
+            services.Error.WriteLine($"'aw status {runId}' shows where the run stands.");
+
+            return outcome.Unfinished is null ? ExitCodes.InternalError : ExitCodes.AcceptedNotCompleted;
+        }
+    }
+
+    /// <summary>Tells how a recorded ACCEPT ended.</summary>
+    private int Report(AgenticWorkflow.Core.Identity.TaskId runId, GateOutcome outcome)
+    {
+        if (outcome.Unfinished is { } unfinished)
+        {
+            // This process ends with the command, so nothing is promised that only a running controller does.
+            services.Out.Write(FinalizationText.AcceptedNotCompleted(runId.ToString(), unfinished, answeredByController: false));
+
+            return ExitCodes.AcceptedNotCompleted;
+        }
+
+        var task = outcome.Change.Task;
+        var implementation = task.ImplementationRevisions.First(r => r.Id == outcome.Gate.ImplementationRevisionId);
+
+        var verification = task.Verifications.First(v => v.Id == outcome.Gate.VerificationRunId);
+
+        services.Out.WriteLine("COMPLETED");
+        services.Out.WriteLine();
+        var noChange = task.NoChangeFor(implementation.Id);
+
+        services.Out.WriteLine(verification.Outcome == VerificationOutcome.Unavailable
+            ? "You accepted a result the controller could not verify (the project defines no check). No agent or model was involved."
+            : noChange is null
+                ? "You accepted the verified result. No agent or model was involved."
+                : "You accepted the conclusion that no project change is required; nothing was implemented. No agent or model was involved.");
+        services.Out.WriteLine($"Run: {runId}");
+        services.Out.WriteLine($"State: {Format.State(task.WorkflowState)}");
+        services.Out.WriteLine($"Accepted gate: {outcome.Gate.Id}");
+        services.Out.WriteLine($"Implementation: {(noChange is null ? Format.ShortFingerprint(implementation.Fingerprint.Value) : RunReportRenderer.NoImplementation(implementation))}");
+
+        if (noChange is not null)
+        {
+            var section = new StringBuilder();
+            NoChangeSection.Append(section, task, noChange, current: true);
+            services.Out.Write(section.ToString());
+        }
+
+        services.Out.WriteLine($"Verification: {verification.Outcome.ToString().ToUpperInvariant()}");
+
+        if (outcome.Finalization is { } finalization)
+            services.Out.Write(FinalizationText.Result(finalization));
+
+        return ExitCodes.Success;
     }
 
     /// <summary>
-    /// Accepts the run's gate and records the outcome. Throws the refusals of <see cref="GateCommandErrors"/>; nothing was recorded when it does. Starts no agent and makes no
+    /// Accepts the run's gate and records the outcome. Throws the refusals of <see cref="GateCommandErrors"/>; nothing was recorded when it does. Once the ACCEPT is
+    /// recorded it returns, with <see cref="GateOutcome.Unfinished"/> set when the finalization did not finish. Starts no agent and makes no
     /// model call, so it needs no run lock: the acceptance is one atomic append that is refused unless the gate is still the open, current one.
     /// </summary>
     /// <param name="expectedFinalization">The fingerprint of the finalization preview the person was shown; the acceptance is refused unless it still is what accepting would do.</param>
@@ -97,7 +125,8 @@ internal sealed class AcceptCommand(CliServices services)
             .AcceptAsync(runId, gateId, metadata.Workspace, cancellationToken, expectedFinalization)
             .ConfigureAwait(false);
 
-        TryRecordOutcome(store, runId);
+        if (outcome.Unfinished is null)
+            TryRecordOutcome(store, runId);
 
         return outcome;
     }
@@ -126,8 +155,9 @@ internal sealed class AcceptCommand(CliServices services)
                 services.Clock.UtcNow,
                 0));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e)
         {
+            // A note about the run, written after the decision stands: no failure of it may become the decision's.
             services.Error.WriteLine($"warning: the run outcome could not be recorded ({services.Describe(e)}).");
         }
     }

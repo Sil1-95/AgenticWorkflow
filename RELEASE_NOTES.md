@@ -15,7 +15,8 @@ Windows x64. Download `AgenticWorkflow-0.3.0-win-x64.zip`, extract it and run `i
 * **Cockpit supervision.** A task is read through Current, Work and History: what needs you, why the workflow is where it is, what is authoritative and who is working.
 * **ACCEPT finalizes the specifications.** The preview says what will be created, replaced and archived. On your ACCEPT of exactly that, the controller (no agent) makes the accepted WHAT and HOW current
   truth and archives the change. A task with an approved WHAT or HOW therefore needs ACCEPT even where it is configured without it.
-* **Interrupted finalization rolls forward.** After ACCEPT, an interruption is completed exactly as accepted, on controller start or before the project is next used. A conflict or damaged recovery
+* **Interrupted finalization rolls forward.** After ACCEPT, an interruption is completed exactly as accepted: the running controller retries it by itself, and it is also completed on controller start
+  and before the project is next used. A conflict or damaged recovery
   material stops it, changes nothing further and is shown as needing you.
 
 ## Known limitations

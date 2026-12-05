@@ -20,6 +20,9 @@ internal interface ISupervisedWorkflow : IControllerWorkflow
     /// <summary>Puts every run an earlier controller left unfinished into a defined state, resuming what can be resumed safely. Runs once, at start-up.</summary>
     Task RecoverAsync(CancellationToken cancellationToken);
 
+    /// <summary>Keeps retrying, until <paramref name="stopped"/>, whatever recovers without a person. Starts no agent and records no decision.</summary>
+    Task MaintainAsync(CancellationToken stopped);
+
     /// <summary>Stops the supervised work (waiting at most <paramref name="grace"/>); what it leaves is durable and resumed by the next controller.</summary>
     Task StopAsync(TimeSpan grace);
 }
@@ -34,7 +37,7 @@ internal interface ISupervisedWorkflow : IControllerWorkflow
 /// cannot disagree about what a decision means. Natural-language text reaches this class only as an answer, feedback or an objective, each handed on as data.
 /// </para>
 /// </summary>
-internal sealed class ControllerWorkflow(CliServices services, RunStore store, RunSupervisor supervisor, RunReconciler reconciler, Action<string> log) : ISupervisedWorkflow
+internal sealed class ControllerWorkflow(CliServices services, RunStore store, RunSupervisor supervisor, RunReconciler reconciler, Action<string> log, FinalizationRetryPolicy? retry = null) : ISupervisedWorkflow
 {
     /// <summary>How long a decision waits for the stretch that just ended at its gate to let go of the run. A wind-down, not work: the agent is not waited for.</summary>
     private static readonly TimeSpan WindDownGrace = TimeSpan.FromSeconds(15);
@@ -42,6 +45,9 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
     public int ActiveRuns => supervisor.ActiveRuns;
 
     public Task RecoverAsync(CancellationToken cancellationToken) => reconciler.ReconcileAllAsync(cancellationToken);
+
+    public Task MaintainAsync(CancellationToken stopped)
+        => new AutomaticFinalizationRecovery(services.ForSupervision(new RunSupervisor.LogWriter(log)).FinalizationFor(store), retry ?? new FinalizationRetryPolicy(), log).RunAsync(stopped);
 
     public Task StopAsync(TimeSpan grace) => supervisor.StopAsync(grace);
 
@@ -164,9 +170,16 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
 
         // The acceptance is complete in itself: it completes the task and starts no work. The service re-checks that the gate is still the open, current one and that the working
         // tree is still exactly the verified state, in the same atomic append that records it.
-        await new AcceptCommand(Quiet()).RecordAsync(accept.TaskId, accept.GateId, cancellationToken, accept.Finalization).ConfigureAwait(false);
+        var outcome = await new AcceptCommand(Quiet()).RecordAsync(accept.TaskId, accept.GateId, cancellationToken, accept.Finalization).ConfigureAwait(false);
 
-        return WorkflowOutcome.Recorded(accept.TaskId, workScheduled: false);
+        if (outcome.Unfinished is { } unfinished)
+        {
+            var unexpected = unfinished.UnexpectedFailure is { } type ? $"unexpected failure: {type}; " : string.Empty;
+
+            log($"run {accept.TaskId}: ACCEPT recorded; its finalization did not finish ({unexpected}{(unfinished.NeedsPerson ? "needs a person, automatic retries stopped" : "retried automatically")})");
+        }
+
+        return WorkflowOutcome.Recorded(accept.TaskId, workScheduled: false, outcome.Unfinished);
     }
 
     private async Task<WorkflowOutcome> AbortAsync(AbortTaskInstruction abort, CancellationToken cancellationToken)
@@ -309,7 +322,7 @@ internal sealed class ControllerWorkflow(CliServices services, RunStore store, R
 }
 
 /// <summary>
-/// How the failures a workflow operation can end in are told to a client. Every one of them means nothing was recorded; a failure that is not one of these is a fault of the
+/// How the failures a workflow operation can end in are told to a client. Every one of them means nothing was recorded (a recorded ACCEPT is never one, whatever happens after it); a failure that is not one of these is a fault of the
 /// controller, not of the request, and is left to the dispatcher (a generic internal error, detail only in the controller's log).
 /// </summary>
 internal static class WorkflowRefusals

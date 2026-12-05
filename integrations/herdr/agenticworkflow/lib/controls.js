@@ -7,7 +7,7 @@ import { abortRequest, acceptRequest, answerRequest, approveRequest, bindRequest
 import { blockedOperationReason, finalizationOf, finalizationText, recoveryOf, recoveryText } from "./finalization.js";
 import { NO_CHANGE_EARLIER_TEXT, NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf } from "./model.js";
 import { profileChoices } from "./roles.js";
-import { approvedAwaitsRecovery, approvedGate, approvedProblem, filesProblem, proposalAwaitsRecovery, proposalSections, specificationOf } from "./specification.js";
+import { answerProblem, approvedAwaitsRecovery, approvedGate, approvedProblem, filesProblem, proposalAwaitsRecovery, proposalSections, specificationOf } from "./specification.js";
 import { blockMarker, missingReasonText, roleLabel, stageLabel } from "./text.js";
 
 /**
@@ -27,6 +27,7 @@ export function decisionPanel(task) {
     case "clarify_answer":
       panel.title = "The agent has a question";
       panel.content = [{ heading: "Question", text: gate?.clarification?.question ?? "" }, { heading: "Why it asks", text: gate?.clarification?.reason ?? "" }];
+      panel.staleNote = staleNote ?? answerProblem(task);
       panel.inputs = [{ id: "answer", label: "Your answer", multiline: true }];
       panel.actions = [action("answer", "Send answer", (t, v) => answerRequest(t, v.answer), "primary", pending), action("abort", "Abort task", (t) => abortRequest(t), "danger", pending)];
       break;

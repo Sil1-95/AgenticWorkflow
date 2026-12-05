@@ -127,7 +127,10 @@ public static class ControllerErrorCodes
     /// <summary>This controller could be killed together with the process that started it, so it must not take ownership of work.</summary>
     public const string ControllerNotDurable = "controller_not_durable";
 
-    /// <summary>The controller failed in a way that is not the request's fault. The detail is in the controller's own log, not in the reply.</summary>
+    /// <summary>Not a refusal: the operation WAS recorded, and the task could not be read to report it.</summary>
+    public const string RecordedButUnreadable = "recorded_unreadable";
+
+    /// <summary>The controller failed in a way that is not the request's fault. The detail is in the controller's own log, not in the reply, which does not say whether anything was recorded.</summary>
     public const string InternalError = "internal_error";
 
     // Client-side codes: produced by the client, never by a controller, so a failure to reach one looks like every other failure.

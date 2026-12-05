@@ -5,7 +5,7 @@
 // a stale one; nothing here is a substitute for that check, it only means the cockpit never sends a decision the model does not offer.
 
 import { AWAITING_RECOVERY_TEXT, finalizationBlocked, finalizationOf } from "./finalization.js";
-import { approvedAwaitsRecovery, approvedProblem, filesProblem, proposalAwaitsRecovery } from "./specification.js";
+import { answerProblem, approvedAwaitsRecovery, approvedProblem, filesProblem, proposalAwaitsRecovery } from "./specification.js";
 
 const refuse = (reason) => ({ ok: false, reason });
 const accept = (request) => ({ ok: true, request });
@@ -104,6 +104,8 @@ export function answerRequest(task, answer) {
   if (text.length > MAX_ANSWER) return refuse(`An answer is limited to ${MAX_ANSWER} characters.`);
   if (!allows(pending, "answer")) return refuse("Answering is not legal for this question any more.");
   if (!gate.isCurrent) return refuse("This question is no longer current.");
+  const specification = answerProblem(task);
+  if (specification) return refuse(specification);
   return accept({
     operation: "answer_clarification",
     taskId: task.taskId,

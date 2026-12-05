@@ -137,6 +137,7 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 | 36 | Execution was delegated and the selected Worker could not be started; nothing was delegated. Make its profile launchable (or, if no Worker ever started, bind another with `aw bind`), then `aw continue`. |
 | 37 | The agent changed nothing and did not [conclude that no change is required](concepts.md#when-nothing-changes); nothing was verified or completed; blocked. |
 | 38 | Current specifications or the files of an approved WHAT or HOW, which are [controller-owned](concepts.md#the-what-as-project-files), changed during an agent's turn, an interrupted one included; blocked. |
+| 40 | `aw accept`: your ACCEPT is recorded and stands, and finalizing it did not finish, so the run is [not completed yet](concepts.md#recovering-an-interrupted-finalization). Not a refusal. With `--direct` (or no running controller) the command ends there: a running controller retries it, `aw continue <run-id>` tries at once, and the next controller start recovers it. |
 | 130 | Interrupted with Ctrl+C. The task is recorded blocked; only `aw abort` cancels it. |
 
 ## Recovery
@@ -145,8 +146,8 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 `aw continue`. Both are described in [concepts.md](concepts.md#recovery-at-a-high-level). If the controller died, run any `aw ctl` command: the next controller reconciles interrupted
 runs before serving. `aw continue` and `aw abort` also work with no controller, after proving nobody owns the run.
 
-An accepted run that is not completed offers neither retry nor abort: its [finalization is recovered](concepts.md#recovering-an-interrupted-finalization) by the controller when it starts, by
-`aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason,
+An accepted run that is not completed offers neither retry nor abort: its [finalization is recovered](concepts.md#recovering-an-interrupted-finalization) by the running controller, which retries it by
+itself, when a controller starts, by `aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason,
 and `aw status` asks for the repair before `aw continue` can complete the run.
 
 ## State and safety

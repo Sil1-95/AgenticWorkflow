@@ -259,6 +259,19 @@ internal sealed class RunStore(string root)
     public (RunOutcomeRecord? Outcome, string? Problem) ReadOutcome(TaskId runId)
         => ReadJson<RunOutcomeRecord>(Path.Combine(RunDirectory(runId), OutcomeFileName), o => o.OutcomeVersion == RunOutcomeRecord.CurrentVersion);
 
+    /// <summary>
+    /// Whether a failure to read a run's history may pass by itself: a file is held or cannot be reached, or the database is busy. A missing, damaged or
+    /// unsupported store does not.
+    /// </summary>
+    public static bool MayPass(Exception failure) => failure switch
+    {
+        IOException or UnauthorizedAccessException => true,
+        // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR and SQLITE_CANTOPEN (the file exists and cannot be opened now).
+        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 or 10 or 14 } => true,
+        RunStateException { InnerException: { } inner } => MayPass(inner),
+        _ => false,
+    };
+
     /// <summary>Opens the service over an existing run's event stream for reading. Never creates a run or a database.</summary>
     public async Task<WorkflowTaskService> OpenExistingAsync(TaskId runId, CancellationToken cancellationToken)
     {

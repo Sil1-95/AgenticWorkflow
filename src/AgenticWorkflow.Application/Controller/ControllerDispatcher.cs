@@ -1,3 +1,4 @@
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Identity;
 
@@ -42,7 +43,7 @@ public interface IControllerLifecycle
 /// <summary>
 /// The controller's semantics: one typed request in, one reply out. It is the whole of what the controller does for a client and it knows nothing about transports, frames
 /// or processes, so it is tested without any of them. It never throws for a request (a failure is a reply with an error code, and nothing is changed by a request that
-/// fails); the only exception it lets through is cancellation. Identifiers are validated here, never trusted from the client.
+/// fails, other than one that says it was recorded); the only exception it lets through is cancellation, and only before anything was recorded. Identifiers are validated here, never trusted from the client.
 /// </summary>
 /// <param name="workflow">What the typed workflow operations act on; without one the controller is read-only and refuses them as unsupported.</param>
 /// <param name="durable">False when this process could be killed with whatever started it; it then refuses the operations that would start supervised work.</param>
@@ -123,14 +124,41 @@ public sealed class ControllerDispatcher(
         if (outcome.Refusal is { } refusal)
             return ControllerReply.Failure(refusal.Code, refusal.Message);
 
-        var read = await catalog.ReadAsync(outcome.TaskId!.Value, cancellationToken).ConfigureAwait(false);
+        return await ReportRecordedAsync(instruction.Operation, outcome).ConfigureAwait(false);
+    }
 
-        // The operation is recorded either way; a task that cannot be read right after is reported as unreadable, and the client reads it again.
-        return read.Model is { } model
-            ? ControllerReply.Success(new WorkflowAcceptedResult { Operation = instruction.Operation, WorkScheduled = outcome.WorkScheduled, Task = model })
-            : ControllerReply.Failure(
-                read.Error!.Code,
-                $"The '{instruction.Operation}' operation was recorded, but the task cannot be read now: {read.Error.Message}");
+    /// <summary>
+    /// What is answered once the operation is recorded: the task as it now stands, or <see cref="ControllerErrorCodes.RecordedButUnreadable"/>. Whatever goes wrong
+    /// from here on, a cancellation included, never becomes a reply that leaves open whether anything was recorded.
+    /// </summary>
+    private async Task<ControllerReply> ReportRecordedAsync(string operation, WorkflowOutcome outcome)
+    {
+        try
+        {
+            var read = await catalog.ReadAsync(outcome.TaskId!.Value, CancellationToken.None).ConfigureAwait(false);
+
+            return read.Model is { } model
+                ? ControllerReply.Success(new WorkflowAcceptedResult { Operation = operation, WorkScheduled = outcome.WorkScheduled, Task = model, UnfinishedFinalization = outcome.UnfinishedFinalization })
+                : RecordedButUnreported(operation, outcome.UnfinishedFinalization, $"the task cannot be read now: {read.Error!.Message}");
+        }
+        catch (Exception e)
+        {
+            logFailure?.Invoke($"reading the task after '{operation}' was recorded failed: {e.GetType().Name}");
+
+            return RecordedButUnreported(operation, outcome.UnfinishedFinalization, "the task cannot be read now.");
+        }
+    }
+
+    /// <summary>The reply for an operation that is recorded and whose result cannot be given. A recorded ACCEPT is named as one.</summary>
+    internal static ControllerReply RecordedButUnreported(string operation, UnfinishedFinalization? unfinished, string why)
+    {
+        var recorded = operation != ControllerOperations.Accept
+            ? $"The '{operation}' operation was recorded"
+            : unfinished is null
+                ? "Your ACCEPT is recorded"
+                : "Your ACCEPT is recorded and its finalization did not finish";
+
+        return ControllerReply.Failure(ControllerErrorCodes.RecordedButUnreadable, $"{recorded}, but {why}");
     }
 
     private async Task<ControllerReply> ListAsync(ListTasksRequest request, CancellationToken cancellationToken)

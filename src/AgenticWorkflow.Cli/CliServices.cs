@@ -64,7 +64,7 @@ internal sealed class CliServices
 
     /// <summary>How a decision on <paramref name="store"/>'s runs finalizes specifications: the accepted result is kept in the run's directory, outside the project, and the workspace's record under the state root.</summary>
     public SpecificationFinalization FinalizationFor(RunStore store)
-        => new(Finalizer, PendingFinalizations, runId => Path.Combine(store.RunDirectory(runId), "finalization"), store.OpenExistingAsync, runId => TryNoteRecoveredCompletion(store, runId));
+        => new(Finalizer, PendingFinalizations, runId => Path.Combine(store.RunDirectory(runId), "finalization"), store.OpenExistingAsync, runId => TryNoteRecoveredCompletion(store, runId), RunStore.MayPass);
 
     /// <summary>A run a recovery completed must not go on reporting that it ended awaiting the ACCEPT. A note about the run, never state, so failing to write it changes nothing.</summary>
     private void TryNoteRecoveredCompletion(RunStore store, TaskId runId)

@@ -4,7 +4,7 @@
 // with `aw spec show`, and whether the project still says what was offered or approved is the read model's own comparison (`operational.whatFiles` and
 // `operational.howFiles`).
 
-import { recoversByItself, unfinishedRecoveryOf } from "./finalization.js";
+import { recoversByItself, recoveryOf, unfinishedRecoveryOf } from "./finalization.js";
 
 /** The most of one file the cockpit puts on screen; the rest is read in the project or with `aw spec show`. */
 export const MAX_SHOWN = 100000;
@@ -82,6 +82,21 @@ export function approvedProblem(task) {
     return files.status === "drifted"
       ? `The approved ${noun} changed, so this result cannot be accepted.`
       : `The approved ${noun} cannot be checked, so this result cannot be accepted now.`;
+  }
+  return null;
+}
+
+/**
+ * Why the controller would refuse an answer to the task's question, or null. An answer lets the work go on under what is approved, so the project's files must still
+ * say it. Files that cannot be read only while a finalization record guards them do not count: the controller finishes that before it looks.
+ */
+export function answerProblem(task) {
+  for (const stage of Object.keys(STAGES)) {
+    const files = differing(task, approvedGate(task, stage));
+    if (!files || (files.status === "unavailable" && recoveryOf(task))) continue;
+    const { noun } = STAGES[stage];
+    const why = files.status === "drifted" ? `The approved ${noun} changed` : `The approved ${noun} cannot be checked`;
+    return `${why}, so this question cannot be answered: the work would go on under an approval the project no longer bears out. Restore the approved files, or abort and start the task again from the specifications as they are now.`;
   }
   return null;
 }

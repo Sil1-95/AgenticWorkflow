@@ -35,6 +35,9 @@ public interface IPendingFinalizationStore
     /// <summary>The workspace's record, or null when there is none. Throws <see cref="FinalizationConflictException"/> when there is one that cannot be read.</summary>
     PendingFinalization? Find(string workspacePath);
 
+    /// <summary>Every workspace's record that can be read, in no particular order. One that cannot be read is left out: nothing is done about it without a person.</summary>
+    IReadOnlyList<PendingFinalization> List();
+
     /// <summary>Takes the workspace's finalization ownership, held until disposed (and released by the operating system if the process dies); null while another process holds it.</summary>
     IDisposable? TryAcquireOwnership(string workspacePath);
 

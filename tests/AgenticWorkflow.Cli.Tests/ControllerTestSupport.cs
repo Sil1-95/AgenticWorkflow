@@ -302,6 +302,8 @@ internal static class ControllerTestSupport
 
         public Task RecoverAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public Task MaintainAsync(CancellationToken stopped) => Task.Delay(Timeout.Infinite, stopped);
+
         public Task StopAsync(TimeSpan grace)
         {
             _stopping.TrySetResult();

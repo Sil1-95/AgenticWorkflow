@@ -8,6 +8,30 @@ using AgenticWorkflow.Core.Lifecycle;
 namespace AgenticWorkflow.Application.Finalization;
 
 /// <summary>
+/// The person's ACCEPT is recorded and stands, and finalizing what was accepted did not finish: the task is accepted and not completed. Never a refusal.
+/// </summary>
+/// <param name="NeedsPerson">False for an interruption the controller retries by itself; true when recovery stopped at something only a person can resolve.</param>
+/// <param name="ConflictPath">The file recovery stopped at, when it needs a person and one is named.</param>
+/// <param name="Detail">What stopped the finalization.</param>
+/// <param name="UnexpectedFailure">The type of a failure nothing here foresaw, for the host's log; null for an interruption or a conflict that was recognized.</param>
+public sealed record UnfinishedFinalization(bool NeedsPerson, string? ConflictPath, string Detail, string? UnexpectedFailure = null);
+
+/// <summary>A recorded ACCEPT and how far its finalization got.</summary>
+/// <param name="Change">The task as it now stands: completed, or accepted and not completed.</param>
+/// <param name="Unfinished">Null when the task was completed.</param>
+public sealed record AcceptedFinalization(TaskChange Change, UnfinishedFinalization? Unfinished);
+
+/// <summary>
+/// Recording an ACCEPT failed and the run's history could not be read to tell whether it was recorded. Deliberately not a refusal: nothing may say that nothing was
+/// recorded, so nothing prepared is discarded either, and the next recovery decides from the history.
+/// </summary>
+public sealed class AcceptanceUnconfirmedException(TaskId taskId, Exception cause)
+    : Exception(
+        $"Whether your ACCEPT of run {taskId} was recorded could not be confirmed ({cause.Message}). Nothing was discarded: the run's history decides, and recovery follows it. "
+        + $"'aw status {taskId}' shows where the run stands.",
+        cause);
+
+/// <summary>
 /// How accepting a change finalizes its specifications, and how an interrupted finalization is recovered.
 /// <para>
 /// The order is fixed: the exact accepted result is prepared in a journal (the workspace is untouched); the workspace-level <see cref="PendingFinalization"/> guard is
@@ -23,12 +47,17 @@ namespace AgenticWorkflow.Application.Finalization;
 /// </para>
 /// </summary>
 /// <param name="recovered">Told the run whose accepted finalization a recovery found or brought to COMPLETED, so the host can bring its own notes of the run up to date.</param>
+/// <param name="mayPass">
+/// Whether a failure to read the owning run's history may pass by itself (the file is held, the store is busy). Such a failure ends one attempt and notes nothing;
+/// any other means the history cannot be read, which stops recovery until a person repairs it. Without it, an I/O or access failure may pass.
+/// </param>
 public sealed class SpecificationFinalization(
     ISpecificationFinalizer finalizer,
     IPendingFinalizationStore pending,
     Func<TaskId, string> journalDirectory,
     Func<TaskId, CancellationToken, Task<WorkflowTaskService>> openTasks,
-    Action<TaskId>? recovered = null)
+    Action<TaskId>? recovered = null,
+    Func<Exception, bool>? mayPass = null)
 {
     private const int AcquireAttempts = 20;
     private static readonly TimeSpan AcquireDelay = TimeSpan.FromMilliseconds(100);
@@ -80,6 +109,25 @@ public sealed class SpecificationFinalization(
     }
 
     /// <summary>
+    /// One attempt to finish the workspace's interrupted finalization without waiting for anyone: false when another process owns it right now, true when nothing is
+    /// left to recover. Throws as <see cref="RecoverAsync"/> does when the attempt fails.
+    /// </summary>
+    public async Task<bool> TryRecoverAsync(string workspacePath, CancellationToken cancellationToken)
+    {
+        if (FindOrRefuse(workspacePath) is null)
+            return true;
+
+        using var ownership = Pending.TryAcquireOwnership(workspacePath);
+
+        if (ownership is null)
+            return false;
+
+        await RecoverOwnedAsync(workspacePath, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    /// <summary>
     /// Completes the finalization of a task whose ACCEPT is recorded and that is not completed yet. Refuses, saying why, when it cannot: nothing the person accepted is ever
     /// reconstructed, so a task whose workspace record is gone stays accepted and not completed.
     /// </summary>
@@ -108,9 +156,10 @@ public sealed class SpecificationFinalization(
     /// <summary>
     /// The finalization of an accepted task, in the order the type's summary gives. Called with the workspace's ownership held (<see cref="EnterAsync"/>). The person's ACCEPT
     /// is recorded in the run's own history before the first current specification changes; if it cannot be, nothing was changed and everything prepared is forgotten. From then
-    /// on it only finishes the work, here or in a later recovery.
+    /// on it only finishes the work, here or in a later recovery: the decision was made, so nothing met afterwards (a cancellation or a failure nothing foresaw included)
+    /// leaves this method as an exception, and what did not finish is returned.
     /// </summary>
-    public async Task<TaskChange> AcceptAsync(
+    public async Task<AcceptedFinalization> AcceptAsync(
         WorkflowTaskService tasks,
         TaskId taskId,
         GateId gateId,
@@ -132,19 +181,78 @@ public sealed class SpecificationFinalization(
         var record = new PendingFinalization(workspacePath, taskId.ToString(), gateId.ToString(), plan.Fingerprint, journal, Accepted: false);
 
         await EstablishGuardAsync(record, cancellationToken).ConfigureAwait(false);
-        await RecordAcceptanceAsync(tasks, record, cancellationToken).ConfigureAwait(false);
 
-        record = record with { Accepted = true };
-        TryNoteAcceptance(record);
+        var accepted = await RecordAcceptanceAsync(tasks, record, cancellationToken).ConfigureAwait(false);
 
-        await PromoteAsync(record, cancellationToken).ConfigureAwait(false);
+        // The ACCEPT is recorded. Everything below only finishes it.
+        return await FinalizeRecordedAsync(tasks, taskId, record with { Accepted = true }, accepted, cancellationToken).ConfigureAwait(false);
+    }
 
-        var change = await RecordCompletionAsync(tasks, taskId, cancellationToken).ConfigureAwait(false)
-                     ?? throw new GateRefusedException(GateRefusal.AlreadyDecided, $"Gate {gateId} was decided while it was being finalized.");
+    /// <summary>
+    /// Promotes and completes an ACCEPT that was just recorded. It never throws: whatever happens, the caller is told that the ACCEPT stands, and the task is reported
+    /// completed only when the history holds its COMPLETED. What did not finish stays guarded by the workspace's record, which a later recovery rolls forward.
+    /// </summary>
+    private async Task<AcceptedFinalization> FinalizeRecordedAsync(
+        WorkflowTaskService tasks,
+        TaskId taskId,
+        PendingFinalization record,
+        TaskChange accepted,
+        CancellationToken cancellationToken)
+    {
+        TaskChange completed;
 
-        await TryCleanUpAsync(record, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            TryNoteAcceptance(record);
 
-        return change;
+            if (await TryPromoteAsync(record, cancellationToken).ConfigureAwait(false) is { } stopped)
+                return new AcceptedFinalization(accepted, stopped);
+
+            // Null means the completion was already recorded, which is what was to be done.
+            completed = await RecordCompletionAsync(tasks, taskId, cancellationToken).ConfigureAwait(false)
+                        ?? new TaskChange(await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false), []);
+        }
+        catch (Exception e)
+        {
+            // The failure may have come after the COMPLETED was written: only the history says.
+            if (await TryReadAsync(tasks, taskId).ConfigureAwait(false) is not { Task.WorkflowState: WorkflowState.Completed } snapshot)
+                return new AcceptedFinalization(accepted, Interrupted(e, cancellationToken));
+
+            completed = new TaskChange(snapshot, []);
+        }
+
+        await TryCleanUpCompletedAsync(record).ConfigureAwait(false);
+
+        return new AcceptedFinalization(completed, Unfinished: null);
+    }
+
+    /// <summary>What an exception that ended the finalization of a recorded ACCEPT is told as. One nothing foresaw is named as such, never passed off as an ordinary interruption.</summary>
+    private UnfinishedFinalization Interrupted(Exception failure, CancellationToken cancellationToken)
+    {
+        if (failure is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            return new UnfinishedFinalization(NeedsPerson: false, ConflictPath: null, "The finalization was cancelled before it finished.");
+
+        if (failure is GateRefusedException || MayPass(failure))
+            return new UnfinishedFinalization(NeedsPerson: false, ConflictPath: null, failure.Message);
+
+        var type = failure.GetType().Name;
+
+        return new UnfinishedFinalization(NeedsPerson: false, ConflictPath: null, $"An unexpected failure occurred while finalizing ({type}: {failure.Message}).", type);
+    }
+
+    /// <summary>
+    /// Removes what a completed finalization leaves, as far as that goes now. Nothing about it can change what is reported: the task is completed, and a leftover is met
+    /// again, with whatever is wrong with it, by the next recovery.
+    /// </summary>
+    private async Task TryCleanUpCompletedAsync(PendingFinalization record)
+    {
+        try
+        {
+            await TryCleanUpAsync(record, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>Makes the guard durable. Before it is, nothing in the workspace or the run changed and everything prepared is forgotten.</summary>
@@ -166,45 +274,67 @@ public sealed class SpecificationFinalization(
     /// Records the person's ACCEPT in the run's history, the authority for everything that follows. If it cannot be recorded nothing in the workspace was changed: what was
     /// prepared is forgotten and the refusal says so. The history is the judge when the outcome is unclear, because the acceptance may have been recorded all the same.
     /// </summary>
-    private async Task RecordAcceptanceAsync(WorkflowTaskService tasks, PendingFinalization record, CancellationToken cancellationToken)
+    private async Task<TaskChange> RecordAcceptanceAsync(WorkflowTaskService tasks, PendingFinalization record, CancellationToken cancellationToken)
     {
         var gateId = new GateId(Guid.Parse(record.GateId));
         var taskId = new TaskId(Guid.Parse(record.RunId));
+        TaskSnapshot basis;
 
         try
         {
-            var snapshot = await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
-            await tasks.AuthorizeAcceptanceAsync(snapshot, gateId, cancellationToken).ConfigureAwait(false);
-
-            return;
+            basis = await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            if (await IsAcceptedAsync(tasks, taskId, gateId, cancellationToken).ConfigureAwait(false))
-                return;
+            // Nothing was appended: the run could not even be read.
+            await ForgetAsync(record, cancellationToken).ConfigureAwait(false);
+
+            throw NotAccepted(gateId, e);
+        }
+
+        try
+        {
+            return await tasks.AuthorizeAcceptanceAsync(basis, gateId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // A failure or a cancellation may come after the append: the history is the judge, and it is asked whatever was cancelled.
+            var found = await TryReadAsync(tasks, taskId).ConfigureAwait(false);
+
+            if (found?.Task.DecisionFor(gateId) is { Action: GateAction.Accept })
+                return new TaskChange(found, []);
+
+            // These say by themselves that the history was not appended to.
+            if (found is null && e is not (StaleWorkflowStateException or CompletionNotEligibleException or DomainException))
+                throw new AcceptanceUnconfirmedException(taskId, e);
+
+            if (e is OperationCanceledException)
+                throw;
 
             await ForgetAsync(record, cancellationToken).ConfigureAwait(false);
 
-            throw e switch
-            {
-                StaleWorkflowStateException => new GateRefusedException(GateRefusal.StateMoved, $"The run changed while the decision was being made; nothing was recorded. {e.Message}"),
-                CompletionNotEligibleException or DomainException => new GateRefusedException(GateRefusal.NotCurrent, $"Gate {gateId} cannot be accepted: {e.Message} Nothing was recorded and nothing was changed."),
-                _ => new GateRefusedException(GateRefusal.FinalizationBlocked, $"The acceptance could not be recorded ({e.Message}). Nothing was recorded and nothing was changed."),
-            };
+            throw NotAccepted(gateId, e);
         }
     }
 
-    private static async Task<bool> IsAcceptedAsync(WorkflowTaskService tasks, TaskId taskId, GateId gateId, CancellationToken cancellationToken)
+    /// <summary>The refusal of an ACCEPT that is known not to have been recorded.</summary>
+    private static GateRefusedException NotAccepted(GateId gateId, Exception failure) => failure switch
+    {
+        StaleWorkflowStateException => new GateRefusedException(GateRefusal.StateMoved, $"The run changed while the decision was being made; nothing was recorded. {failure.Message}"),
+        CompletionNotEligibleException or DomainException => new GateRefusedException(GateRefusal.NotCurrent, $"Gate {gateId} cannot be accepted: {failure.Message} Nothing was recorded and nothing was changed."),
+        _ => new GateRefusedException(GateRefusal.FinalizationBlocked, $"The acceptance could not be recorded ({failure.Message}). Nothing was recorded and nothing was changed."),
+    };
+
+    /// <summary>The task as its history has it now, or null when it cannot be read. Never cancelled: it is asked to find out what a cancelled or failed step left.</summary>
+    private static async Task<TaskSnapshot?> TryReadAsync(WorkflowTaskService tasks, TaskId taskId)
     {
         try
         {
-            var task = (await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false)).Task;
-
-            return task.DecisionFor(gateId) is { Action: GateAction.Accept };
+            return await tasks.LoadAsync(taskId, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception)
         {
-            return false;
+            return null;
         }
     }
 
@@ -232,27 +362,29 @@ public sealed class SpecificationFinalization(
         }
     }
 
-    private async Task PromoteAsync(PendingFinalization record, CancellationToken cancellationToken)
+    /// <summary>Promotes what was accepted and verifies it: null when that is done, else what stopped it. A conflict is noted in the workspace's record, so nothing retries it by itself.</summary>
+    private async Task<UnfinishedFinalization?> TryPromoteAsync(PendingFinalization record, CancellationToken cancellationToken)
     {
         try
         {
             await Finalizer.PromoteAsync(record, cancellationToken).ConfigureAwait(false);
+
+            return null;
         }
         catch (FinalizationConflictException e)
         {
-            throw Blocked(record, e);
+            NoteBlocked(record, e);
+
+            return new UnfinishedFinalization(NeedsPerson: true, e.Path, SpecificationAuthorityUnavailableException.Describe(record.RunId, e.Path, e.Message));
         }
         catch (Exception e) when (e is FinalizationFailedException or IOException or UnauthorizedAccessException)
         {
-            throw new GateRefusedException(
-                GateRefusal.FinalizationBlocked,
-                $"Your ACCEPT is recorded, but finalizing the specifications was interrupted ({e.Message}). Current specification files are not authoritative yet; "
-                + $"AgenticWorkflow completes the finalization the next time the workspace is used (run {record.RunId}).");
+            return new UnfinishedFinalization(NeedsPerson: false, ConflictPath: null, e.Message);
         }
     }
 
-    /// <summary>Notes where recovery stopped in the workspace's record, so every reader can say so, and refuses.</summary>
-    private GateRefusedException Blocked(PendingFinalization record, FinalizationConflictException conflict)
+    /// <summary>Notes where recovery stopped in the workspace's record, so every reader can say so.</summary>
+    private void NoteBlocked(PendingFinalization record, FinalizationConflictException conflict)
     {
         try
         {
@@ -260,11 +392,25 @@ public sealed class SpecificationFinalization(
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The refusal below carries it all the same.
+            // Whoever stopped here says so all the same, and the next attempt finds it again.
         }
+    }
+
+    private GateRefusedException Blocked(PendingFinalization record, FinalizationConflictException conflict)
+    {
+        NoteBlocked(record, conflict);
 
         return new GateRefusedException(GateRefusal.FinalizationBlocked, SpecificationAuthorityUnavailableException.Describe(record.RunId, conflict.Path, conflict.Message));
     }
+
+    /// <summary>Why whatever asked for a recovery cannot proceed. It says whose finalization this is, because whoever asks may be asking about another task.</summary>
+    private static GateRefusedException NotRecovered(PendingFinalization record, UnfinishedFinalization stopped)
+        => new(
+            GateRefusal.FinalizationBlocked,
+            stopped.NeedsPerson
+                ? stopped.Detail
+                : $"The specification finalization of run {record.RunId}, whose ACCEPT is recorded, could not be completed just now ({stopped.Detail}). Current specification files are not "
+                  + $"authoritative yet. The controller retries it by itself while it runs, and 'aw continue {record.RunId}' tries at once.");
 
     private async Task RecoverOwnedAsync(string workspacePath, CancellationToken cancellationToken)
     {
@@ -299,7 +445,9 @@ public sealed class SpecificationFinalization(
                     + $"recovery continues the next time the workspace is used. {UnrestorableGuidance}"));
             }
 
-            await PromoteAsync(record, cancellationToken).ConfigureAwait(false);
+            if (await TryPromoteAsync(record, cancellationToken).ConfigureAwait(false) is { } stopped)
+                throw NotRecovered(record, stopped);
+
             await RecordCompletionAsync(tasks, taskId, cancellationToken).ConfigureAwait(false);
         }
 
@@ -307,6 +455,8 @@ public sealed class SpecificationFinalization(
 
         await TryCleanUpAsync(record, cancellationToken).ConfigureAwait(false);
     }
+
+    private bool MayPass(Exception failure) => mayPass?.Invoke(failure) ?? failure is IOException or UnauthorizedAccessException;
 
     /// <summary>The workspace's record, if it has one. A record that cannot be used refuses the work: nothing is discarded or completed from it.</summary>
     private PendingFinalization? FindOrRefuse(string workspacePath)
@@ -357,6 +507,12 @@ public sealed class SpecificationFinalization(
             var tasks = await openTasks(taskId, cancellationToken).ConfigureAwait(false);
 
             return (tasks, (await tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false)).Task);
+        }
+        catch (Exception e) when (e is not OperationCanceledException && MayPass(e))
+        {
+            throw new GateRefusedException(
+                GateRefusal.FinalizationBlocked,
+                $"Run {taskId}, whose history decides whether the finalization is completed or discarded, could not be read just now ({e.Message}). Nothing was completed or discarded; it is tried again.");
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

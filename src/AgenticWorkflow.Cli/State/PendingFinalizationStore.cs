@@ -14,6 +14,7 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
     private const int CurrentVersion = 1;
     private const string RecordFileName = "pending-finalization.json";
     private const string LockFileName = "finalization.lock";
+    private const string ProjectsDirectoryName = "projects";
     private const string TemporarySuffix = ".tmp";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -26,9 +27,34 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
     {
         var path = RecordPath(workspacePath);
 
-        if (!File.Exists(path))
-            return null;
+        return File.Exists(path) ? Read(path) : null;
+    }
 
+    public IReadOnlyList<PendingFinalization> List()
+    {
+        var projects = Path.Combine(stateRoot(), ProjectsDirectoryName);
+
+        if (!Directory.Exists(projects))
+            return [];
+
+        var records = new List<PendingFinalization>();
+
+        foreach (var path in Directory.EnumerateDirectories(projects).Select(project => Path.Combine(project, RecordFileName)).Where(File.Exists))
+        {
+            try
+            {
+                records.Add(Read(path));
+            }
+            catch (FinalizationConflictException)
+            {
+            }
+        }
+
+        return records;
+    }
+
+    private static PendingFinalization Read(string path)
+    {
         try
         {
             var stored = JsonSerializer.Deserialize<StoredRecord>(File.ReadAllText(path), Json);
@@ -115,7 +141,7 @@ internal sealed class PendingFinalizationStore(Func<string> stateRoot) : IPendin
 
     private string RecordPath(string workspace) => Path.Combine(ProjectDirectory(workspace), RecordFileName);
 
-    private string ProjectDirectory(string workspace) => Path.Combine(stateRoot(), "projects", WorkspaceIdentity.KeyOf(workspace));
+    private string ProjectDirectory(string workspace) => Path.Combine(stateRoot(), ProjectsDirectoryName, WorkspaceIdentity.KeyOf(workspace));
 
     private sealed record StoredRecord(int Version, PendingFinalization? Record);
 }

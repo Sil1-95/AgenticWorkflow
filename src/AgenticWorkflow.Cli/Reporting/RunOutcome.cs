@@ -206,6 +206,9 @@ internal static class ExitCodes
     /// <summary>The proof is inconclusive and blocked: either nothing meaningful remains to change (evidence or an external condition is required; <c>aw continue</c> runs a fresh prover over the same candidate) or the working agent's one opportunity is still pending (<c>aw continue</c> gives it).</summary>
     public const int ProofInconclusive = 39;
 
+    /// <summary><c>aw accept</c>: the ACCEPT is recorded and stands, and finalizing what was accepted did not finish, so the run is not completed yet. Not a refusal.</summary>
+    public const int AcceptedNotCompleted = 40;
+
     /// <summary>The conventional "terminated by Ctrl+C" code.</summary>
     public const int Cancelled = 130;
 

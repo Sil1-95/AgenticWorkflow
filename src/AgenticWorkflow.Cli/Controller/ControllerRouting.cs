@@ -243,12 +243,29 @@ internal sealed class ControllerRouting(CliServices services)
         _ => services.IsTerminal ? TaskPresence.Attended : TaskPresence.Unattended,
     };
 
+    /// <summary>What the controller answered to a command that was sent to it.</summary>
     private int Report(ControllerReply reply)
     {
         if (!reply.Ok || reply.Result is not WorkflowAcceptedResult accepted)
-            return Refuse(reply.Error ?? new ControllerError(ControllerErrorCodes.InternalError, "The controller sent neither a result nor an error."));
+        {
+            var error = reply.Error ?? new ControllerError(ControllerErrorCodes.InternalError, "The controller sent neither a result nor an error.");
+
+            return error.Code switch
+            {
+                ControllerErrorCodes.RecordedButUnreadable => Unreported(error, "It is recorded; look at the run with 'aw status'."),
+                ControllerErrorCodes.InternalError => Unreported(error, "Whether anything was recorded is not known; check with 'aw status' before repeating it."),
+                _ => Refuse(error),
+            };
+        }
 
         var id = accepted.Task.TaskId;
+
+        if (accepted.UnfinishedFinalization is { } unfinished)
+        {
+            services.Out.Write(FinalizationText.AcceptedNotCompleted(id.ToString(), unfinished, answeredByController: true));
+
+            return ExitCodes.AcceptedNotCompleted;
+        }
 
         services.Out.WriteLine(accepted.WorkScheduled
             ? $"Accepted. The controller is now working on run {id} in the background. Follow it with 'aw status {id}'."
@@ -261,6 +278,15 @@ internal sealed class ControllerRouting(CliServices services)
     {
         services.Error.WriteLine($"The controller refused the command ({error.Code}): {error.Message}");
         services.Error.WriteLine("Nothing was recorded.");
+
+        return CtlCommand.ExitCode(error.Code);
+    }
+
+    /// <summary>A command that failed without being refused: nothing here may say that nothing was recorded.</summary>
+    private int Unreported(ControllerError error, string whatItMeans)
+    {
+        services.Error.WriteLine($"The controller could not report the command ({error.Code}): {error.Message}");
+        services.Error.WriteLine(whatItMeans);
 
         return CtlCommand.ExitCode(error.Code);
     }

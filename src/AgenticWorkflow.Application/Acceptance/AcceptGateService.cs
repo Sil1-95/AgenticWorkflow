@@ -73,8 +73,9 @@ public sealed class GateRefusedException(GateRefusal reason, string message) : E
 }
 
 /// <summary>A decision that was recorded: the gate it closed and the task as it now stands.</summary>
-/// <param name="Finalization">What accepting did to the specification workspace; null for any other decision and for a task without a specification change.</param>
-public sealed record GateOutcome(Gate Gate, TaskChange Change, FinalizationPlan? Finalization = null);
+/// <param name="Finalization">What accepting does to the specification workspace; null for any other decision and for a task without a specification change.</param>
+/// <param name="Unfinished">Set when an ACCEPT is recorded and its finalization did not finish: the task is accepted and not completed.</param>
+public sealed record GateOutcome(Gate Gate, TaskChange Change, FinalizationPlan? Finalization = null, UnfinishedFinalization? Unfinished = null);
 
 /// <summary>
 /// The person's side of the workflow-owned ACCEPT gate, for runs that require acceptance (a run created with no acceptance has no gate and every decision is refused). It works from nothing but the durable event stream (and, for ACCEPT, a read of the
@@ -155,9 +156,9 @@ public sealed class AcceptGateService
         }
 
         // ACCEPT authorizes this exact finalization and is recorded in the run's history before the first current specification changes; COMPLETED is a separate event, recorded once the finalization is done and verified.
-        var change = await _finalization!.AcceptAsync(_tasks, taskId, gate.Id, plan, workspacePath, cancellationToken).ConfigureAwait(false);
+        var accepted = await _finalization!.AcceptAsync(_tasks, taskId, gate.Id, plan, workspacePath, cancellationToken).ConfigureAwait(false);
 
-        return new GateOutcome(gate, change, plan);
+        return new GateOutcome(gate, accepted.Change, plan, accepted.Unfinished);
     }
 
     /// <summary>

@@ -16,6 +16,9 @@ internal enum ControllerExit
 
     /// <summary>Another controller already serves this state root; nothing was started and nothing was changed.</summary>
     AlreadyRunning,
+
+    /// <summary>Automatic recovery ended while the controller was to go on serving, so it stopped. What is unfinished stays durable for the next controller.</summary>
+    MaintenanceFailed,
 }
 
 internal sealed record ControllerHostOptions
@@ -55,6 +58,10 @@ internal sealed record ControllerHostOptions
 /// <para>
 /// Order matters for stale endpoints: the instance lock is taken first, so if it is held another controller is alive and this one leaves without touching anything, and
 /// if it is free any endpoint that exists is stale and the transport replaces it. On the way out the endpoint is removed before the lock is released.
+/// </para>
+/// <para>
+/// A durable controller does not serve without its automatic recovery: should that end other than by the controller stopping, the controller stops too, and nothing
+/// restarts it in place.
 /// </para>
 /// </summary>
 internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalog catalog, ControllerHostOptions options, ControllerLog log, ISupervisedWorkflow? workflow = null, bool durable = true) : IControllerLifecycle
@@ -104,12 +111,18 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
         ready?.Invoke(info);
 
         var watcher = options.IdleTimeout > TimeSpan.Zero ? WatchIdleAsync(activity, _stop.Token) : Task.CompletedTask;
+        var maintenance = Task.CompletedTask;
 
         try
         {
             // Clients that connect meanwhile wait in the listener's backlog: nobody is told anything about a run before it has been put into a defined state.
             if (workflow is not null && durable)
+            {
                 await RecoverAsync(workflow).ConfigureAwait(false);
+
+                // What recovers by itself is retried for as long as this controller serves, whoever is or is not connected.
+                maintenance = MaintainAsync(workflow);
+            }
 
             var failures = 0;
 
@@ -145,6 +158,10 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
             await listener.DisposeAsync().ConfigureAwait(false);
             await DrainAsync(running, connections, options.ShutdownGrace).ConfigureAwait(false);
 
+            // The loop ends with the controller, also when the controller is leaving because serving failed.
+            await _stop.CancelAsync().ConfigureAwait(false);
+            await maintenance.ConfigureAwait(false);
+
             if (workflow is not null)
                 await workflow.StopAsync(options.WorkShutdownGrace).ConfigureAwait(false);
 
@@ -171,6 +188,32 @@ internal sealed class ControllerHost(IControllerTransport transport, ITaskCatalo
             // A fault in recovery never keeps the controller from serving; the runs stay as they are, and each is reconciled again by the next controller or by 'continue'.
             log.Write($"recovery failed ({e.GetType().Name})");
         }
+    }
+
+    private async Task MaintainAsync(ISupervisedWorkflow supervised)
+    {
+        try
+        {
+            await supervised.MaintainAsync(_stop.Token).ConfigureAwait(false);
+
+            if (!_stop.IsCancellationRequested)
+                FailMaintenance("it returned");
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
+            // the controller is stopping
+        }
+        catch (Exception e)
+        {
+            // Never the message: it can carry a path.
+            FailMaintenance(e.GetType().Name);
+        }
+    }
+
+    private void FailMaintenance(string how)
+    {
+        log.Write($"automatic recovery ended unexpectedly ({how}); the controller stops, and the next one recovers what is unfinished");
+        Stop(ControllerExit.MaintenanceFailed);
     }
 
     private void Stop(ControllerExit reason)

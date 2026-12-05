@@ -174,14 +174,37 @@ public sealed class ControllerServerSession(
     };
 
     private static async Task ReplyAsync(Stream stream, ControllerReply reply, CancellationToken cancellationToken)
+        => await ControllerWire.WriteFrameAsync(stream, Payload(reply), ControllerProtocol.MaxReplyBytes, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// The reply's bytes. One that cannot be framed is the controller's failure, not a reason to cut the connection; and when it answered a recorded operation, what is
+    /// sent instead still says that it was recorded.
+    /// </summary>
+    private static byte[] Payload(ControllerReply reply)
     {
-        var payload = ControllerWire.Encode(reply);
+        const string TooLarge = "The reply is larger than the protocol allows.";
+        var recorded = reply.Result as WorkflowAcceptedResult;
+        string why;
 
-        // A reply that cannot be framed is the controller's failure, not a reason to cut the connection.
-        if (payload.Length > ControllerProtocol.MaxReplyBytes)
-            payload = ControllerWire.Encode(ControllerReply.Failure(ControllerErrorCodes.InternalError, "The reply is larger than the protocol allows.", reply.ProtocolVersion));
+        try
+        {
+            var payload = ControllerWire.Encode(reply);
 
-        await ControllerWire.WriteFrameAsync(stream, payload, ControllerProtocol.MaxReplyBytes, cancellationToken).ConfigureAwait(false);
+            if (payload.Length <= ControllerProtocol.MaxReplyBytes)
+                return payload;
+
+            why = TooLarge;
+        }
+        catch (Exception) when (recorded is not null)
+        {
+            why = "The reply could not be written.";
+        }
+
+        var instead = recorded is null
+            ? ControllerReply.Failure(ControllerErrorCodes.InternalError, why)
+            : ControllerDispatcher.RecordedButUnreported(recorded.Operation, recorded.UnfinishedFinalization, $"its result cannot be sent. {why}");
+
+        return ControllerWire.Encode(instead with { ProtocolVersion = reply.ProtocolVersion });
     }
 
     private static Task WriteAsync(Stream stream, ControllerWelcome welcome, CancellationToken cancellationToken)

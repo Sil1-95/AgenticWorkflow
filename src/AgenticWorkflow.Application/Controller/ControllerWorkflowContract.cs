@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Application.Direct;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Core.Identity;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Roles;
@@ -191,6 +192,12 @@ public sealed record WorkflowAcceptedResult : ControllerResult
 
     /// <summary>The task as it stands after the operation. Follow it by reading the task again.</summary>
     public required TaskReadModel Task { get; init; }
+
+    /// <summary>
+    /// Set when an ACCEPT is recorded and finalizing what was accepted did not finish: the decision succeeded and stands, and the task is not completed yet. Null
+    /// otherwise.
+    /// </summary>
+    public UnfinishedFinalization? UnfinishedFinalization { get; init; }
 }
 
 // ---- the validated form: what the controller's workflow acts on -------------------------------------------------------------------
@@ -259,7 +266,11 @@ public sealed record WorkflowOutcome
 
     public ControllerError? Refusal { get; private init; }
 
-    public static WorkflowOutcome Recorded(TaskId taskId, bool workScheduled) => new() { TaskId = taskId, WorkScheduled = workScheduled };
+    /// <summary>Set when what was recorded is an ACCEPT whose finalization did not finish.</summary>
+    public UnfinishedFinalization? UnfinishedFinalization { get; private init; }
+
+    public static WorkflowOutcome Recorded(TaskId taskId, bool workScheduled, UnfinishedFinalization? unfinishedFinalization = null)
+        => new() { TaskId = taskId, WorkScheduled = workScheduled, UnfinishedFinalization = unfinishedFinalization };
 
     /// <summary>Nothing was recorded, and the controller says why. <paramref name="code"/> is one of <see cref="ControllerErrorCodes"/>.</summary>
     public static WorkflowOutcome Refused(string code, string message) => new() { Refusal = new ControllerError(code, message) };

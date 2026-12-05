@@ -39,7 +39,7 @@ internal sealed class SupervisedController : IAsyncDisposable
 
     public Task<ControllerExit> Exit { get; }
 
-    public static async Task<SupervisedController> StartAsync(CliHarness harness, TimeSpan? idle = null, bool durable = true, TimeProvider? time = null)
+    public static async Task<SupervisedController> StartAsync(CliHarness harness, TimeSpan? idle = null, bool durable = true, TimeProvider? time = null, FinalizationRetryPolicy? retry = null)
     {
         var services = harness.Services();
         var root = RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData);
@@ -56,7 +56,7 @@ internal sealed class SupervisedController : IAsyncDisposable
             new RunTaskCatalog(services, store),
             new ControllerHostOptions { InstanceLockPath = paths.InstanceLock, Version = "test", InstanceId = instanceId, IdleTimeout = idle ?? TimeSpan.Zero, WorkShutdownGrace = TimeSpan.FromSeconds(3), Time = time ?? TimeProvider.System },
             log,
-            new ControllerWorkflow(services, store, supervisor, reconciler, log.Write),
+            new ControllerWorkflow(services, store, supervisor, reconciler, log.Write, retry),
             durable);
 
         var ready = new TaskCompletionSource<ControllerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);

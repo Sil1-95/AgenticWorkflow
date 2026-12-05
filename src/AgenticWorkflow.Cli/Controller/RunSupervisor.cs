@@ -259,7 +259,7 @@ internal sealed class RunSupervisor(CliServices services, RunStore store, Guid c
     }
 
     /// <summary>Writes the warnings of a supervised stretch to the controller's log, one bounded line at a time.</summary>
-    private sealed class LogWriter(Action<string> write) : TextWriter
+    internal sealed class LogWriter(Action<string> write) : TextWriter
     {
         private const int MaxLine = 300;
 

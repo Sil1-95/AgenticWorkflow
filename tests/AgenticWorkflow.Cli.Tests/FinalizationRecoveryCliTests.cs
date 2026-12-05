@@ -78,6 +78,8 @@ public sealed partial class FinalizationCliTests
     {
         public PendingFinalization? Find(string workspacePath) => inner.Find(workspacePath);
 
+        public IReadOnlyList<PendingFinalization> List() => inner.List();
+
         public IDisposable? TryAcquireOwnership(string workspacePath) => inner.TryAcquireOwnership(workspacePath);
 
         public void Write(PendingFinalization record)
@@ -123,14 +125,34 @@ public sealed partial class FinalizationCliTests
         return Snapshot(clean, runId);
     }
 
-    /// <summary>Accepts the task with the given faults armed; what the CLI reports is an internal error, because the process "died".</summary>
+    /// <summary>
+    /// Accepts the task with the given faults armed; the "process died" leaves the state a death at that point would. What the CLI still manages to report follows what the
+    /// history holds by then: an internal error before the ACCEPT, a recorded ACCEPT naming the failure until the COMPLETED, and a completed task after it.
+    /// </summary>
     private static async Task CrashDuringAcceptAsync(CliHarness harness, TaskId runId, GateId gate)
     {
         var shown = await FingerprintAsync(harness, runId);
         harness.ResetOutput();
 
-        Assert.Equal(ExitCodes.InternalError, await harness.RunAsync("accept", runId.ToString(), "--gate", gate.ToString(), "--finalization", shown));
-        Assert.Contains(nameof(SimulatedCrash), harness.Error.ToString());
+        var exit = await harness.RunAsync("accept", runId.ToString(), "--gate", gate.ToString(), "--finalization", shown);
+
+        var task = await LoadAsync(harness, runId);
+
+        if (task.WorkflowState == WorkflowState.Completed)
+        {
+            Assert.Equal(ExitCodes.Success, exit);
+        }
+        else if (task.AcceptedPendingCompletion is not null)
+        {
+            Assert.Equal(ExitCodes.AcceptedNotCompleted, exit);
+            Assert.Contains("Your ACCEPT is recorded and stands.", harness.Out.ToString());
+            Assert.Contains(nameof(SimulatedCrash), harness.Out.ToString());
+        }
+        else
+        {
+            Assert.Equal(ExitCodes.InternalError, exit);
+            Assert.Contains(nameof(SimulatedCrash), harness.Error.ToString());
+        }
 
         harness.Finalizer = null;
         harness.PendingFinalizations = null;

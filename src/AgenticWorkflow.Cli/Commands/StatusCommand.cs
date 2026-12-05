@@ -167,12 +167,15 @@ internal sealed class StatusCommand(CliServices services)
         }
 
         AppendRecovery(text, task, recovery);
-        await AppendGateAsync(text, runId, task, metadata, cancellationToken).ConfigureAwait(false);
+
+        var refused = RefusesOperations(task, recovery);
+
+        await AppendGateAsync(text, runId, task, metadata, refused, cancellationToken).ConfigureAwait(false);
 
         var recoverable = RecoverableContinuation.Find(task);
 
         if (recoverable is not null)
-            AppendRecoverableContinuation(text, store, runId, task, recoverable, recorded);
+            AppendRecoverableContinuation(text, store, runId, task, recoverable, recorded, refused);
         else
             AppendExecutionState(text, store, runId, task, recovery);
 
@@ -240,11 +243,17 @@ internal sealed class StatusCommand(CliServices services)
         var accepted = task.AcceptedPendingCompletion is not null;
 
         text.AppendLine();
-        text.Append(FinalizationText.Recovery(recovery, accepted));
+        text.Append(FinalizationText.Recovery(recovery, task.Id.ToString(), accepted));
 
-        if (recovery is { NeedsPerson: true, Completed: false } && !accepted && !task.IsTerminal)
+        if (RefusesOperations(task, recovery))
             text.AppendLine("Until it is repaired, the decisions, 'aw continue' and 'aw abort' of this run are refused and record nothing.");
     }
+
+    /// <summary>Whether the project's recovery is blocked, so that the controller refuses every decision, 'aw continue' and 'aw abort' of this run: none is then offered.</summary>
+    private static bool RefusesOperations(WorkflowTask task, FinalizationRecoveryView? recovery)
+        => recovery is { NeedsPerson: true, Completed: false } && task.AcceptedPendingCompletion is null && !task.IsTerminal;
+
+    private const string NoActionWhileBlocked = "Actions: none while the project's specification recovery is blocked.";
 
     /// <summary>What can be done for an accepted run that is not completed: its finalization is rolled forward, unless a person has to repair something first.</summary>
     private static void AppendAcceptedAction(StringBuilder text, TaskId runId, FinalizationRecoveryView? recovery)
@@ -260,11 +269,12 @@ internal sealed class StatusCommand(CliServices services)
             var where = recovery.ConflictPath is null ? string.Empty : $" at '{recovery.ConflictPath}'";
 
             text.AppendLine($"Action: repair first. Recovery is blocked{where}: restore or repair what is described under 'Automatic recovery stopped' above.");
-            text.AppendLine($"  Only then can 'aw continue {runId}' complete the accepted finalization. No agent is started and nothing is decided again.");
+            text.AppendLine($"  Only then can 'aw continue {runId}' complete the accepted finalization; automatic retries have stopped. No agent is started and nothing is decided again.");
         }
         else
         {
             text.AppendLine($"Action: 'aw continue {runId}' completes the accepted finalization. No agent is started and nothing is decided again.");
+            text.AppendLine("  A running controller retries it automatically, and the next controller start also recovers it.");
         }
     }
 
@@ -280,14 +290,14 @@ internal sealed class StatusCommand(CliServices services)
     /// actions that decide it) and the history of gates already decided. Whether the working tree still matches the verified state is the one fact read from
     /// outside the stream, and it is only informational here: <c>aw accept</c> checks it again at the moment of the decision.
     /// </summary>
-    private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, CancellationToken cancellationToken)
+    private async Task AppendGateAsync(StringBuilder text, TaskId runId, WorkflowTask task, RunMetadata? metadata, bool refused, CancellationToken cancellationToken)
     {
         if (task.PendingGate is { Type: GateType.Clarify } question)
-            AppendQuestion(text, runId, task, question);
+            AppendQuestion(text, runId, task, question, refused);
         else if (task.PendingGate is { Type: GateType.What } proposal)
-            AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false));
+            AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false), refused);
         else if (task.PendingGate is { Type: GateType.How } how)
-            AppendHowProposal(text, runId, task, how, await ReviewAsync(task, how, cancellationToken).ConfigureAwait(false));
+            AppendHowProposal(text, runId, task, how, await ReviewAsync(task, how, cancellationToken).ConfigureAwait(false), refused);
         else if (task.PendingGate is { } pending)
         {
             var semantic = task.SemanticRevisions.First(r => r.Id == pending.SemanticRevisionId);
@@ -319,13 +329,21 @@ internal sealed class StatusCommand(CliServices services)
             }
 
             text.AppendLine();
-            text.AppendLine("Actions:");
 
-            if (current)
-                text.AppendLine($"  aw accept {runId} --gate {pending.Id}");
+            if (refused)
+            {
+                text.AppendLine(NoActionWhileBlocked);
+            }
+            else
+            {
+                text.AppendLine("Actions:");
 
-            text.AppendLine($"  aw request-changes {runId} --gate {pending.Id} --feedback \"<what to change>\"");
-            text.AppendLine($"  aw abort {runId}");
+                if (current)
+                    text.AppendLine($"  aw accept {runId} --gate {pending.Id}");
+
+                text.AppendLine($"  aw request-changes {runId} --gate {pending.Id} --feedback \"<what to change>\"");
+                text.AppendLine($"  aw abort {runId}");
+            }
         }
 
         var closed = task.Gates.Where(g => g.Id != task.PendingGate?.Id).ToList();
@@ -401,7 +419,7 @@ internal sealed class StatusCommand(CliServices services)
     private Task<ProposalReview?> ReviewAsync(WorkflowTask task, Gate gate, CancellationToken cancellationToken)
         => RunProposalReviewReader.TryReadAsync(new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData)), task, gate, cancellationToken);
 
-    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review)
+    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, bool refused)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: WHAT (a requirements proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
@@ -413,6 +431,14 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine($"  binding: {(task.IsCurrent(proposal) ? "current" : "STALE; it was proposed under an earlier semantic revision and cannot be approved")}");
         text.AppendLine("  nothing was implemented, verified or completed; no implementation is bound to this proposal");
         text.AppendLine();
+
+        if (refused)
+        {
+            text.AppendLine(NoActionWhileBlocked);
+
+            return;
+        }
+
         text.AppendLine("Actions:");
 
         if (task.IsCurrent(proposal))
@@ -425,7 +451,7 @@ internal sealed class StatusCommand(CliServices services)
     /// The open HOW proposal, entirely from the replayed stream: every section, why approval is warranted, what it binds, whether it is still current and the
     /// actions. It needs no agent session and no <c>hc attach</c>: the decision is a command.
     /// </summary>
-    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review)
+    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, bool refused)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: HOW (a design proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
@@ -437,6 +463,14 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine($"  binding: {(task.IsCurrent(proposal) ? "current" : "STALE; it was proposed under an earlier semantic revision and cannot be approved")}");
         text.AppendLine("  nothing was implemented, verified or completed; no implementation is bound to this proposal");
         text.AppendLine();
+
+        if (refused)
+        {
+            text.AppendLine(NoActionWhileBlocked);
+
+            return;
+        }
+
         text.AppendLine("Actions:");
 
         if (task.IsCurrent(proposal))
@@ -449,7 +483,7 @@ internal sealed class StatusCommand(CliServices services)
     /// The open CLARIFY question, entirely from the replayed stream: what is asked, why it matters, the semantic revision it was asked under, whether it is
     /// still current, and the two actions. It needs no agent session and no <c>hc attach</c>: the answer is given with a command.
     /// </summary>
-    private static void AppendQuestion(StringBuilder text, TaskId runId, WorkflowTask task, Gate question)
+    private static void AppendQuestion(StringBuilder text, TaskId runId, WorkflowTask task, Gate question, bool refused)
     {
         var asked = question.Clarification!;
         var semantic = task.SemanticRevisions.First(r => r.Id == question.SemanticRevisionId);
@@ -464,6 +498,14 @@ internal sealed class StatusCommand(CliServices services)
         text.AppendLine($"  binding: {(task.IsCurrent(question) ? "current" : "STALE; it was asked under an earlier semantic revision and cannot be answered")}");
         text.AppendLine("  nothing was verified and nothing is complete; no implementation is bound to this question");
         text.AppendLine();
+
+        if (refused)
+        {
+            text.AppendLine(NoActionWhileBlocked);
+
+            return;
+        }
+
         text.AppendLine("Actions:");
 
         if (task.IsCurrent(question))
@@ -499,7 +541,7 @@ internal sealed class StatusCommand(CliServices services)
     /// A run BLOCKED because the continuation of a human's requested changes failed (<see cref="RecoverableContinuation"/>): what work is pending (from the
     /// replayed stream), what is known about how it can be continued (the run's own files; the conversation id is never printed) and the two actions.
     /// </summary>
-    private void AppendRecoverableContinuation(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, RunOutcomeRecord? recorded)
+    private void AppendRecoverableContinuation(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, RunOutcomeRecord? recorded, bool refused)
     {
         text.AppendLine();
         text.AppendLine("Pending work:");
@@ -572,6 +614,14 @@ internal sealed class StatusCommand(CliServices services)
             text.AppendLine($"  last continuation: {last}");
 
         text.AppendLine();
+
+        if (refused)
+        {
+            text.AppendLine(NoActionWhileBlocked);
+
+            return;
+        }
+
         text.AppendLine("Action:");
 
         // A judge that never started may still be given another profile: that is the way out when the selected one cannot be launched.
@@ -623,6 +673,15 @@ internal sealed class StatusCommand(CliServices services)
     /// </summary>
     private static void AppendExecutionState(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, FinalizationRecoveryView? recovery)
     {
+        // What each of these states offers is among what is refused while the project's recovery is blocked.
+        if (task.WorkflowState is WorkflowState.Blocked or WorkflowState.AwaitingHuman && task.PendingGate is null && RefusesOperations(task, recovery))
+        {
+            text.AppendLine();
+            text.AppendLine(NoActionWhileBlocked);
+
+            return;
+        }
+
         if (task.WorkflowState == WorkflowState.Blocked)
         {
             if (WhatStageBlock.IsBlockedBy(task))

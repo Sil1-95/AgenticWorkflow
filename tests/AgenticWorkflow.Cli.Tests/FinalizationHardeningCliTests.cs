@@ -376,7 +376,7 @@ public sealed partial class FinalizationCliTests
         var clean = await CleanResultAsync();
         using var harness = SeededHarness();
         var (runId, gate) = await SeveralAtAcceptAsync(harness);
-        await using var controller = await SupervisedController.StartAsync(harness);
+        await using var controller = await SupervisedController.StartAsync(harness, retry: NotDuringThisTest);
         harness.Finalizer = CrashingAt(LocalSpecificationFinalizer.PromotedCheckpoint + DesignPath);
         await CrashDuringDirectAcceptAsync(harness, runId, gate);
 
@@ -392,7 +392,8 @@ public sealed partial class FinalizationCliTests
         var shown = await FingerprintAsync(harness, runId);
         harness.ResetOutput();
 
-        Assert.Equal(ExitCodes.InternalError, await harness.RunAsync("accept", runId.ToString(), "--gate", gate.ToString(), "--finalization", shown, "--direct"));
+        Assert.Equal(ExitCodes.AcceptedNotCompleted, await harness.RunAsync("accept", runId.ToString(), "--gate", gate.ToString(), "--finalization", shown, "--direct"));
+        Assert.Contains(nameof(SimulatedCrash), harness.Out.ToString());
 
         harness.Finalizer = null;
         harness.ResetOutput();

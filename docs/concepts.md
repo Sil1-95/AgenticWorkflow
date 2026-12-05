@@ -235,7 +235,8 @@ Accepting is ordered so that the project is never left half-finalized:
 4. Last, the task is completed, and the pending record and the kept result are removed.
 
 **ACCEPT and COMPLETED are two separate facts.** ACCEPT authorizes the finalization and stands from the moment it is recorded: nothing can revoke it, and request changes and abort are no longer offered
-for that gate. COMPLETED says the finalization finished. Between the two the task is accepted and not completed, and `aw status` and the cockpit say so ("Accepted — finalizing") instead of asking
+for that gate. Whatever happens afterwards, a cancellation or an unexpected failure included, your ACCEPT is never reported as refused or unrecorded: if the finalization does not finish, `aw accept` and
+the cockpit say that the ACCEPT is recorded and the task is not completed yet (exit 40), and an unexpected failure is named as one. COMPLETED says the finalization finished. Between the two the task is accepted and not completed, and `aw status` and the cockpit say so ("Accepted — finalizing") instead of asking
 for the ACCEPT again. A task that was accepted and completed is final: accepting it again is refused.
 
 ### Recovering an interrupted finalization
@@ -246,10 +247,13 @@ Recovery is decided by the run's history, and after an ACCEPT it only moves forw
 * **ACCEPT was recorded.** Exactly the accepted result is completed (work already done is recognized), verified, and the task completed. No agent is involved and nothing is decided again.
 * **The task is already completed.** Only the leftover record is removed. The project files are not touched again, whatever they hold by then.
 
-The controller recovers when it starts. So does the next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project, before it does anything else, so no task ever
-starts from the old or a half-promoted specification. Until then the specification files are not read as current: `aw status` names the owning run and repairs nothing. An approved WHAT or HOW keeps binding meanwhile: files that cannot be read because of the recovery make no approval stale.
+**An interruption that needs no one is recovered by the controller by itself**, for example when another program held a file for a moment. While it runs, the controller retries: after 1 second, then
+after twice the previous delay, never more than 30 seconds apart, and for as long as it takes. No agent is involved, and you are not asked for anything. It also recovers when it starts, and so does the
+next `run`, `continue`, `approve`, `answer`, `accept`, `request-changes` or `abort` in that project, before it does anything else, so no task ever starts from the old or a half-promoted specification.
+Without a running controller (commands run with `--direct`), those commands and the next controller start are what recover. Until then the specification files are not read as current: `aw status` names the owning run and repairs nothing. An approved WHAT or HOW keeps binding meanwhile: files that cannot be read because of the recovery make no approval stale.
 
-**When recovery cannot continue safely it stops, changes nothing further and needs you.** The task, the task list and the cockpit's count of what needs you say so, and `aw status` names the reason:
+**When recovery cannot continue safely it stops, changes nothing further and needs you.** Automatic retries then stop: repair what is named, and run `aw continue <run-id>` (a controller start
+tries again too). The task, the task list and the cockpit's count of what needs you say so, and `aw status` names the reason:
 
 | Reason | What to do |
 |---|---|

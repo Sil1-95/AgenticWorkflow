@@ -81,7 +81,8 @@ internal static class Help
         22 the agent proposed the HOW and awaits your APPROVAL; 23 the HOW stage was violated (blocked); 24 an independent REVIEW is required but no reviewer profile is bound (blocked); 25 the reviewer modified the workspace (blocked);
         26 the independent review still requires changes after the last turn; 27 formal PROVE is required but no prover profile is bound (blocked); 28 the prover modified the workspace (blocked);
         29 the proof still fails after the last turn; 30 PROVE is required but no Proof Contract was submitted (blocked); 33 doctor found a failing check; 34 the execution strategy was violated (blocked); 35 execution was delegated and no Worker profile is bound (blocked); 36 execution was delegated and the selected Worker could not be started (blocked); 37 nothing was changed and no
-        no-change conclusion was given (blocked); 38 current specifications or the approved WHAT or HOW were changed during a turn, an interrupted one included (blocked); 130 cancelled. After an agent reclassification the WHAT/HOW
+        no-change conclusion was given (blocked); 38 current specifications or the approved WHAT or HOW were changed during a turn, an interrupted one included (blocked); 40 your ACCEPT is recorded and its
+        finalization did not finish, so the run is not completed yet (not a refusal; a running controller retries what needs no one); 130 cancelled. After an agent reclassification the WHAT/HOW
         proposal is revised and the run ends with exit 20 / 22 again ('aw status' shows 'reclassified').
         See docs/cli.md for the command reference and docs/concepts.md for the workflow.
 

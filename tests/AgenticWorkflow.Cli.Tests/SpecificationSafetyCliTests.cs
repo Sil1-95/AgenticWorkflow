@@ -201,6 +201,13 @@ public sealed class SpecificationSafetyCliTests
         var before = await run.LoadAsync();
         File.WriteAllText(Full(run.Harness, run.Proposal), "another requirement\n");
 
+        // what the cockpit disables 'Send answer' on says the same as the refusal below
+        var (read, status) = await CommandAsync(run.Harness, "status", run.Id.ToString(), "--json");
+        Assert.True(read == 0, status);
+
+        using (var document = System.Text.Json.JsonDocument.Parse(status[status.IndexOf('{')..(status.LastIndexOf('}') + 1)]))
+            Assert.Equal("drifted", document.RootElement.GetProperty("operational").GetProperty("whatFiles").GetProperty("status").GetString());
+
         var (exit, refused) = await CommandAsync(run.Harness, "answer", run.Id.ToString(), "--question", gate.ToString(), "--text", "The first.");
 
         Assert.True(exit == 18, refused);

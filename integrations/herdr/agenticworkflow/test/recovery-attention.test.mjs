@@ -154,6 +154,7 @@ test("a task whose own recovery stopped says so first: the ACCEPT stands, the fi
   assert.match(text, /^Specification recovery stopped\./);
   assert.match(text, /current specification files cannot be treated as authoritative until this conflict is resolved/);
   assert.ok(text.indexOf(`Conflict: ${SPEC}`) < text.indexOf("Required action:"));
+  assert.match(text, /Automatic retries have stopped\. Required action:/);
   assert.match(text, new RegExp(`Required action: resolve the conflict at that file, then run \`aw continue ${TASK_ID}\`\\.`));
   assert.ok(text.indexOf("Required action:") < text.indexOf("Put the accepted content back."), "the short action comes before the controller's explanation");
 });

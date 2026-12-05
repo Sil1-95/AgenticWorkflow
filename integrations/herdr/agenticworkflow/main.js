@@ -12,7 +12,7 @@ import { randomUUID } from "crypto";
 
 import { AwClient, explain, KIND } from "./lib/aw.js";
 import { rowsOf, needsYou, detailOf, movedBackNotices, executionLine } from "./lib/model.js";
-import { NOT_AUTHORITATIVE_TEXT, authorityNoticeOf, authorityTitleOf, blockedRecoveryOf, recoveryLine, recoveryNotice } from "./lib/finalization.js";
+import { NOT_AUTHORITATIVE_TEXT, authorityNoticeOf, authorityTitleOf, blockedRecoveryOf, recordedOutcome, recoveryLine, recoveryNotice } from "./lib/finalization.js";
 import { DEFAULT_TAB, HISTORY_PAGE, TABS, artifactsOf, actorLabel, assignmentOf, assuranceOf, attentionOf, diagnosticsOf, findingsOf, historyOf, historyWindow, implementationSummary, nowLineOf, placeOf, stamped, standingText, titleOf, whyOf } from "./lib/supervision.js";
 import { decisionPanel, buildFromPanel, actionAvailability, recoveryPanel, bindingCards, blockedAgentNote, RESUME_HELP } from "./lib/controls.js";
 import { fileSections } from "./lib/specification.js";
@@ -370,8 +370,10 @@ export default class Cockpit extends View {
         async () => {
           const display = workspace ? displayFor(await this.projectOf(space), workspace) : null;
           const res = await this.client.send(withDisplay(built.request, display));
-          if (res.ok) this.say("good", done);
-          else this.say(res.error.kind === KIND.stale ? "attention" : "blocked", explain(res.error));
+          if (res.ok) {
+            const outcome = recordedOutcome(done, res.value);
+            this.say(outcome.tone, outcome.text);
+          } else this.say(res.error.kind === KIND.stale ? "attention" : "blocked", explain(res.error));
         },
         async () => {
           await this.refreshNow();

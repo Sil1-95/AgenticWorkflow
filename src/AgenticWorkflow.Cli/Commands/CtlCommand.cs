@@ -174,7 +174,7 @@ internal sealed class CtlCommand(CliServices services)
             or ControllerErrorCodes.IllegalState or ControllerErrorCodes.RunOwned or ControllerErrorCodes.WorkspaceChanged or ControllerErrorCodes.StateMoved or ControllerErrorCodes.PreconditionFailed
             => ExitCodes.GateDecisionRefused,
         ControllerErrorCodes.NotFound => ExitCodes.RunNotFound,
-        ControllerErrorCodes.StateUnreadable => ExitCodes.RunStateUnreadable,
+        ControllerErrorCodes.StateUnreadable or ControllerErrorCodes.RecordedButUnreadable => ExitCodes.RunStateUnreadable,
         ControllerErrorCodes.IncompatibleProtocol => ExitCodes.ControllerIncompatible,
         ControllerErrorCodes.ControllerUnavailable or ControllerErrorCodes.ControllerUnresponsive or ControllerErrorCodes.ShuttingDown or ControllerErrorCodes.ControllerNotDurable => ExitCodes.ControllerUnavailable,
         _ => ExitCodes.InternalError,
@@ -229,7 +229,7 @@ internal sealed class CtlCommand(CliServices services)
 
         try
         {
-            await host.RunAsync(
+            var exit = await host.RunAsync(
                 info =>
                 {
                     if (!request.Background)
@@ -237,8 +237,9 @@ internal sealed class CtlCommand(CliServices services)
                 },
                 linked.Token).ConfigureAwait(false);
 
-            // Every way of stopping is a normal end, and a second controller that found the first one running has done what was asked of it: a controller is running.
-            return ExitCodes.Success;
+            // Apart from a failure of its own, every way of stopping is a normal end, and a second controller that found the first one running has done what was asked of it: a
+            // controller is running.
+            return exit == ControllerExit.MaintenanceFailed ? ExitCodes.InternalError : ExitCodes.Success;
         }
         catch (ControllerEndpointException e)
         {

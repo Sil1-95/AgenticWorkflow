@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using AgenticWorkflow.Application.Controller;
+using AgenticWorkflow.Application.Finalization;
 using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Identity;
 
@@ -380,6 +381,67 @@ public sealed class ControllerProtocolTests
         Assert.DoesNotContain("secret", reply.Error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(connection.Log, line => line.Contains("secret", StringComparison.Ordinal));   // not even the log carries the exception's message
         Assert.Contains(connection.Log, line => line.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
+    }
+
+    // ---- an operation that is recorded is never reported as anything else ----------------------------------------------------
+
+    /// <summary>A workflow that records whatever it is asked, with the ACCEPT's finalization left unfinished when it says so.</summary>
+    private sealed class RecordingWorkflow(TaskId taskId, UnfinishedFinalization? unfinished) : IControllerWorkflow
+    {
+        public int ActiveRuns => 0;
+
+        public Task<WorkflowOutcome> ExecuteAsync(WorkflowInstruction instruction, CancellationToken cancellationToken)
+            => Task.FromResult(WorkflowOutcome.Recorded(taskId, workScheduled: false, unfinished));
+    }
+
+    private static AcceptTaskRequest Acceptance(Guid taskId) => new()
+    {
+        TaskId = taskId.ToString("D"),
+        GateId = Guid.NewGuid().ToString("D"),
+        SemanticRevisionId = Guid.NewGuid().ToString("D"),
+        ImplementationRevisionId = Guid.NewGuid().ToString("D"),
+        VerificationRunId = Guid.NewGuid().ToString("D"),
+    };
+
+    [Theory]
+    [InlineData(false, "Your ACCEPT is recorded, but")]
+    [InlineData(true, "Your ACCEPT is recorded and its finalization did not finish, but")]
+    public async Task A_task_that_cannot_be_read_after_a_recorded_ACCEPT_is_reported_as_recorded(bool interrupted, string said)
+    {
+        var catalog = new FakeCatalog { Fail = true };
+        var log = new List<string>();
+        var id = Guid.NewGuid();
+        var workflow = new RecordingWorkflow(new TaskId(id), interrupted ? new UnfinishedFinalization(false, null, "held") : null);
+        var dispatcher = new ControllerDispatcher(Info, catalog, new FakeLifecycle(), log.Add, workflow);
+
+        var reply = await dispatcher.HandleAsync(Acceptance(id), CancellationToken.None);
+
+        Assert.Equal(ControllerErrorCodes.RecordedButUnreadable, reply.Error!.Code);
+        Assert.StartsWith(said, reply.Error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", reply.Error.Message, StringComparison.Ordinal);
+        Assert.Contains(log, line => line.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_result_too_large_to_send_after_a_recorded_ACCEPT_still_says_it_is_recorded()
+    {
+        var model = await ModelAsync();
+        var catalog = new FakeCatalog { Model = model with { Intent = new string('x', ControllerProtocol.MaxReplyBytes) } };
+        var lifecycle = new FakeLifecycle();
+        var (client, server) = DuplexStream.CreatePair();
+        var dispatcher = new ControllerDispatcher(Info, catalog, lifecycle, workflow: new RecordingWorkflow(new TaskId(model.TaskId), null));
+        using var cancel = new CancellationTokenSource();
+        var ended = new ControllerServerSession(dispatcher, Info, lifecycle).RunAsync(server, cancel.Token);
+
+        await using (var session = await ControllerClientSession.ConnectAsync(client, "test", new CancellationTokenSource(Patience).Token))
+        {
+            var reply = await session.SendAsync(Acceptance(model.TaskId), new CancellationTokenSource(Patience).Token);
+
+            Assert.Equal(ControllerErrorCodes.RecordedButUnreadable, reply.Error!.Code);
+            Assert.StartsWith("Your ACCEPT is recorded, but its result cannot be sent.", reply.Error.Message, StringComparison.Ordinal);
+        }
+
+        await ended.WaitAsync(Patience);
     }
 
     // ---- malformed and unsupported requests ---------------------------------------------------------------------------

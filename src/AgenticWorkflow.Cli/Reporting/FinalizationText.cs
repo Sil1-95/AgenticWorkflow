@@ -42,8 +42,9 @@ internal static class FinalizationText
     }
 
     /// <summary>Why the current specifications cannot be relied on while a finalization was interrupted, and what happens about it.</summary>
+    /// <param name="runId">The run being reported: an ACCEPT that is another run's is said to be.</param>
     /// <param name="acceptedHere">Whether the run being reported has a recorded ACCEPT and is not completed, which a record that names no owner cannot say.</param>
-    public static string Recovery(FinalizationRecoveryView view, bool acceptedHere = false, string indent = "")
+    public static string Recovery(FinalizationRecoveryView view, string runId, bool acceptedHere = false, string indent = "")
     {
         var text = new StringBuilder();
 
@@ -56,7 +57,11 @@ internal static class FinalizationText
             return text.ToString();
         }
 
-        if (view.Accepted)
+        if (view.Accepted && view.Owner != runId)
+        {
+            text.AppendLine($"{indent}Another task's ACCEPT is recorded (run {view.Owner}), and its specification finalization is {(view.NeedsPerson ? "blocked" : "not finished yet")}. Nothing is said here about an ACCEPT of this run.");
+        }
+        else if (view.Accepted)
         {
             text.AppendLine($"{indent}ACCEPT: approved. Your ACCEPT is recorded and stands.");
             text.AppendLine($"{indent}Finalization: interrupted. Workflow: not completed yet.");
@@ -73,19 +78,47 @@ internal static class FinalizationText
         if (view.NeedsPerson)
         {
             text.AppendLine($"{indent}Automatic recovery stopped and needs you: {view.Conflict}");
+            text.AppendLine($"{indent}Automatic retries have stopped.");
 
             if (view.ConflictPath is not null)
                 text.AppendLine($"{indent}Conflicting file: {view.ConflictPath}");
         }
         else
         {
-            text.AppendLine($"{indent}AgenticWorkflow must finish recovery before work can continue; it does so by itself when the controller starts, and the next time you continue the run or decide or start a run in this project.");
+            text.AppendLine($"{indent}AgenticWorkflow must finish recovery before work can continue; the controller retries it by itself while it runs, and continuing the run, or deciding or starting a run in this project, finishes it first.");
             text.AppendLine(view.Accepted
                 ? $"{indent}The accepted specifications will be completed exactly as accepted."
                 : $"{indent}It was never accepted, so nothing was promoted and it will simply be discarded.");
         }
 
         text.AppendLine($"{indent}Owner: {view.Owner}");
+
+        return text.ToString();
+    }
+
+    /// <summary>What is printed for an ACCEPT that is recorded and whose finalization did not finish.</summary>
+    /// <param name="answeredByController">
+    /// Whether a running controller recorded it, which then retries by itself. A command that ran in its own process promises nothing that needs a controller to be there.
+    /// </param>
+    public static string AcceptedNotCompleted(string runId, UnfinishedFinalization unfinished, bool answeredByController)
+    {
+        var text = new StringBuilder();
+
+        text.AppendLine("ACCEPT RECORDED");
+        text.AppendLine();
+        text.AppendLine(unfinished.NeedsPerson
+            ? "Your ACCEPT is recorded and stands. Finalization stopped and needs you; the run is not completed yet. Automatic retries have stopped."
+            : "Your ACCEPT is recorded and stands. Finalization was interrupted and is still pending; the run is not completed yet.");
+        text.AppendLine($"Run: {runId}");
+        text.AppendLine($"What stopped it: {unfinished.Detail}");
+        if (unfinished.UnexpectedFailure is not null)
+            text.AppendLine($"'aw status {runId}' shows where the run stands.");
+
+        text.AppendLine(unfinished.NeedsPerson
+            ? $"'aw status {runId}' says what to repair; after that, 'aw continue {runId}' completes exactly what you accepted."
+            : answeredByController
+                ? $"Nothing is asked of you: the controller retries it by itself while it runs, and 'aw continue {runId}' tries at once."
+                : $"The finalization is pending. A running controller retries it automatically, 'aw continue {runId}' tries immediately, and the next controller start also recovers it.");
 
         return text.ToString();
     }

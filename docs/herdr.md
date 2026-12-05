@@ -222,11 +222,14 @@ The cockpit offers only the actions the controller reports as legal:
   Workflow remains blocked.** and offers **Resume workflow**.
 * **The Worker could not be started.** Make its profile usable on this machine, or [change the Worker's profile](#a-tasks-roles) if no Worker session ever started, then **Resume workflow**.
 * **Abort task** cancels a task that cannot continue, or stops one at a gate without deciding it.
-* An accepted task has no button to retry or abort. The controller finishes its finalization when it starts, and when you decide or start a task in the project; a conflict is resolved
+* An accepted task has no button to retry or abort. If its finalization is interrupted, the cockpit says that your ACCEPT is recorded and the task is not completed yet, and the controller retries by
+  itself until it succeeds; a conflict is resolved
   [outside the cockpit](concepts.md#recovering-an-interrupted-finalization), and `aw continue <run-id>` then completes the task.
 * While a recovery is blocked, the decisions, **Resume workflow** and **Abort task** of the project's tasks are disabled with the reason: the controller would refuse them.
 * While a recovery needs no one, a pending WHAT, HOW or ACCEPT whose specification files cannot be read until then is disabled as temporarily unavailable. Nothing is asked of you: the
   decision becomes available again by itself.
+* **Send answer** is disabled, with the reason, when the approved WHAT or HOW no longer matches the project files: the controller would refuse the answer. Restore the files, or abort and start the
+  task again.
 * If the controller restarted, interrupted tasks are reconciled before it serves the cockpit. A task whose agent was waiting on a native prompt when the controller died cannot be resumed
   (that session ended with it) and offers **Abort** only.
 

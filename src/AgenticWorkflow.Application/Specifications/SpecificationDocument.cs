@@ -33,7 +33,8 @@ public sealed class SpecificationAuthorityUnavailableException(string owner, str
     public static string Describe(string owner, string? blockedPath, string? blockedReason)
         => "Specification finalization was interrupted. Current specification files are not authoritative yet. "
            + (blockedReason is null
-               ? "AgenticWorkflow must finish recovery before work can continue. It does so the next time the workspace is used. "
-               : $"Automatic recovery stopped{(blockedPath is null ? string.Empty : $" at '{blockedPath}'")}: {blockedReason} ")
+               ? "AgenticWorkflow must finish recovery before work can continue. The controller does so by itself while it runs. "
+               : $"Automatic recovery stopped{(blockedPath is null ? string.Empty : $" at '{blockedPath}'")}: {blockedReason} "
+                 + $"Automatic retries have stopped: once that is repaired, 'aw continue {owner}' tries again. ")
            + $"Owner: {owner}";
 }

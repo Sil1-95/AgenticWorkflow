@@ -82,6 +82,8 @@ use to attribute work to a session and to find it; they are local identifiers, n
   says exactly that. Refusals (`stale_binding`, `already_decided`, `workspace_changed`, `run_owned`, `missing_binding`, …) record nothing. The check runs twice: against the gate the client
   named, and atomically inside the recording itself.
 * **Non-blocking.** A decision is validated, recorded, scheduled, and answered; it never waits for the agent. Clients follow progress by polling `streamVersion`.
+* **A recorded decision is never answered as refused.** An ACCEPT whose finalization did not finish is answered as recorded, with `unfinishedFinalization` (`needsPerson`, `conflictPath`, `detail`).
+  `recorded_unreadable` says an operation was recorded and the task cannot be read; `internal_error` says neither way.
 * **Commands from a terminal.** When a healthy, durable controller is running, `aw run`/`approve`/`answer`/`request-changes`/`accept`/`abort`/`continue`/`bind` are handed to it. `--direct` runs
   the command in the `aw` process instead (the administrative and recovery path). `aw` never *starts* a controller to hand it work.
 * **Callers that cannot use standard input** (a Herdr mod) pass the typed request in a file: `aw ctl send --request-file <absolute path>`. The file is read once (at most 64 KiB) and deleted
@@ -103,7 +105,8 @@ use to attribute work to a session and to find it; they are local identifiers, n
   * ambiguous (nothing durable to judge the interrupted work against): blocked and abort-only, never restarted from a guess;
   * an unfinished [finalization](concepts.md#recovering-an-interrupted-finalization) the run owns is recovered first. A run whose ACCEPT is recorded is only ever completed that way: never resumed, blocked or restarted;
   * waiting for a person or finished: left as it is. One exception: a wait on a native prompt dies with its session, so it is recorded blocked (`native_interaction_unavailable`, abort-only).
-* The controller stops when asked (`aw ctl stop`; `--force` while it supervises work), on termination signals, or after 30 idle minutes with nothing to supervise. A run that waits for a
+* The controller stops when asked (`aw ctl stop`; `--force` while it supervises work), on termination signals, after 30 idle minutes with nothing to supervise, or when its automatic recovery of finalizations
+  fails unexpectedly. A run that waits for a
   person is not work: nothing is lost when the controller idles out. `aw ctl stop` returns only once the controller has released its lock, so the next command cannot reach it.
 
 ## Common signal semantics, harness-specific attribution
@@ -299,6 +302,14 @@ rules as the write path: a history that completes such a task without an accepte
 The order is journal, pending record, `GateDecided(Accept)`, promotion, archive, verification, COMPLETED, cleanup. Recovery reads the run's history, never the record, to learn whether the person
 accepted. Before anything is written, the journal must be whole and be the one the record names, and each kept file must match its digest; a destination must hold the accepted content or the one it
 replaces. Anything else stops recovery with the reason recorded. Read-only commands never repair.
+
+A running controller looks at the pending records under its state root and retries each that is not noted as blocked, with a delay that doubles from 1 second to at most 30 and no limit on attempts. An
+attempt is the same recovery every other path makes, under the same ownership lock: it starts no agent and records no decision, only the completion of an ACCEPT already recorded. A failure that may pass
+by itself (a held file, a busy store) notes nothing; a conflict or damaged material is noted in the record, which ends the retries. A durable controller does not serve without this: should the retrying
+itself end unexpectedly, the controller logs it and stops, without restarting it in place, and the next controller reconciles at start-up.
+
+Once the ACCEPT is appended, the call that recorded it no longer fails: whatever interrupts it is returned beside the recorded decision, and a reply that cannot carry the task still says that it is
+recorded (`recorded_unreadable`). Only when the append failed and the history cannot be read to tell is neither claimed: nothing prepared is discarded, and the next recovery follows the history.
 
 These guarantees cover a process or machine that stops. They are not a transaction across files for programs that read the specifications while a finalization runs, and projects are coordinated only
 within one state root.
