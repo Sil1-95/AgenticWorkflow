@@ -143,8 +143,8 @@ Exit codes are a stable contract. Every outcome that is not a completion prints 
 ## Recovery
 
 `aw status <run-id>` states what is legal. A recoverable block offers `aw continue`; a block that cannot be resumed safely offers `aw abort` only; a missing binding offers `aw bind` then
-`aw continue`. Both are described in [concepts.md](concepts.md#recovery-at-a-high-level). If the controller died, run any `aw ctl` command: the next controller reconciles interrupted
-runs before serving. `aw continue` and `aw abort` also work with no controller, after proving nobody owns the run.
+`aw continue`. Both are described in [concepts.md](concepts.md#recovery-at-a-high-level). If the controller died, run any `aw ctl` command (`aw ctl health` is the lightest): the next controller reconciles interrupted
+runs before serving. Until then `aw status` shows the run's last durable state (RUNNING) and says that no controller has reconciled it yet; what can be done with it is known only afterwards. `aw continue` and `aw abort` also work with no controller, after proving nobody owns the run.
 
 An accepted run that is not completed offers neither retry nor abort: its [finalization is recovered](concepts.md#recovering-an-interrupted-finalization) by the running controller, which retries it by
 itself, when a controller starts, by `aw continue <run-id>`, or by the next command that decides or starts a run in the project. When it cannot continue, the refusal (exit 2 for `aw run`, 18 otherwise) and `aw status` name the reason,

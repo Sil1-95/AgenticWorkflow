@@ -1015,6 +1015,49 @@ public sealed class ControllerSupervisionTests
     }
 
     [Fact]
+    public async Task Status_between_a_controller_death_and_its_reconciliation_says_so_and_afterwards_offers_the_ordinary_continue()
+    {
+        using var harness = NewHarness();
+        var started = Signal();
+        harness.Factory.Runtime.Turn = Gated(started, new TaskCompletionSource(), thenWrite: false);
+        var first = await SupervisedController.StartAsync(harness);
+        var runId = IdOf(await first.StartTaskAsync());
+        await started.Task.WaitAsync(ControllerTestSupport.Patience);
+        await first.CrashAsync();
+
+        // Before any controller has reconciled it: the stream still says RUNNING, which is only its last durable state.
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
+        var before = harness.Out.ToString();
+
+        Assert.Contains("State: RUNNING", before);
+        Assert.Contains("no aw process currently holds this run", before);
+        Assert.Contains("only the last durable workflow state, not proof that work is still going", before);
+        Assert.Contains("no controller has reconciled this interrupted run yet", before);
+        Assert.Contains("aw ctl health", before);
+        Assert.Contains("Do not start a new run", before);
+        Assert.DoesNotContain("or start a new run", before);
+        Assert.DoesNotContain("No in-place recovery command", before);
+        Assert.DoesNotContain($"aw continue {runId}", before);          // not legal until it has been reconciled
+        Assert.DoesNotContain($"aw abort {runId}", before);
+
+        // The guidance is the real path: the next controller reconciles before serving, and status then reads as any recoverable block.
+        harness.Factory.Runtime.Turn = Writes();
+        await using var second = await SupervisedController.StartAsync(harness);
+        Assert.Equal(WorkflowState.Blocked, (await second.ReadAsync(runId)).State);
+
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("status", runId.ToString()));
+        var after = harness.Out.ToString();
+
+        Assert.Contains("State: BLOCKED", after);
+        Assert.Contains($"aw continue {runId}", after);
+        Assert.Contains($"aw abort {runId}", after);
+        Assert.DoesNotContain("not proof that work is still going", after);
+        Assert.DoesNotContain("aw ctl health", after);
+    }
+
+    [Fact]
     public async Task A_first_stretch_whose_starting_workspace_was_not_kept_is_blocked_for_a_person_and_never_restarted()
     {
         using var harness = NewHarness();

@@ -80,8 +80,13 @@ export function decisionPanel(task) {
     panel.content.unshift({ heading: "Specifications unavailable", text: recovery });
   }
   panel.actions = panel.actions.filter((a) => a.offered);
+  // A decision the workflow permits but the controller is known to refuse now stays shown, disabled, with the controller's own reason.
+  panel.unavailable = unavailableReasons(task);
   return panel;
 }
+
+/** The decisions the read model lists as legal but refused as things are now (`operational.unavailableActions`), by action, with why. */
+const unavailableReasons = (task) => Object.fromEntries((task.operational?.unavailableActions ?? []).map((u) => [u.action, u.explanation]));
 
 const ACTION_KEY = { answer: "answer", approve: "approve", request_changes: "request_changes", accept: "accept", abort: "abort" };
 
@@ -138,14 +143,17 @@ export function buildFromPanel(task, panel, actionId, values) {
   const found = (panel?.actions ?? []).find((a) => a.id === actionId);
   if (!found) return { ok: false, reason: "That action is not offered here." };
   if (panel.blocked) return { ok: false, reason: panel.blocked };
-  return found.build(task, values ?? {});
+  const built = found.build(task, values ?? {});
+  return built.ok && panel.unavailable?.[actionId] ? { ok: false, reason: panel.unavailable[actionId] } : built;
 }
 
 /** Whether an action is worth enabling at all (its request can be built from what is shown). Inputs are not considered: those are checked on send. */
 export function actionAvailability(task, panel) {
   return Object.fromEntries(
     (panel?.actions ?? []).map((a) => {
-      const probe = panel.blocked ? { ok: false, reason: panel.blocked } : a.build(task, { answer: "x", feedback: "x" });
+      const built = panel.blocked ? { ok: false, reason: panel.blocked } : a.build(task, { answer: "x", feedback: "x" });
+      // The request can be built, yet the controller is known to refuse it now: the read model says so (`operational.unavailableActions`).
+      const probe = built.ok && panel.unavailable?.[a.id] ? { ok: false, reason: panel.unavailable[a.id] } : built;
       return [a.id, probe.ok ? { enabled: true } : { enabled: false, reason: probe.reason }];
     }),
   );

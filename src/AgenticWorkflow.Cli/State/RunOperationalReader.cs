@@ -54,11 +54,19 @@ internal sealed class RunOperationalReader(CliServices services, RunStore store)
         return view with { UnavailableActions = await ReadUnavailableActionsAsync(task, metadata, view.FinalizationRecovery, cancellationToken).ConfigureAwait(false) };
     }
 
-    /// <summary>The decisions known to be refused now: so far only an answer, by the same finding <c>aw status</c> prints.</summary>
+    /// <summary>The decisions known to be refused now: an answer and an approval, each by the same finding <c>aw status</c> prints.</summary>
     private async Task<IReadOnlyList<UnavailableActionView>> ReadUnavailableActionsAsync(WorkflowTask task, RunMetadata? metadata, FinalizationRecoveryView? recovery, CancellationToken cancellationToken)
-        => await AnswerAvailability.FindUnavailableAsync(services.SpecificationDocuments, task, metadata?.Workspace, recovery, cancellationToken).ConfigureAwait(false) is { } answer
-            ? [answer]
-            : [];
+    {
+        var unavailable = new List<UnavailableActionView>();
+
+        if (await AnswerAvailability.FindUnavailableAsync(services.SpecificationDocuments, task, metadata?.Workspace, recovery, cancellationToken).ConfigureAwait(false) is { } answer)
+            unavailable.Add(answer);
+
+        if (await ApprovalAvailability.FindUnavailableAsync(services.SpecificationDocuments, new RunSpecificationSnapshotStore(store), task, metadata?.Workspace, recovery, cancellationToken).ConfigureAwait(false) is { } approve)
+            unavailable.Add(approve);
+
+        return unavailable;
+    }
 
     private NativeInteractionView? ReadNativeInteraction(TaskId runId)
     {

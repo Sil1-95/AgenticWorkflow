@@ -84,7 +84,7 @@ public sealed record OperationalView
 
     /// <summary>
     /// The decisions of <see cref="HumanRequestView.AllowedActions"/> that the host knows would be refused as things are now, and why. It takes nothing away from what is
-    /// legal at the workflow level: a client that shows only what can be done now combines the two. It is not exhaustive (so far it covers <c>answer</c>), so an action
+    /// legal at the workflow level: a client that shows only what can be done now combines the two. It is not exhaustive (so far it covers <c>answer</c> and <c>approve</c>), so an action
     /// it does not name can still be refused when it is made. Empty when nothing is known to stand in the way.
     /// </summary>
     public IReadOnlyList<UnavailableActionView> UnavailableActions { get; init; } = [];
@@ -104,6 +104,15 @@ public enum UnavailableActionReason
 
     /// <summary>A specification recovery of the project stopped and waits for a person.</summary>
     SpecificationRecoveryBlocked,
+
+    /// <summary>The files an open, unapproved WHAT or HOW proposal offered no longer match the project files.</summary>
+    OfferedSpecificationsChanged,
+
+    /// <summary>The files an open, unapproved WHAT or HOW proposal offered cannot be compared with the project files.</summary>
+    OfferedSpecificationsUnavailable,
+
+    /// <summary>The preserved copy of what an open WHAT or HOW proposal offered is missing or damaged.</summary>
+    OfferedSpecificationCopyUnavailable,
 }
 
 /// <summary>A decision that is legal at the workflow level and would be refused now.</summary>

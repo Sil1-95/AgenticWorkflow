@@ -287,6 +287,9 @@ public sealed class RuntimeFailureCliTests
         var status = harness.Out.ToString();
         Assert.Contains("State: RUNNING", status);
         Assert.Contains("no aw process currently holds this run", status);
+        Assert.Contains("only the last durable workflow state, not proof that work is still going", status);
+        Assert.Contains("aw ctl health", status);
+        Assert.DoesNotContain("or start a new run", status);
         Assert.DoesNotContain("Resume is not yet supported", status);
         Assert.DoesNotContain($"aw continue {abandoned}", status);
     }

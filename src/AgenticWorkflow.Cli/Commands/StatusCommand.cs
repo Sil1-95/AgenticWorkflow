@@ -1,4 +1,5 @@
 using System.Text;
+using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.Specifications;
@@ -299,9 +300,9 @@ internal sealed class StatusCommand(CliServices services)
             AppendQuestion(text, runId, task, question, blocker, refused);
         }
         else if (task.PendingGate is { Type: GateType.What } proposal)
-            AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false), refused);
+            AppendWhatProposal(text, runId, task, proposal, await ReviewAsync(task, proposal, cancellationToken).ConfigureAwait(false), await ApprovalBlockAsync(task, metadata, recovery, cancellationToken).ConfigureAwait(false), refused);
         else if (task.PendingGate is { Type: GateType.How } how)
-            AppendHowProposal(text, runId, task, how, await ReviewAsync(task, how, cancellationToken).ConfigureAwait(false), refused);
+            AppendHowProposal(text, runId, task, how, await ReviewAsync(task, how, cancellationToken).ConfigureAwait(false), await ApprovalBlockAsync(task, metadata, recovery, cancellationToken).ConfigureAwait(false), refused);
         else if (task.PendingGate is { } pending)
         {
             var semantic = task.SemanticRevisions.First(r => r.Id == pending.SemanticRevisionId);
@@ -423,7 +424,7 @@ internal sealed class StatusCommand(CliServices services)
     private Task<ProposalReview?> ReviewAsync(WorkflowTask task, Gate gate, CancellationToken cancellationToken)
         => RunProposalReviewReader.TryReadAsync(new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData)), task, gate, cancellationToken);
 
-    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, bool refused)
+    private static void AppendWhatProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, ApprovalBlock? block, bool refused)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: WHAT (a requirements proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
@@ -443,19 +444,51 @@ internal sealed class StatusCommand(CliServices services)
             return;
         }
 
+        AppendProposalActions(text, runId, task, proposal, block);
+    }
+
+    /// <summary>
+    /// What can be done with the open WHAT or HOW proposal. An approval the backend is known to refuse as the files are now is not offered: the reason is told instead,
+    /// in the backend's own words. Sending the proposal back and stopping stay.
+    /// </summary>
+    private static void AppendProposalActions(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ApprovalBlock? block)
+    {
         text.AppendLine("Actions:");
 
-        if (task.IsCurrent(proposal))
-            RunReportRenderer.AppendWhatActions(text, runId, proposal, indent: "  ");
-        else
+        if (!task.IsCurrent(proposal))
+        {
             text.AppendLine($"  aw abort {runId}");
+
+            return;
+        }
+
+        if (block is null)
+        {
+            RunReportRenderer.AppendWhatActions(text, runId, proposal, indent: "  ");
+
+            return;
+        }
+
+        text.AppendLine($"  aw request-changes {runId} --gate {proposal.Id} --feedback \"<what to change>\"");
+        text.AppendLine($"  aw abort {runId}");
+        text.AppendLine($"  'aw approve' is not available now: {block.Explanation}");
     }
+
+    /// <summary>The block on approving the open WHAT or HOW proposal as the files are now, by the check the approval itself makes.</summary>
+    private async Task<ApprovalBlock?> ApprovalBlockAsync(WorkflowTask task, RunMetadata? metadata, FinalizationRecoveryView? recovery, CancellationToken cancellationToken)
+        => await ApprovalAvailability.FindBlockAsync(
+            services.SpecificationDocuments,
+            new RunSpecificationSnapshotStore(new RunStore(RunStore.ResolveRoot(services.GetEnvironmentVariable, services.LocalApplicationData))),
+            task,
+            metadata?.Workspace,
+            recovery,
+            cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// The open HOW proposal, entirely from the replayed stream: every section, why approval is warranted, what it binds, whether it is still current and the
     /// actions. It needs no agent session and no <c>hc attach</c>: the decision is a command.
     /// </summary>
-    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, bool refused)
+    private static void AppendHowProposal(StringBuilder text, TaskId runId, WorkflowTask task, Gate proposal, ProposalReview? review, ApprovalBlock? block, bool refused)
     {
         text.AppendLine();
         text.AppendLine("Pending gate: HOW (a design proposal the agent made; owned by AgenticWorkflow; durable, needs no agent session)");
@@ -475,12 +508,7 @@ internal sealed class StatusCommand(CliServices services)
             return;
         }
 
-        text.AppendLine("Actions:");
-
-        if (task.IsCurrent(proposal))
-            RunReportRenderer.AppendWhatActions(text, runId, proposal, indent: "  ");
-        else
-            text.AppendLine($"  aw abort {runId}");
+        AppendProposalActions(text, runId, task, proposal, block);
     }
 
     /// <summary>
@@ -786,7 +814,9 @@ internal sealed class StatusCommand(CliServices services)
             {
                 text.AppendLine();
                 text.AppendLine("Agent session: no aw process currently holds this run, so nothing is working on it; its process ended without recording what happened.");
-                text.AppendLine("No in-place recovery command is available for a RUNNING run: inspect the working tree with git, or start a new run.");
+                text.AppendLine("RUNNING is only the last durable workflow state, not proof that work is still going: no controller has reconciled this interrupted run yet, so what can be done with it is not known yet.");
+                text.AppendLine("Action: start the controller, which reconciles interrupted runs before it serves anyone ('aw ctl health' does; so does any 'aw ctl' command), then read 'aw status " + runId + "' again for its state and legal actions.");
+                text.AppendLine("  Do not start a new run for this task before then. The working tree keeps whatever the agent did.");
             }
 
             return;

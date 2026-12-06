@@ -51,14 +51,7 @@ public sealed class WhatService
         var snapshot = await _tasks.LoadAsync(taskId, cancellationToken).ConfigureAwait(false);
         var gate = RequireApprovable(snapshot.Task, gateId);
 
-        var offered = gate.What!.Artifacts;
-        var currency = await SpecificationCurrency.ObserveAsync(_specifications, workspacePath, offered, cancellationToken).ConfigureAwait(false);
-
-        OfferedFilesRequirement.RequireCurrent(gate, "WHAT", currency, GateRefusal.WhatChanged);
-
-        await OfferedFilesRequirement
-            .RequirePreservedAsync(_snapshots, taskId, gate, "WHAT", offered.Artifacts.Select(a => a.BytesDigest), cancellationToken)
-            .ConfigureAwait(false);
+        await ApprovalFilesPreflight.RequireAsync(_specifications, _snapshots, snapshot.Task, gate, workspacePath, cancellationToken).ConfigureAwait(false);
 
         var change = await AcceptGateService.DecideAsync(() => _tasks.ApproveWhatAsync(snapshot, gate.Id, cancellationToken)).ConfigureAwait(false);
         return new GateOutcome(gate, change);

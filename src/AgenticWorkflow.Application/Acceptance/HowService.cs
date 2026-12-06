@@ -68,27 +68,8 @@ public sealed class HowService
         return new GateOutcome(gate, change);
     }
 
-    private async Task RequireStandingFilesAsync(WorkflowTask task, Gate gate, string workspacePath, CancellationToken cancellationToken)
-    {
-        await ApprovedSpecificationRequirement.RequireAsync(
-            _specifications,
-            task,
-            workspacePath,
-            $"HOW proposal {gate.Id} was not approved",
-            stage => $"request changes to the proposal, which asks for the {stage} to be approved again",
-            cancellationToken).ConfigureAwait(false);
-
-        var offered = gate.How!.Artifacts;
-        var currency = await SpecificationCurrency
-            .ObserveAsync(_specifications, workspacePath, offered, cancellationToken)
-            .ConfigureAwait(false);
-
-        OfferedFilesRequirement.RequireCurrent(gate, "HOW", currency, GateRefusal.HowChanged);
-
-        await OfferedFilesRequirement
-            .RequirePreservedAsync(_snapshots, task.Id, gate, "HOW", offered.Artifacts.Select(a => a.BytesDigest), cancellationToken)
-            .ConfigureAwait(false);
-    }
+    private Task RequireStandingFilesAsync(WorkflowTask task, Gate gate, string workspacePath, CancellationToken cancellationToken)
+        => ApprovalFilesPreflight.RequireAsync(_specifications, _snapshots, task, gate, workspacePath, cancellationToken);
 
     private static Gate RequireApprovable(WorkflowTask task, GateId gateId)
     {
