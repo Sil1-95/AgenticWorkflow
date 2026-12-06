@@ -14,7 +14,7 @@ Windows x64 (tested on Windows 11). To build from source instead, see [CONTRIBUT
 
 You do **not** need the .NET SDK or runtime, Node.js, or a clone of this repository: the release is self-contained.
 
-Versions this release was tested with: Herdr `hc` 0.1.22, Claude Code 2.1.332, Pi 1.6.0.
+Versions this release was tested with: Herdr `hc` 0.1.22, Claude Code 2.1.332, Pi 1.8.0.
 
 Open the target repository once in the harness and trust it yourself. AgenticWorkflow never accepts a trust prompt for you; if a harness asks while starting, you answer it in the agent's own
 session (step 8).

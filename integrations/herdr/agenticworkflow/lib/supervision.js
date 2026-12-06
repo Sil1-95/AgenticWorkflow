@@ -7,7 +7,7 @@
 // and groups them. No fact is read back from a rendered text, and no sentence is written for an agent.
 
 import { endedUnpromoted, recoveryOf, unfinishedRecoveryOf } from "./finalization.js";
-import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, noChangeOf, pendingLabel, stageSentence, wasAccepted } from "./model.js";
+import { NO_CHANGE_RESULT, UNVERIFIED_TEXT, isAbortOnly, noChangeOf, pendingLabel, stageSentence, wasAccepted } from "./model.js";
 import { approvedFileRole, approvedGate, fileRole, filesOf, promotedFiles, specificationOf } from "./specification.js";
 import { ago, blockKindText, blockText, folderName, oneLine, roleLabel, shortFingerprint, stageLabel } from "./text.js";
 
@@ -64,6 +64,9 @@ function verificationSummary(task) {
 
 const requiredOf = (task, stage) => (task.requirements?.[stage]?.origin ?? "none") !== "none";
 
+/** A sentence about what happens next, said only while something still can. */
+const upcoming = (task, text) => (isAbortOnly(task) ? null : text);
+
 function reviewSummary(task) {
   const r = task.review ?? {};
   const label = "Review";
@@ -72,14 +75,15 @@ function reviewSummary(task) {
     case "passed_current":
       return summary(label, "Passed", "good", null, { state: "passed" });
     case "passed_stale":
-      return summary(label, "Passed earlier — stale", "muted", "The task changed since; a fresh review is due.", { state: "stale" });
+      return summary(label, "Passed earlier — stale", "muted", upcoming(task, "The task changed since; a fresh review is due."), { state: "stale" });
     case "changes_required": {
       const findings = (round?.findings ?? []).map((f) => ({ title: f.title, location: f.location, impact: f.impact, recommendation: f.recommendation }));
       return summary(label, "Findings", "attention", round?.summary ? oneLine(round.summary, 300) : null, { state: "findings", findings });
     }
     case "changes_required_stale":
-      return summary(label, "Findings earlier — stale", "muted", "The task changed since; a fresh review is due.", { state: "stale" });
+      return summary(label, "Findings earlier — stale", "muted", upcoming(task, "The task changed since; a fresh review is due."), { state: "stale" });
     default:
+      if (isAbortOnly(task)) return summary(label, requiredOf(task, "review") ? "None recorded" : "Not required", "muted", null, { state: requiredOf(task, "review") ? "none" : "not_required" });
       if (r.isDue) return summary(label, "Due", "attention", null, { state: "pending" });
       return requiredOf(task, "review") ? summary(label, "Pending", "muted", null, { state: "pending" }) : summary(label, "Not required", "muted", null, { state: "not_required" });
   }
@@ -99,14 +103,15 @@ function proofSummary(task) {
     case "passed_current":
       return summary(label, "Passed", "good", null, { state: "passed" });
     case "passed_stale":
-      return summary(label, "Passed earlier — stale", "muted", "The task changed since; a fresh proof is due.", { state: "stale" });
+      return summary(label, "Passed earlier — stale", "muted", upcoming(task, "The task changed since; a fresh proof is due."), { state: "stale" });
     case "failed":
-      return summary(label, "Failed", "attention", "The agent is revising; a fresh prover checks it afterwards.", { state: "failed", findings: claims });
+      return summary(label, "Failed", "attention", upcoming(task, "The agent is revising; a fresh prover checks it afterwards."), { state: "failed", findings: claims });
     case "inconclusive":
-      return summary(label, "Inconclusive", "attention", "The agent has one opportunity to make the claim establishable.", { state: "inconclusive", findings: claims });
+      return summary(label, "Inconclusive", "attention", upcoming(task, "The agent has one opportunity to make the claim establishable."), { state: "inconclusive", findings: claims });
     case "not_passed_stale":
-      return summary(label, "Did not pass earlier — stale", "muted", "The task changed since; a fresh proof is due.", { state: "stale" });
+      return summary(label, "Did not pass earlier — stale", "muted", upcoming(task, "The task changed since; a fresh proof is due."), { state: "stale" });
     default:
+      if (isAbortOnly(task)) return summary(label, requiredOf(task, "prove") ? "None recorded" : "Not required", "muted", null, { state: requiredOf(task, "prove") ? "none" : "not_required" });
       if (p.isContractMissing) return summary(label, "Pending — Proof Contract missing", "attention", "Project changes stay locked until the agent binds one.", { state: "pending" });
       if (p.isDue || requiredOf(task, "prove")) return summary(label, p.isDue ? "Due" : "Pending", p.isDue ? "attention" : "muted", null, { state: "pending" });
       return summary(label, "Not required", "muted", null, { state: "not_required" });

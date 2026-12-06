@@ -2,6 +2,7 @@ using AgenticWorkflow.Application.Acceptance;
 using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Application.Evidence;
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Events;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Identity;
@@ -659,32 +660,121 @@ public sealed class ProofRunnerTests
     // ---- the candidate ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>Observes the same commands of every session it is asked about, and nothing of what they changed.</summary>
+    private const string GreetingCommand = "node verify.js";
+
+    private static readonly string GreetingEvidence = $"command:{ObservedCommands.IdOf(0)}";
+
+    private static AgentProveRequestSignal GreetingContract()
+        => Contract(claims: new AgentProofClaim("c1", "The program greets.", [new AgentProofEvidenceRequirement("observation", "the program's greeting")], "Running it prints the greeting."));
+
+    private static AgentProofSubmission Cites(string verdict, string evidence) => new("Judged.", [new AgentProofClaimResult("c1", verdict, [evidence], "It printed the greeting.")]);
+
+    /// <summary>A run whose prover's commands are observed and stamped with the candidate its own session was given.</summary>
+    private async Task<Rig> ObservingRigAsync(params string[] commands)
+    {
+        var rig = await NewRigAsync();
+        rig.Evidence = new ObservedCommands(commands) { Candidate = () => rig.ProverStarts.Last().EvidenceCandidate };
+        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
+        rig.Signals.RaiseProveRequest(1, GreetingContract());
+
+        return rig;
+    }
+
     [Fact]
     public async Task A_prover_that_ran_a_command_and_left_the_candidate_alone_has_its_observation_recorded_with_that_command()
     {
-        const string command = "node verify.js";
-        var rig = await NewRigAsync();
-        rig.Evidence = new ObservedCommands(command);
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
-        rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "The program greets.", [new AgentProofEvidenceRequirement("observation", "the program's greeting")], "Running it prints the greeting.")));
-        rig.Signals.RaiseProof(1, Pass(results: Result("c1", "pass", "It printed the greeting.", "command:1")));
+        var rig = await ObservingRigAsync(GreetingCommand, "git status");
+        rig.Signals.RaiseProof(1, Cites("pass", GreetingEvidence));
 
         var result = await rig.RunAsync();
 
         Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
-        var proof = Assert.Single((await rig.LoadAsync()).Proofs);
+        var task = await rig.LoadAsync();
+        var proof = Assert.Single(task.Proofs);
         Assert.Equal(ProofVerdict.Pass, proof.Verdict);
-        Assert.Equal([command], proof.ProverCommands.ToArray());
+        Assert.Equal([GreetingCommand, "git status"], proof.ProverCommands.ToArray());
+        var cited = Assert.Single(proof.Observations);                     // only what a claim cites is kept
+        Assert.Equal(GreetingEvidence, cited.Reference.ToString());
+        Assert.Equal(GreetingCommand, cited.Subject);
+        Assert.Equal("hello", cited.Content);
+        Assert.Equal(proof.ImplementationRevisionId, cited.ImplementationRevisionId);
+        Assert.Equal(proof.ImplementationRevisionId.ToString(), Assert.Single(rig.ProverStarts).EvidenceCandidate);
+    }
+
+    [Theory]
+    [InlineData("command:1")]                        // a count is not a reference
+    [InlineData("command:ev-0000000000ff")]          // never recorded
+    [InlineData("file:ev-000000000001")]             // recorded, but it is not a file
+    public async Task A_proof_cannot_cite_anything_but_an_observation_its_session_recorded(string evidence)
+    {
+        var rig = await ObservingRigAsync(GreetingCommand);
+        rig.Signals.RaiseProof(1, Cites("pass", evidence));
+        rig.Signals.RaiseProof(2, Cites("pass", evidence));
+
+        var result = await rig.RunAsync();
+
+        Assert.Equal(DirectRunStatus.ExecutionFailure, result.Status);
+        Assert.Empty((await rig.LoadAsync()).Proofs);
+    }
+
+    [Fact]
+    public async Task A_refused_citation_is_answered_with_the_references_the_session_recorded_and_can_be_corrected()
+    {
+        var rig = await ObservingRigAsync(GreetingCommand);
+        rig.Signals.RaiseProof(1, Cites("pass", "command:ev-0000000000ff"));
+        rig.Signals.RaiseProof(2, Cites("pass", GreetingEvidence));
+
+        var result = await rig.RunAsync();
+
+        Assert.True(result.Status == DirectRunStatus.Completed, result.Reason);
+        var correction = rig.PromptsOf(new AgentSessionId("session-2")).Last();
+        Assert.Contains($"{GreetingEvidence}: {GreetingCommand}", correction, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("another candidate")]
+    [InlineData("no candidate")]
+    [InlineData("untrustworthy record")]
+    public async Task An_observation_that_is_not_trusted_evidence_of_this_candidate_cannot_be_cited(string why)
+    {
+        var rig = await ObservingRigAsync(GreetingCommand);
+        var other = Guid.NewGuid().ToString();
+        rig.Evidence = new ObservedCommands(GreetingCommand)
+        {
+            Candidate = why switch { "another candidate" => () => other, "no candidate" => () => null, _ => () => rig.ProverStarts.Last().EvidenceCandidate },
+            Problem = why == "untrustworthy record" ? "a hook record is missing" : null,
+        };
+        rig.Signals.RaiseProof(1, Cites("pass", GreetingEvidence));
+        rig.Signals.RaiseProof(2, Cites("pass", GreetingEvidence));
+
+        var result = await rig.RunAsync();
+
+        Assert.Equal(DirectRunStatus.ExecutionFailure, result.Status);
+        Assert.Empty((await rig.LoadAsync()).Proofs);
+    }
+
+    [Fact]
+    public async Task Nothing_a_later_session_is_given_carries_a_provers_observations_or_their_references()
+    {
+        var rig = await ObservingRigAsync(GreetingCommand);
+        rig.Signals.RaiseProof(1, Cites("pass", GreetingEvidence));
+        await rig.RunAsync();
+
+        var task = await rig.LoadAsync();
+        var full = TaskReadModelProjector.ProofRound(task, task.Proofs[0]);
+        var handedOn = WorkContextProjection.Work(task, rig.Definition()).Proof!;
+
+        Assert.Equal(GreetingEvidence, $"command:{Assert.Single(full.Observations).Id}");
+        Assert.Empty(handedOn.Observations);
+        Assert.Empty(handedOn.ProverCommands);
+        Assert.DoesNotContain(handedOn.Claims.SelectMany(c => c.Evidence), e => e.Kind == ProofEvidenceRefKind.Command);
     }
 
     [Fact]
     public async Task A_proof_cannot_pass_by_citing_a_command_that_was_never_observed()
     {
-        var rig = await NewRigAsync();
-        rig.Evidence = new ObservedCommands();
-        rig.H.Runtime.Enqueue(DirectHarness.DoesNothing(), rig.H.Renames(), DirectHarness.DoesNothing());
-        rig.Signals.RaiseProveRequest(1, Contract(claims: new AgentProofClaim("c1", "The program greets.", [new AgentProofEvidenceRequirement("observation", "the program's greeting")], "Running it prints the greeting.")));
-        rig.Signals.RaiseProof(1, Pass(results: Result("c1", "pass", "It printed the greeting.", "command:1")));
+        var rig = await ObservingRigAsync();
+        rig.Signals.RaiseProof(1, Cites("pass", GreetingEvidence));
 
         var result = await rig.RunAsync();
 

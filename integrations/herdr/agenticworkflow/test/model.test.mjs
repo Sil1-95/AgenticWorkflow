@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { detailOf, movedBackNotices, rowOf, sortRows } from "../lib/model.js";
+import { assuranceOf } from "../lib/supervision.js";
 import { blockKindText, stageReasonText } from "../lib/text.js";
 import { rolesOf } from "../lib/roles.js";
 import { bindingCards, buildFromPanel, decisionPanel, recoveryPanel } from "../lib/controls.js";
@@ -144,6 +145,36 @@ test("PROVE shows claims, verdicts and evidence; a failed proof is a notice", ()
   assert.match(prove, /only 2 retries/);
   assert.match(prove, /evidence \(command\): dotnet test/);
   assert.ok(d.notices.some((n) => n.id === "proof_not_passed"));
+});
+
+test("PROVE resolves each cited reference to the observation the proof recorded", () => {
+  const observations = [
+    { kind: "command", id: "ev-0123456789ab", subject: "python check.py", content: "<class 'Decimal'> `2.68`", length: 24, sha256: "a".repeat(64), reportedFailure: false },
+    { kind: "file", id: "ev-ba9876543210", subject: "data/rules.json", content: "{}", length: 2, sha256: "b".repeat(64), reportedFailure: false },
+  ];
+  const t = task({
+    proof: {
+      status: "passed_current", isDue: false, isContractMissing: false, isSatisfied: true, proverProfile: "pi-prove", currentProofId: "p",
+      contracts: [{ id: "c", contentHash: "h", semanticOrdinal: 1, isCurrent: true, rationale: "r", turn: 1, session: null, claims: [{ id: "c1", statement: "rounds half up", acceptanceCriterion: "x", evidence: [] }] }],
+      rounds: [{ id: "p", round: 1, contractId: "c", contractHash: "h", verdict: "pass", isCurrent: true, summary: "shown", observations, claims: [{ claimId: "c1", verdict: "pass", summary: "shown", evidence: observations.map((o) => ({ kind: o.kind, value: o.id })) }] }],
+    },
+  });
+  const prove = detailOf(t, NOW).sections.find((s) => s.id === "prove").markdown;
+  assert.match(prove, /command:ev-0123456789ab`: ran ` python check\.py ` — output: `` <class 'Decimal'> `2\.68` ``/);
+  assert.match(prove, /file:ev-ba9876543210`: ` data\/rules\.json ` as read then \(2 bytes, sha256 bbbbbbbbbbbb\)/);
+});
+
+test("a task that can only be aborted promises no further proof or review", () => {
+  const t = blockedTask({
+    block: { kind: "reviewer_modified_workspace", reason: "r" },
+    recovery: { actions: ["abort"], pendingWork: null },
+    requirements: { acceptance: "none", what: { origin: "none" }, how: { origin: "none" }, review: { origin: "human", satisfied: false }, prove: { origin: "human", satisfied: false } },
+    review: { status: "none", isDue: true, isSatisfied: false, reviewerProfile: "pi-review", requests: [], rounds: [], currentReviewId: null },
+    proof: { status: "failed", isDue: true, isContractMissing: false, isSatisfied: false, proverProfile: "pi-prove", contracts: [], rounds: [], currentProofId: null },
+  });
+  const d = detailOf(t, NOW);
+  const text = JSON.stringify([d.sections, d.notices, assuranceOf(t)]);
+  assert.doesNotMatch(text, /— due|is due|"Due"|is revising|checks it afterwards/);
 });
 
 test("a task with no REVIEW or PROVE shows neither section", () => {

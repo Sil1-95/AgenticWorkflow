@@ -57,6 +57,9 @@ internal static class ClaudeEvidenceFormat
     /// <summary>The independent prover submitted its structured proof: written by the hook for the proof tool, never for anything else.</summary>
     public const string KindProof = "proof_submission";
 
+    /// <summary>A file a prover observed with the file observation tool, as the tool read it.</summary>
+    public const string KindFileObservation = "file_observation";
+
     /// <summary>The Primary delegated execution to a Worker: written by the hook for the delegation tool, never for anything else.</summary>
     public const string KindDelegation = "delegation";
 
@@ -107,6 +110,9 @@ internal static class ClaudeEvidenceFormat
 
     /// <summary>The task context reader as the harness names it: what the session's allow rule refers to. Reading records nothing, so no hook matches it.</summary>
     public const string TaskContextToolFullName = ToolPrefix + AgentTaskContextReader.ToolName;
+
+    /// <summary>The file observation tool of a prover as the harness names it. The tool records what it reads itself, so no hook records a call of it.</summary>
+    public const string FileObservationToolFullName = ToolPrefix + AgentFileObservation.ToolName;
 
     public const string McpConfigFile = "mcp.json";
 
@@ -215,6 +221,10 @@ internal sealed class ChannelConfig
     /// <summary>True when the session was given the task context reader.</summary>
     [JsonPropertyName("task_context")]
     public bool TaskContext { get; init; }
+
+    /// <summary>The candidate an independent prover judges, as the controller named it: stamped on every observation the session can cite. Null for every other session.</summary>
+    [JsonPropertyName("evidence_candidate")]
+    public string? EvidenceCandidate { get; init; }
 
     [JsonPropertyName("candidates")]
     public required IReadOnlyList<ChannelCandidate> Candidates { get; init; }
@@ -417,7 +427,29 @@ internal sealed class RawHow
     public required IReadOnlyList<RawSurfaceDecision> Decisions { get; init; }
 }
 
-/// <summary>One record written by the hook process. Contains no command output.</summary>
+/// <summary>One citable observation as it was recorded, under the id minted for it. A command's <see cref="Content"/> is its output (an excerpt when long), a file's the exact content.</summary>
+internal sealed class RawObservation
+{
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("candidate")]
+    public required string Candidate { get; init; }
+
+    [JsonPropertyName("subject")]
+    public required string Subject { get; init; }
+
+    [JsonPropertyName("content")]
+    public required string Content { get; init; }
+
+    [JsonPropertyName("sha256")]
+    public required string Digest { get; init; }
+
+    [JsonPropertyName("length")]
+    public required long Length { get; init; }
+}
+
+/// <summary>One record of a channel. It holds command output only for a prover's session, whose commands are citable evidence.</summary>
 internal sealed class RawEvent
 {
     [JsonPropertyName("v")]
@@ -517,6 +549,10 @@ internal sealed class RawEvent
     /// <summary>The conclusion of a <see cref="ClaudeEvidenceFormat.KindNoChange"/> record, as the Primary gave it (already bounded by the hook).</summary>
     [JsonPropertyName("no_change")]
     public RawNoChange? NoChange { get; init; }
+
+    /// <summary>What a prover can cite of this record: a command's execution, or a file the observation tool read.</summary>
+    [JsonPropertyName("observation")]
+    public RawObservation? Observation { get; init; }
 
     /// <summary>How long the handler itself ran for this event (excludes process start-up), for overhead measurement.</summary>
     [JsonPropertyName("handler_ms")]

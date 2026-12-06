@@ -416,6 +416,7 @@ public sealed class WorkflowTaskService
         int proverCommandCount,
         bool configuredCheckRerun,
         long duplicatedVerificationMilliseconds,
+        IReadOnlyList<ProofObservation> observations,
         CancellationToken cancellationToken = default)
         => MutateAsync(
             basis,
@@ -430,6 +431,7 @@ public sealed class WorkflowTaskService
                 proverCommands,
                 configuredCheckRerun,
                 duplicatedVerificationMilliseconds,
+                observations,
                 at),
             cancellationToken);
 

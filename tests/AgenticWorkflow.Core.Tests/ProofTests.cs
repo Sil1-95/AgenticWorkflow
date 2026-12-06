@@ -40,8 +40,24 @@ public sealed class ProofTests
     private static ProofReport Report(ProofVerdict verdict = ProofVerdict.Pass, string claimId = "c1", params ProofEvidenceRef[] evidence)
         => new("Judged.", [new ProofClaimResult(claimId, verdict, evidence.Length == 0 ? [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t")] : evidence, "Because.")]);
 
-    private static Proof Prove(TaskStream stream, int at, ProofReport? report = null, string proverSession = "prover-1", string workingAgentSession = WorkingAgentSession, string profile = "p-prover", IEnumerable<string>? commands = null)
-        => stream.RecordProof(new ProofId(Guid.NewGuid()), report ?? Report(), new ProfileId(profile), proverSession, workingAgentSession, 1200, (commands ?? []).Count(), commands ?? [], false, 0, At(at));
+    private static Proof Prove(TaskStream stream, int at, ProofReport? report = null, string proverSession = "prover-1", string workingAgentSession = WorkingAgentSession, string profile = "p-prover", IEnumerable<string>? commands = null, params ProofObservation[] observations)
+        => stream.RecordProof(new ProofId(Guid.NewGuid()), report ?? Report(), new ProfileId(profile), proverSession, workingAgentSession, 1200, (commands ?? []).Count(), commands ?? [], false, 0, observations, At(at));
+
+    private static ProofObservation Ran(TaskStream stream, string command = "dotnet run -- empty.csv", string output = "[]")
+        => Observation(ProofEvidenceRefKind.Command, stream, command, output);
+
+    private static ProofObservation Read(TaskStream stream, string path = "data/rules.json", string content = "{\"retries\":3}")
+        => Observation(ProofEvidenceRefKind.File, stream, path, content);
+
+    private static ProofObservation Observation(ProofEvidenceRefKind kind, TaskStream stream, string subject, string content)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+
+        return new ProofObservation(kind, ProofEvidenceId.New(), stream.State.CurrentImplementationRevisionId!.Value, At(4), subject, content, ProofObservation.DigestOf(bytes), bytes.Length, false, null);
+    }
+
+    private static ProofReport Citing(params ProofObservation[] observations)
+        => Report(evidence: [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), .. observations.Select(o => o.Reference)]);
 
     /// <summary>PROVE required, all roles bound, a contract submitted, then implemented and verified (passing): the moment a fresh prover is due.</summary>
     private static TaskStream Ready(bool review = false, AcceptanceRequirement acceptance = AcceptanceRequirement.NotRequired)
@@ -449,15 +465,26 @@ public sealed class ProofTests
     }
 
     [Fact]
-    public void An_evidence_reference_to_a_command_the_prover_never_ran_is_refused()
+    public void An_evidence_reference_to_an_observation_that_was_never_recorded_is_refused()
     {
         var stream = Ready();
+        var seen = Ran(stream);
+        var invented = new ProofEvidenceRef(ProofEvidenceRefKind.Command, ProofEvidenceId.New());
+        var report = Report(evidence: [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), invented]);
 
-        Assert.Throws<InvalidProofException>(() => Prove(stream, 5, Report(evidence: [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), new ProofEvidenceRef(ProofEvidenceRefKind.Command, "3")]), commands: ["git diff"]));
+        Assert.Contains("no such observation", stream.State.ProofReportProblem(report, [seen]));
+        Assert.Throws<InvalidProofException>(() => Prove(stream, 5, report, commands: ["git diff"]));
     }
 
+    [Theory]
+    [InlineData("1")]
+    [InlineData("ev-1")]
+    [InlineData("ev-0123456789ab; rm")]
+    public void A_command_reference_that_is_not_an_evidence_id_is_malformed(string value)
+        => Assert.ThrowsAny<Exception>(() => ProofEvidenceRef.Parse($"command:{value}"));
+
     [Fact]
-    public void An_observation_requirement_needs_an_observed_command_reference()
+    public void An_observation_requirement_needs_a_cited_observation_and_the_proof_keeps_exactly_it()
     {
         var stream = NewStream();
         BindAll(stream);
@@ -466,9 +493,81 @@ public sealed class ProofTests
 
         Assert.Throws<InvalidProofException>(() => Prove(stream, 5));
 
-        var proof = Prove(stream, 5, Report(evidence: [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), new ProofEvidenceRef(ProofEvidenceRefKind.Command, "1")]), commands: ["dotnet run -- empty.csv"]);
+        var seen = Ran(stream);
+        var proof = Prove(stream, 5, Citing(seen), commands: ["dotnet run -- empty.csv"], observations: seen);
+
         Assert.Equal(ProofVerdict.Pass, proof.Verdict);
-        Assert.Equal(1, proof.ProverCommandCount);
+        Assert.Equal(seen, Assert.Single(proof.Observations));
+        Assert.Equal(seen, Assert.Single(TaskStream.Replay(stream.Events, new GuidIdSource()).State.Proofs[0].Observations));
+    }
+
+    [Fact]
+    public void A_proof_records_every_observation_it_cites_and_no_other()
+    {
+        var stream = Ready();
+        var cited = Ran(stream);
+
+        Assert.Throws<InvalidProofException>(() => Prove(stream, 5, Report(), observations: cited));
+    }
+
+    [Fact]
+    public void A_file_requirement_is_met_only_by_citing_an_observation_of_exactly_that_file()
+    {
+        var stream = NewStream();
+        BindAll(stream);
+        Contract(stream, 2, Claim("c1", ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.File("data/rules.json")));
+        Implement(stream, 3);
+        var command = Ran(stream, "cat data/rules.json");
+        var other = Read(stream, "data/other.json");
+        var file = Read(stream);
+
+        Assert.NotNull(stream.State.ProofReportProblem(Citing(command), [command]));
+        Assert.NotNull(stream.State.ProofReportProblem(Citing(other), [other]));
+        Assert.Null(stream.State.ProofReportProblem(Citing(file), [file]));
+        Assert.Equal("{\"retries\":3}", Prove(stream, 5, Citing(file), observations: file).Observations[0].Content);
+    }
+
+    [Fact]
+    public void One_claim_can_cite_a_command_and_a_file()
+    {
+        var stream = NewStream();
+        BindAll(stream);
+        Contract(stream, 2, Claim("c1", ProofEvidenceRequirement.Observation("the retry count is honoured"), ProofEvidenceRequirement.File("data/rules.json")));
+        Implement(stream, 3);
+        var command = Ran(stream);
+        var file = Read(stream);
+
+        var proof = Prove(stream, 5, Report(evidence: [command.Reference, file.Reference]), observations: [command, file]);
+
+        Assert.Equal(new[] { command, file }, proof.Observations.ToArray());
+    }
+
+    [Fact]
+    public void Evidence_observed_over_an_earlier_implementation_cannot_prove_the_repaired_one()
+    {
+        var stream = Ready();
+        var command = Ran(stream);
+        var file = Read(stream);
+        Prove(stream, 5, Report(ProofVerdict.Fail, evidence: [command.Reference, file.Reference]), observations: [command, file]);
+
+        Implement(stream, 6, "tree:2");
+
+        Assert.Contains("cannot be cited again", stream.State.ProofReportProblem(Citing(command), [command]));
+        var unrecorded = new ProofObservation(file.Kind, ProofEvidenceId.New(), file.ImplementationRevisionId, file.ObservedAt, file.Subject, file.Content, file.Digest, file.Length, false, null);
+        Assert.Contains("stale", stream.State.ProofReportProblem(Citing(unrecorded), [unrecorded]));
+        Assert.Throws<InvalidProofException>(() => Prove(stream, 8, Citing(unrecorded), proverSession: "prover-2", observations: unrecorded));
+
+        var fresh = Ran(stream);
+        Assert.Equal(ProofVerdict.Pass, Prove(stream, 8, Citing(fresh), proverSession: "prover-2", observations: fresh).Verdict);
+    }
+
+    [Fact]
+    public void A_file_observation_cannot_claim_content_it_does_not_hold()
+    {
+        var stream = Ready();
+        var file = Read(stream);
+
+        Assert.Throws<InvalidProofException>(() => new ProofObservation(file.Kind, file.Id, file.ImplementationRevisionId, file.ObservedAt, file.Subject, "other content", file.Digest, file.Length, false, null));
     }
 
     [Fact]
@@ -715,7 +814,7 @@ public sealed class ProofTests
         Assert.Throws<InvalidProofException>(() => new Proof(
             proof.Id, proof.Round, proof.ContractId, proof.ContractHash, proof.Report, new string('0', 64), proof.ProverProfile, proof.ProverSession, proof.WorkingAgentSession,
             proof.SemanticRevisionId, proof.ImplementationRevisionId, proof.VerificationRunId, proof.ReviewId, proof.RecordedAt, proof.ProverMilliseconds, proof.ProverCommandCount,
-            proof.ProverCommands, proof.ConfiguredCheckRerun, proof.DuplicatedVerificationMilliseconds));
+            proof.ProverCommands, proof.ConfiguredCheckRerun, proof.DuplicatedVerificationMilliseconds, proof.Observations));
     }
 
     [Fact]
@@ -725,7 +824,7 @@ public sealed class ProofTests
         var proof = Prove(stream, 5, Report(ProofVerdict.Fail));
         var skipped = new Proof(
             new ProofId(Guid.NewGuid()), 5, proof.ContractId, proof.ContractHash, proof.Report, proof.ReportHash, proof.ProverProfile, "prover-9", proof.WorkingAgentSession,
-            proof.SemanticRevisionId, proof.ImplementationRevisionId, proof.VerificationRunId, proof.ReviewId, proof.RecordedAt, 1, 0, [], false, 0);
+            proof.SemanticRevisionId, proof.ImplementationRevisionId, proof.VerificationRunId, proof.ReviewId, proof.RecordedAt, 1, 0, [], false, 0, []);
 
         Assert.Throws<InvalidProofException>(() => TaskStream.Replay(Forge(stream, new ProofRecorded(skipped)), new GuidIdSource()));
     }

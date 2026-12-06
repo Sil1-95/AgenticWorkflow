@@ -479,6 +479,94 @@ public sealed class ProofCliTests
         Assert.Equal(WorkflowState.Blocked, task.WorkflowState);
     }
 
+    // ---- what status says can still be done ----------------------------------------------------------------------------------------------
+
+    private static async Task<string> StatusAsync(CliHarness harness, TaskId runId, params string[] options)
+    {
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync(["status", runId.ToString(), .. options]));
+
+        return harness.Out.ToString();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Status_of_a_proof_awaiting_evidence_offers_exactly_the_continue_that_is_accepted(bool baselineLost)
+    {
+        var (harness, runId) = await BlockedInconclusiveAsync();
+        using var _ = harness;
+
+        if (baselineLost)
+        {
+            foreach (var file in Directory.EnumerateFiles(harness.Home, ContinuationBaselineStore.FileName, SearchOption.AllDirectories).ToList())
+                File.Delete(file);
+        }
+
+        var status = await StatusAsync(harness, runId);
+
+        Assert.Contains("the proof is blocked awaiting evidence or an external condition; nothing is working on it.", status);
+        Assert.DoesNotContain("runtime failure", status);
+        Assert.DoesNotContain("would be refused", status);
+        Assert.Contains($"aw continue {runId}   (once the needed evidence is available", status);
+
+        using (var json = System.Text.Json.JsonDocument.Parse(await StatusAsync(harness, runId, "--json")))
+        {
+            Assert.Equal(["continue", "abort"], json.RootElement.GetProperty("recovery").GetProperty("actions").EnumerateArray().Select(a => a.GetString()!).ToArray());
+            Assert.Equal("blocked", json.RootElement.GetProperty("state").GetString());
+        }
+
+        harness.Factory.Signals!.ProofByCall[2] = Pass();
+        harness.ResetOutput();
+        Assert.Equal(0, await harness.RunAsync("continue", runId.ToString()));
+    }
+
+    [Fact]
+    public async Task Status_of_a_blocked_proof_over_a_changed_workspace_says_continue_would_be_refused_and_does_not_offer_it()
+    {
+        var (harness, runId) = await BlockedInconclusiveAsync();
+        using var _ = harness;
+
+        foreach (var file in Directory.EnumerateFiles(harness.Home, ContinuationBaselineStore.FileName, SearchOption.AllDirectories).ToList())
+            File.Delete(file);
+
+        File.AppendAllText(Path.Combine(harness.Workspace, "src", "Feature.txt"), "changed while blocked\n");
+
+        var status = await StatusAsync(harness, runId);
+
+        Assert.Contains("'aw continue' would be refused until the verified files are restored", status);
+        Assert.DoesNotContain($"aw continue {runId}   (", status);
+        Assert.Contains($"aw abort {runId}", status);
+        harness.ResetOutput();
+        Assert.NotEqual(0, await harness.RunAsync("continue", runId.ToString()));
+    }
+
+    [Fact]
+    public async Task Status_of_a_confirmed_FAIL_that_can_only_be_aborted_promises_no_repair_and_no_further_prover()
+    {
+        var harness = NewHarness(maxTurns: 5);
+        using var _ = harness;
+        harness.Factory.Signals!.ProveRequestByTurn[1] = Contract();
+        harness.Factory.Signals.ProofByCall[1] = Fail();
+        harness.Factory.Signals.ProofByCall[2] = Fail();
+        await harness.RunAsync("run", "task", "--require", "prove");
+        var runId = harness.PrintedRunId();
+        var report = harness.Out.ToString();
+
+        var status = await StatusAsync(harness, runId);
+
+        foreach (var text in new[] { report, status })
+        {
+            Assert.Contains("Proof: FAIL (the findings stand)", text);
+            Assert.DoesNotContain("repairs the failed claims", text);
+            Assert.DoesNotContain("has not answered", text);
+            Assert.DoesNotContain("due now", text);
+        }
+
+        Assert.Contains($"'aw abort {runId}' is what it can still be told", status);
+        Assert.DoesNotContain($"aw continue {runId}", status);
+    }
+
     [Fact]
     public async Task A_fail_disputed_on_an_unchanged_candidate_and_then_passed_completes_the_run()
     {

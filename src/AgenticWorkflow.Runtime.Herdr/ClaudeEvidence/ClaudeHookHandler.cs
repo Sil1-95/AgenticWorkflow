@@ -10,8 +10,8 @@ namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
 /// <summary>
 /// The body of the hook process Claude Code starts for <c>PostToolUse</c>, <c>PostToolUseFailure</c> and
 /// <c>PostToolBatch</c> (one JSON document on stdin, the channel directory as the only argument). It is purely observational:
-/// it writes one small record into the controller-owned channel and nothing else. It always exits 0, so it can never approve, deny, block or alter a
-/// tool, replace its output, or add anything to the model's context.
+/// it writes one small record into the controller-owned channel. It always exits 0, so it can never approve, deny, block or alter a tool or replace its output. The only
+/// thing it adds to the model's context is, in a prover's session, the evidence reference of a command it just recorded (<see cref="EvidenceCapture"/>).
 /// <para>
 /// The one exception to "prints nothing" is a workflow tool that ends the turn (a question, a proposal, a report): when the session was given it and the agent
 /// of THIS session calls it with a well-formed value, the handler records it and prints the harness's structured "stop this turn" answer
@@ -79,6 +79,10 @@ public static class ClaudeHookHandler
                 return 0;
 
             Write(directory, record);
+
+            // A captured command is told its reference once it is durable, as context beside the tool's own result: nothing is approved, altered or replaced.
+            if (record.Observation is { } captured)
+                await (stdout ?? Console.Out).WriteLineAsync(Annotation(record.Kind, captured)).ConfigureAwait(false);
 
             // Only after the record is durable: a stop for a question nobody can read would lose it.
             if (record.Kind == ClaudeEvidenceFormat.KindClarification)
@@ -163,7 +167,7 @@ public static class ClaudeHookHandler
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.DelegationToolFullName => DelegationRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.HandbackToolFullName => HandbackRecord(config, root, clock),
                 "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.NoChangeToolFullName => NoChangeRecord(config, root, clock),
-                "PostToolUse" when Text(root, "tool_name") == ClaudeEvidenceFormat.TaskContextToolFullName => null,
+                "PostToolUse" when Text(root, "tool_name") is ClaudeEvidenceFormat.TaskContextToolFullName or ClaudeEvidenceFormat.FileObservationToolFullName => null,
                 "PostToolUse" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolSuccess, clock),
                 "PostToolUseFailure" => ToolRecord(config, root, ClaudeEvidenceFormat.KindToolFailure, clock),
                 "PostToolBatch" => await BatchRecordAsync(config, root, state, clock, cancellationToken).ConfigureAwait(false),
@@ -539,9 +543,22 @@ public static class ClaudeHookHandler
             CommandTruncated = truncated,
             DurationMs = Number(root, "duration_ms"),
             Interrupted = Flag(root, "tool_response", "interrupted") || Flag(root, "is_interrupt"),
+            Observation = EvidenceCapture.Captures(config) && ClaudeEvidenceFormat.IsCommandTool(Text(root, "tool_name")) && Text(root, "agent_id") is null
+                ? EvidenceCapture.Command(config, root)
+                : null,
             HandlerMs = clock.ElapsedMilliseconds,
         };
     }
+
+    private static string Annotation(string kind, RawObservation observation)
+        => JsonSerializer.Serialize(new
+        {
+            hookSpecificOutput = new
+            {
+                hookEventName = kind == ClaudeEvidenceFormat.KindToolFailure ? "PostToolUseFailure" : "PostToolUse",
+                additionalContext = EvidenceCapture.CommandNote(observation),
+            },
+        });
 
     private static async Task<RawEvent> BatchRecordAsync(
         ChannelConfig config,
@@ -636,7 +653,7 @@ public static class ClaudeHookHandler
     }
 
     /// <summary>Written under a temporary name and renamed, so the controller never reads a half-written record.</summary>
-    private static void Write(string directory, RawEvent record)
+    internal static void Write(string directory, RawEvent record)
     {
         var finalPath = Path.Combine(directory, ClaudeEvidenceFormat.EventFileName(record.AtTicks));
         var temporaryPath = Path.Combine(directory, $".tmp-{Guid.NewGuid():N}");

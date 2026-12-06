@@ -54,8 +54,11 @@ public sealed class PiExtensionTests : IDisposable
           blocked.push(!!(result && result.block));
         }
         const readResult = await handlers.tool_call[0]({ toolName: "read", input: { command: "git commit" } }, context(sc.session));
+        const answered = [];
         for (const r of sc.results) {
-          await handlers.tool_result[0]({ toolName: r.tool, isError: !!r.isError, toolCallId: r.id, input: r.input }, context(r.session ?? sc.session));
+          const content = r.output === undefined ? [] : [{ type: "text", text: r.output }];
+          const answer = await handlers.tool_result[0]({ toolName: r.tool, isError: !!r.isError, toolCallId: r.id, input: r.input, content }, context(r.session ?? sc.session));
+          answered.push(answer?.content ? answer.content.map((part) => part.text) : null);
         }
         if (sc.issued) {
           const content = sc.issued.map((id) => ({ type: "toolCall", id }));
@@ -66,7 +69,7 @@ public sealed class PiExtensionTests : IDisposable
           const result = await handlers.tool_call[0]({ toolName: call.tool, input: call.input ?? {} }, context(sc.session));
           refusals.push(result && result.block ? result.reason : null);
         }
-        console.log(JSON.stringify({ servers, blocked, readBlocked: !!(readResult && readResult.block), refusals, aborts, handlers: Object.keys(handlers).sort() }));
+        console.log(JSON.stringify({ servers, answered, blocked, readBlocked: !!(readResult && readResult.block), refusals, aborts, handlers: Object.keys(handlers).sort() }));
         """;
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "aw-pi-ext-tests-" + Guid.NewGuid().ToString("N")[..8]);
@@ -327,10 +330,36 @@ public sealed class PiExtensionTests : IDisposable
 
     // ---- what a reviewer or prover ran ------------------------------------------------------------------------------------------
 
+    private const string Candidate = "0197d2e1-5c3a-7b8e-9f10-2a3b4c5d6e7f";
+
+    [NodeFact]
+    public async Task A_pi_prover_sees_each_command_s_own_result_followed_by_the_reference_it_was_recorded_under()
+    {
+        using var channel = ProverChannel();
+
+        using var result = await RunAsync(channel, Turn(
+            channel,
+            [new { tool = "bash", id = "first", input = new { command = "python check.py" }, output = "2.68" }, new { tool = "bash", id = "second", input = new { command = "git status" }, output = "clean" }],
+            issued: ["refused", "first", "second"]));
+        var evidence = channel.Collect();
+
+        Assert.True(evidence.IsTrustworthy, string.Join("; ", evidence.Problems));
+        var said = result.RootElement.GetProperty("answered").EnumerateArray().Select(a => a.EnumerateArray().Select(t => t.GetString()!).ToArray()).ToArray();
+        Assert.Equal(2, evidence.Citable.Count);
+
+        foreach (var (parts, command, output) in new[] { (said[0], "python check.py", "2.68"), (said[1], "git status", "clean") })
+        {
+            var observation = Assert.Single(evidence.Citable, c => c.Subject == command);
+            Assert.Equal(output, parts[0]);                     // the command's own result is untouched
+            Assert.Contains($"`command:{observation.Id}`", parts[1], StringComparison.Ordinal);
+            Assert.Equal((output, Candidate), (observation.Content, observation.Candidate));
+        }
+    }
+
     private ClaudeEvidenceChannel ProverChannel()
     {
         var options = new ClaudeEvidenceOptions { HookExecutable = Hook()!, EvidenceRoot = Path.Combine(_root, "evidence"), OfferProve = true, Harness = new PiChannelHarness(1, Model, "low") };
-        var channel = ClaudeEvidenceChannel.TryCreate(options, Path.Combine(_root, "workspace"), [], sessionId: null, new ChannelOffers(Prove: true), out var failure)
+        var channel = ClaudeEvidenceChannel.TryCreate(options, Path.Combine(_root, "workspace"), [], sessionId: null, new ChannelOffers(Prove: true) { EvidenceCandidate = Candidate }, out var failure)
             ?? throw new InvalidOperationException(failure);
 
         channel.MarkTurnStart();

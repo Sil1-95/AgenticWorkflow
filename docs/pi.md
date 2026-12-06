@@ -2,7 +2,7 @@
 
 This page covers what is specific to a role bound to a `pi` profile. The workflow itself is in [concepts.md](concepts.md), and the settings in [configuration.md](configuration.md).
 
-**Supported and tested: Pi 1.6.0** (`@earendil-works/pi-coding-agent`). Another version works only if it still offers every option listed under [Options used](#options-used); otherwise the
+**Tested with Pi 1.8.0** (`@earendil-works/pi-coding-agent`); no other version is claimed. Another version, earlier or later, works only if it still offers every option listed under [Options used](#options-used); otherwise the
 profile is refused with `unsupported_configuration`.
 
 ## Profiles: model and reasoning
@@ -50,7 +50,9 @@ Pi reaches the workflow's typed signals through a per-session **extension** load
 same MCP server Claude uses, records Pi's own model and thinking level at start for the controller to check, and reports each successful signal together with **Pi's own session id**
 ([attribution](architecture.md#common-signal-semantics-harness-specific-attribution)).
 
-The extension also reports the shell commands a **reviewer or prover** ran, so that a proof can cite them. No other Pi session's tool executions are observed (unlike Claude's), so the
+The extension also reports the shell commands a **reviewer or prover** ran. In a prover's session each command's result ends with the
+[evidence reference](concepts.md#what-a-proof-cites) it was recorded under: the extension appends it to the result Pi shows the model, and changes nothing else. Pi's own `read` tool
+gives nothing to cite; the prover observes a file it wants to cite with AgenticWorkflow's `observe_file`. No other Pi session's tool executions are observed (unlike Claude's), so the
 controller runs **every** configured check itself for a Pi session.
 
 The same server gives every role `read_task_context`, the read-only [task context](architecture.md#the-durable-task-context) of the session's own task: what the task means and the
@@ -67,7 +69,7 @@ it would have been asked about is blocked. The controller's workspace check afte
 
 ## Permissions, trust and native prompts
 
-Pi 1.6.0 has no native tool-permission prompts, and AgenticWorkflow auto-approves nothing. Pi can still ask a person something:
+Pi 1.8.0 has no native tool-permission prompts, and AgenticWorkflow auto-approves nothing. Pi can still ask a person something:
 
 * **Project trust.** Shown only when the project has protected `.pi` resources and Pi's `defaultProjectTrust` is `ask`. The setting belongs to you; AgenticWorkflow does not change it. This
   prompt emits **no Herdr status**, so it cannot be identified. When someone is attending and Pi has not reported ready after the startup budget, the cockpit says Pi *may* be waiting for you,

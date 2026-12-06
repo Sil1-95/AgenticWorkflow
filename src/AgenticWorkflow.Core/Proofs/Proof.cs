@@ -17,6 +17,9 @@ public sealed record Proof
     public const int MaxCommands = 20;
     public const int MaxCommandLength = 200;
 
+    /// <summary>How much observed file content (in UTF-8 bytes) one proof keeps in all.</summary>
+    public const int MaxObservedFileBytes = 256 * 1024;
+
     public Proof(
         ProofId id,
         int round,
@@ -36,7 +39,8 @@ public sealed record Proof
         int proverCommandCount,
         IEnumerable<string> proverCommands,
         bool configuredCheckRerun,
-        long duplicatedVerificationMilliseconds)
+        long duplicatedVerificationMilliseconds,
+        IEnumerable<ProofObservation> observations)
     {
         if (round < 1)
             throw new ArgumentOutOfRangeException(nameof(round), round, "Proof rounds are numbered from 1.");
@@ -73,6 +77,16 @@ public sealed record Proof
 
         if (ProverCommands.Length > MaxCommands || ProverCommands.Length > proverCommandCount)
             throw new ArgumentException($"A proof lists at most {MaxCommands} prover commands and never more than it counted.", nameof(proverCommands));
+
+        Observations = [.. Guard.NotNull(observations, nameof(observations))];
+
+        if (Observations.Select(o => o.Id).Distinct(StringComparer.Ordinal).Count() != Observations.Length)
+            throw new InvalidProofException($"Proof {id} records one evidence id twice.");
+
+        var cited = report.Claims.SelectMany(c => c.Evidence).Where(e => e.IsObservation).ToHashSet();
+
+        if (!cited.SetEquals(Observations.Select(o => o.Reference)))
+            throw new InvalidProofException($"Proof {id} records exactly the observations its claims cite, no more and no fewer.");
     }
 
     public ProofId Id { get; }
@@ -118,8 +132,11 @@ public sealed record Proof
     /// <summary>How many shell commands the prover ran (every one is a cost; a configured check rerun is called out separately).</summary>
     public int ProverCommandCount { get; }
 
-    /// <summary>The first commands the prover ran, in order, bounded: command references are ordinals into this list. No output.</summary>
+    /// <summary>The first commands the prover ran, in order, bounded: what the proof cost. Nothing cites this list; a claim cites an observation.</summary>
     public ImmutableArray<string> ProverCommands { get; }
+
+    /// <summary>What every <c>command:</c> and <c>file:</c> reference of the report resolves to, as recorded when it was observed.</summary>
+    public ImmutableArray<ProofObservation> Observations { get; }
 
     /// <summary>True when the prover re-ran one of the project's configured checks (allowed for a concrete concern, never by default).</summary>
     public bool ConfiguredCheckRerun { get; }
@@ -150,7 +167,8 @@ public sealed record Proof
            && ProverCommandCount == other.ProverCommandCount
            && ProverCommands.SequenceEqual(other.ProverCommands)
            && ConfiguredCheckRerun == other.ConfiguredCheckRerun
-           && DuplicatedVerificationMilliseconds == other.DuplicatedVerificationMilliseconds;
+           && DuplicatedVerificationMilliseconds == other.DuplicatedVerificationMilliseconds
+           && Observations.SequenceEqual(other.Observations);
 
     public override int GetHashCode() => HashCode.Combine(Id, Round, ReportHash);
 }

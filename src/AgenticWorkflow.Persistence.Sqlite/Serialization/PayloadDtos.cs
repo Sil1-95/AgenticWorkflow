@@ -789,7 +789,7 @@ internal sealed class ReviewRecordedV1
     public required ReviewDto Review { get; init; }
 }
 
-// ---- proof_contract_recorded / proof_recorded, payload version 1 ------------------------------------------------------
+// ---- proof_contract_recorded (payload version 1) / proof_recorded (payload version 2) ----------------------------------
 
 internal sealed class ProofEvidenceRequirementDto
 {
@@ -922,9 +922,46 @@ internal sealed class ProofDto
 
     [JsonPropertyName("duplicated_verification_milliseconds")]
     public required long DuplicatedVerificationMilliseconds { get; init; }
+
+    [JsonPropertyName("observations")]
+    public required List<ProofObservationDto> Observations { get; init; }
 }
 
-internal sealed class ProofRecordedV1
+internal sealed class ProofObservationDto
+{
+    /// <summary>"command" or "file".</summary>
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("implementation_revision_id")]
+    public required string ImplementationRevisionId { get; init; }
+
+    [JsonPropertyName("observed_at")]
+    public required string ObservedAt { get; init; }
+
+    [JsonPropertyName("subject")]
+    public required string Subject { get; init; }
+
+    [JsonPropertyName("content")]
+    public required string Content { get; init; }
+
+    [JsonPropertyName("sha256")]
+    public required string Digest { get; init; }
+
+    [JsonPropertyName("length")]
+    public required long Length { get; init; }
+
+    [JsonPropertyName("reported_failure")]
+    public required bool ReportedFailure { get; init; }
+
+    [JsonPropertyName("duration_milliseconds")]
+    public long? DurationMilliseconds { get; init; }
+}
+
+internal sealed class ProofRecordedV2
 {
     [JsonPropertyName("proof")]
     public required ProofDto Proof { get; init; }

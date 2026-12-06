@@ -104,6 +104,9 @@ The Primary of a `delegate_execution` task runs under the same permissions until
 files, so it has an ordinary session's permissions: the [tool guard](#the-tool-guard) refuses its file tools anything else, and the workspace comparison blocks the task if anything else
 changed, a shell command's writes included.
 
+In a prover's session each command's result is followed by the [evidence reference](concepts.md#what-a-proof-cites) it was recorded under, added by the session's own `PostToolUse` and
+`PostToolUseFailure` hooks as context, and AgenticWorkflow's `observe_file` tool is allowed so that files can be cited.
+
 ## Global configuration
 
 AgenticWorkflow does not read for writing, create or modify Claude Code's global or user settings, or the project's `.claude` files. Everything it adds is session-local: command-line

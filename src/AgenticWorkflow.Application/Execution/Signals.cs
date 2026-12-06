@@ -149,7 +149,7 @@ public sealed record AgentProveRequestSignal(string Rationale, IReadOnlyList<Age
     public const string ToolName = "request_prove";
 }
 
-/// <summary>One claim result of a submitted proof, exactly as the prover wrote it. <see cref="Evidence"/> are typed references (<c>verification:name</c>, <c>review:id</c>, <c>command:n</c>).</summary>
+/// <summary>One claim result of a submitted proof, exactly as the prover wrote it. <see cref="Evidence"/> are typed references (<c>verification:name</c>, <c>review:id</c>, <c>command:evidence-id</c>, <c>file:evidence-id</c>).</summary>
 public sealed record AgentProofClaimResult(string ClaimId, string Verdict, IReadOnlyList<string> Evidence, string Summary);
 
 /// <summary>
@@ -160,6 +160,13 @@ public sealed record AgentProofSubmission(string Summary, IReadOnlyList<AgentPro
 {
     /// <summary>The name of the capability as the prover sees it: a tool of exactly this name taking the members of this record.</summary>
     public const string ToolName = "submit_proof";
+}
+
+/// <summary>The capability an independent prover is given to observe one file of the workspace as citable evidence: the content it is returned is recorded, with its reference.</summary>
+public static class AgentFileObservation
+{
+    /// <summary>The name of the capability as the prover sees it: a tool of exactly this name taking <c>path</c>.</summary>
+    public const string ToolName = "observe_file";
 }
 
 /// <summary>

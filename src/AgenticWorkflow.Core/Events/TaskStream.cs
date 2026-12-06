@@ -557,6 +557,7 @@ public sealed class TaskStream
         IEnumerable<string> proverCommands,
         bool configuredCheckRerun,
         long duplicatedVerificationMilliseconds,
+        IEnumerable<ProofObservation> observations,
         DateTimeOffset at)
     {
         var contract = _state.CurrentProofContract
@@ -585,7 +586,8 @@ public sealed class TaskStream
             proverCommandCount,
             proverCommands,
             configuredCheckRerun,
-            duplicatedVerificationMilliseconds);
+            duplicatedVerificationMilliseconds,
+            observations);
 
         Commit(new ProofRecorded(proof), at);
         return proof;

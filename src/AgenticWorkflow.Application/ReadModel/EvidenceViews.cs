@@ -204,11 +204,44 @@ public sealed record ProofRoundView
 
     public required int ProverCommandCount { get; init; }
 
+    /// <summary>The first commands the prover ran, in order: its cost. Nothing cites this list.</summary>
     public required IReadOnlyList<string> ProverCommands { get; init; }
+
+    /// <summary>What each <c>command:</c> and <c>file:</c> reference of <see cref="Claims"/> resolves to, as recorded when it was observed.</summary>
+    public required IReadOnlyList<ProofObservationView> Observations { get; init; }
 
     public required bool ConfiguredCheckRerun { get; init; }
 
     public required long DuplicatedVerificationMilliseconds { get; init; }
+}
+
+/// <summary>One observation a proof cites, exactly as recorded: a command with its output, or a file with the content it had when it was read.</summary>
+public sealed record ProofObservationView
+{
+    public required ProofEvidenceRefKind Kind { get; init; }
+
+    public required string Id { get; init; }
+
+    public required Guid ImplementationRevisionId { get; init; }
+
+    public required DateTimeOffset ObservedAt { get; init; }
+
+    /// <summary>The command as run, or the file's path relative to the workspace.</summary>
+    public required string Subject { get; init; }
+
+    /// <summary>The command's output (an excerpt when long), or the file's exact content.</summary>
+    public required string Content { get; init; }
+
+    /// <summary>SHA-256 of the whole output, or of the file's bytes.</summary>
+    public required string Sha256 { get; init; }
+
+    /// <summary>The length of the whole output in characters, or of the file in bytes.</summary>
+    public required long Length { get; init; }
+
+    /// <summary>True when the harness reported the command as failed; false does not prove it exited with 0.</summary>
+    public required bool ReportedFailure { get; init; }
+
+    public required long? DurationMilliseconds { get; init; }
 }
 
 public sealed record ProofClaimResultView
@@ -226,6 +259,6 @@ public sealed record ProofEvidenceReferenceView
 {
     public required ProofEvidenceRefKind Kind { get; init; }
 
-    /// <summary>The check name, review id or command ordinal the reference points at.</summary>
+    /// <summary>The check name, review id or evidence id the reference points at; an evidence id is the <see cref="ProofObservationView.Id"/> of one of the round's observations.</summary>
     public required string Value { get; init; }
 }

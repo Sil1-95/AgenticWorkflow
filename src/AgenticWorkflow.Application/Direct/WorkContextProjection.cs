@@ -1,6 +1,7 @@
 using AgenticWorkflow.Application.Execution;
 using AgenticWorkflow.Application.ReadModel;
 using AgenticWorkflow.Core.Lifecycle;
+using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Roles;
 
 namespace AgenticWorkflow.Application.Direct;
@@ -37,12 +38,20 @@ internal static class WorkContextProjection
             // What a judge ran is its own log, not a state of the work.
             Review = selected.Review is { } review ? TaskReadModelProjector.ReviewRound(task, review) with { ReviewerCommands = [] } : null,
             ReviewFindingsOpen = selected.Review is not null && ReferenceEquals(selected.Review, ContextProjection.OpenReview(task)),
-            Proof = selected.Proof is { } proof ? TaskReadModelProjector.ProofRound(task, proof) with { ProverCommands = [] } : null,
+            // A judge's own commands and observations are its log, and no later session can cite them: neither they nor their references are handed on.
+            Proof = selected.Proof is { } proof ? WithoutObservations(TaskReadModelProjector.ProofRound(task, proof)) : null,
             ProofFindingsOpen = selected.Proof is not null && ReferenceEquals(selected.Proof, ContextProjection.OpenProof(task)),
             Delegation = selected.Delegation is { } delegation ? TaskReadModelProjector.Delegation(task, delegation) : null,
             HandedBack = selected.HandedBack is { } handedBack ? TaskReadModelProjector.Delegation(task, handedBack) : null,
         };
     }
+
+    private static ProofRoundView WithoutObservations(ProofRoundView round) => round with
+    {
+        ProverCommands = [],
+        Observations = [],
+        Claims = [.. round.Claims.Select(c => c with { Evidence = [.. c.Evidence.Where(e => e.Kind is not (ProofEvidenceRefKind.Command or ProofEvidenceRefKind.File))] })],
+    };
 
     /// <summary>What the session <paramref name="reader"/> describes is, as the task stands.</summary>
     public static AgentSessionContextView Session(WorkflowTask task, DirectTaskDefinition definition, ContextReader reader)

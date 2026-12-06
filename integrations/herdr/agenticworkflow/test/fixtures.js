@@ -15,7 +15,7 @@ export const binding = (role, profile, harness, model = null, reasoning = null) 
 
 export function task(overrides = {}) {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     taskId: TASK_ID,
     intent: "Add a retry to the uploader",
     createdAt: "2026-01-01T10:00:00Z",

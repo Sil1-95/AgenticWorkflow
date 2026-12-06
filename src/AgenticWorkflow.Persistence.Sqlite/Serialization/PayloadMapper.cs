@@ -233,6 +233,22 @@ internal static class PayloadMapper
         ProverCommands = [.. proof.ProverCommands],
         ConfiguredCheckRerun = proof.ConfiguredCheckRerun,
         DuplicatedVerificationMilliseconds = proof.DuplicatedVerificationMilliseconds,
+        Observations =
+        [
+            .. proof.Observations.Select(o => new ProofObservationDto
+            {
+                Kind = ProofEvidenceRef.KindName(o.Kind),
+                Id = o.Id,
+                ImplementationRevisionId = Text(o.ImplementationRevisionId.Value),
+                ObservedAt = Timestamps.ToText(o.ObservedAt),
+                Subject = o.Subject,
+                Content = o.Content,
+                Digest = o.Digest,
+                Length = o.Length,
+                ReportedFailure = o.ReportedFailure,
+                DurationMilliseconds = o.DurationMilliseconds,
+            }),
+        ],
     };
 
     private static string StageName(ReclassificationStage stage) => stage switch
@@ -689,7 +705,25 @@ internal static class PayloadMapper
         dto.ProverCommandCount,
         dto.ProverCommands,
         dto.ConfiguredCheckRerun,
-        dto.DuplicatedVerificationMilliseconds);
+        dto.DuplicatedVerificationMilliseconds,
+        dto.Observations.Select(ToDomain));
+
+    private static ProofObservation ToDomain(ProofObservationDto dto) => new(
+        dto.Kind switch
+        {
+            "command" => ProofEvidenceRefKind.Command,
+            "file" => ProofEvidenceRefKind.File,
+            _ => throw new FormatException($"Unknown observation kind '{dto.Kind}'."),
+        },
+        dto.Id,
+        new ImplementationRevisionId(ParseGuid(dto.ImplementationRevisionId)),
+        ParseInstant(dto.ObservedAt),
+        dto.Subject,
+        dto.Content,
+        dto.Digest,
+        dto.Length,
+        dto.ReportedFailure,
+        dto.DurationMilliseconds);
 
     public static ImplementationRevision ToDomain(ImplementationRevisionDto dto) => new(
         new ImplementationRevisionId(ParseGuid(dto.Id)),

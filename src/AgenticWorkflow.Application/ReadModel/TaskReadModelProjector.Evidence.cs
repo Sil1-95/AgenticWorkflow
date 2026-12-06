@@ -113,6 +113,19 @@ public static partial class TaskReadModelProjector
         ProverMilliseconds = proof.ProverMilliseconds,
         ProverCommandCount = proof.ProverCommandCount,
         ProverCommands = [.. proof.ProverCommands],
+        Observations = [.. proof.Observations.Select(o => new ProofObservationView
+        {
+            Kind = o.Kind,
+            Id = o.Id,
+            ImplementationRevisionId = o.ImplementationRevisionId.Value,
+            ObservedAt = o.ObservedAt,
+            Subject = o.Subject,
+            Content = o.Content,
+            Sha256 = o.Digest,
+            Length = o.Length,
+            ReportedFailure = o.ReportedFailure,
+            DurationMilliseconds = o.DurationMilliseconds,
+        })],
         ConfiguredCheckRerun = proof.ConfiguredCheckRerun,
         DuplicatedVerificationMilliseconds = proof.DuplicatedVerificationMilliseconds,
     };

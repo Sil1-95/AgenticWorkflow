@@ -108,30 +108,11 @@ internal sealed class ContinueCommand(CliServices services)
 
         // The baseline the whole request is judged against, recorded when it was made: not a fresh capture, which would absorb whatever the interrupted
         // attempt already changed (or anything changed since) and so hide it from the scope rules.
-        var (baseline, baselineProblem) = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey));
-
-        // A due REVIEW or PROVE keeps the verified candidate as its baseline once its judge is about to start. Without one, the workspace as it is now stands for it only
-        // while it still is that candidate: a changed workspace is never adopted. A repair's baseline is stored with its findings and is required as for any continuation.
-        if (baseline is null && pending.Kind is HumanInputKind.ReviewPending or HumanInputKind.ProvePending)
-        {
-            if (!WorkspaceChanges.IsAt(current, snapshot.Task.CurrentImplementationRevision!))
-            {
-                throw new ContinuationRefusedException(
-                    ContinuationRefusal.CandidateChanged,
-                    $"The workspace is no longer the verified candidate, so its verification does not apply and nothing was started. Restore the verified files, then 'aw continue {runId}'; "
-                    + $"or 'aw abort {runId}' cancels the run.");
-            }
-
-            baseline = current;
-        }
+        var usable = ContinuationPreflight.UsableBaseline(layout, new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey));
+        var (baseline, refusal) = ContinuationPreflight.ScopeBaseline(pending, snapshot.Task, usable, current);
 
         if (baseline is null)
-        {
-            throw new ContinuationRefusedException(
-                ContinuationRefusal.BaselineUnavailable,
-                $"The workspace baseline of the requested changes cannot be used ({baselineProblem}), so the retry's scope cannot be judged and it was not started. "
-                + $"Nothing was changed; 'aw abort {runId}' cancels the run.");
-        }
+            throw refusal!;
 
         // One process continues a run at a time; a second continue (or a live run) fails here and records nothing.
         var liveLock = TryAcquireLiveLock(store, runId);

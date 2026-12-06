@@ -52,14 +52,15 @@ internal static class ProofPrompts
         text.AppendLine("- pass: the acceptance criterion is demonstrably met AND every evidence requirement of the claim is satisfied by evidence you cite.");
         text.AppendLine("- fail: you found concrete evidence that the claim does not hold.");
         text.AppendLine("- inconclusive: the claim cannot be established either way (for example a required observation is not possible, or a required review is not current). Never pass a claim you did not establish.");
-        text.AppendLine("A `requires: observation:` line asks for a targeted observation by you: run a command that shows it and cite it. Your shell commands are numbered in the order you run them, starting at 1; cite one as `command:<n>` (for example `command:2`). You may only cite commands you actually ran.");
+        text.AppendLine($"Evidence you observe yourself is cited by the reference the workflow returns with the observation. Every command you run ends its result with its reference (`command:ev-...`). To cite the content of a file, read it with the `{AgentFileObservation.ToolName}` tool, which returns it with its reference (`file:ev-...`); reading a file any other way gives nothing to cite. Copy a reference exactly as it was returned: never count your tool calls, never number them and never make a reference up. A command that was refused or did not run has no reference.");
+        text.AppendLine($"A `requires: observation:` line asks for a targeted observation by you: run a command that shows it, or observe the file that shows it, and cite that reference. A `requires: file:<path>` line asks you to observe exactly that file with `{AgentFileObservation.ToolName}` and cite it.");
         text.AppendLine("Do NOT block on style, naming, formatting or preference, and do not reopen the approved WHAT or HOW.");
         text.AppendLine(ContextRenderer.CandidateRule("proof"));
         text.AppendLine();
         text.AppendLine("== How to answer ==");
         text.AppendLine($"When you have decided, call the `{ProofSubmissionTool}` tool exactly once. That is the only way your proof is recorded; text you write in the conversation is not read.");
         text.AppendLine($"- summary: your overall judgment in a few sentences (at most {ProofReport.MaxSummaryLength} characters).");
-        text.AppendLine($"- claims: one entry for EVERY claim of the contract (no more, no fewer), each with claim_id, verdict (pass, fail or inconclusive), evidence (typed references: `verification:<check>`, `review:<id>` or `command:<n>`; at most {ProofClaimResult.MaxEvidenceRefs}) and a short summary (at most {ProofClaimResult.MaxSummaryLength} characters) of why.");
+        text.AppendLine($"- claims: one entry for EVERY claim of the contract (no more, no fewer), each with claim_id, verdict (pass, fail or inconclusive), evidence (typed references: `verification:<check>`, `review:<id>`, `command:<evidence-id>` or `file:<evidence-id>`; at most {ProofClaimResult.MaxEvidenceRefs}) and a short summary (at most {ProofClaimResult.MaxSummaryLength} characters) of why.");
         text.AppendLine("The overall verdict is derived from your claim verdicts; you do not submit one.");
         text.Append("Submit once. Do nothing after submitting.");
 
@@ -70,9 +71,32 @@ internal static class ProofPrompts
     public static string NotSubmitted()
         => $"Your turn ended without a proof being recorded. Reach a verdict for every claim and call the `{ProofSubmissionTool}` tool exactly once with summary and claims. Nothing else records a proof.";
 
-    /// <summary>Sent to the same prover session when its proof could not be recorded because it did not resolve against the state it describes.</summary>
-    public static string Refused(string problem, int observedCommands)
-        => $"Your proof was not recorded: {problem}. Your session ran {observedCommands} command(s), numbered 1 to {observedCommands} in the order you ran them. Submit a corrected proof with the `{ProofSubmissionTool}` tool exactly once; cite only evidence that exists, and use inconclusive for a claim you cannot establish.";
+    /// <summary>Sent to the same prover session when its proof could not be recorded because it did not resolve against the state it describes. It lists what the session can cite.</summary>
+    public static string Refused(string problem, IReadOnlyList<ProofObservation> citable)
+    {
+        const int Listed = 30;
+
+        var text = new StringBuilder($"Your proof was not recorded: {problem}.");
+
+        if (citable.Count == 0)
+        {
+            text.AppendLine($" Your session has no recorded observation to cite yet: run a command, or observe a file with `{AgentFileObservation.ToolName}`, and use the reference returned.");
+        }
+        else
+        {
+            text.AppendLine(" The observations recorded in your session, by reference:");
+
+            foreach (var observation in citable.TakeLast(Listed))
+                text.AppendLine($"- {observation.Reference}: {BoundedText.Line(observation.Subject, 120)}");
+
+            if (citable.Count > Listed)
+                text.AppendLine($"({citable.Count - Listed} earlier one(s) not listed)");
+        }
+
+        text.Append($"Submit a corrected proof with the `{ProofSubmissionTool}` tool exactly once; cite only references that were returned to you, copied exactly, and use inconclusive for a claim you cannot establish.");
+
+        return text.ToString();
+    }
 
     /// <summary>The delta sent to the ORIGINAL working conversation when the proof did not pass: only the authoritative per-claim results, never the prover's conversation.</summary>
     public static string Findings(Proof proof, bool recovering = false)
@@ -162,7 +186,7 @@ internal static class ProofPrompts
             : "Do NOT use `review:current-pass`: no independent review is required for this task, so none will exist and the claim could never be satisfied";
 
         return brief
-            ? $"Evidence can cite only: `verification:<check>` ({configured}), `observation:<short description>`; {review}."
-            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, and `observation:<short description>` (a targeted observation the prover must make itself by running a command). Every claim needs at least one entry.";
+            ? $"Evidence can cite only: `verification:<check>` ({configured}), `observation:<short description>`, `file:<relative path>`; {review}."
+            : $"Evidence is a list drawn from a closed vocabulary: `verification:<check>` (a controller check that must have passed; {configured}), {review}, `observation:<short description>` (a targeted observation the prover must make itself, by running a command or observing a file) and `file:<relative path>` (one text file of the workspace, at most {ProofObservation.MaxFileBytes / 1024} KiB, that the prover must observe: use it when a claim needs a particular source, configuration or reference file to be inspected). Every claim needs at least one entry.";
     }
 }

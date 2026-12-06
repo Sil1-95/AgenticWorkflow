@@ -47,7 +47,10 @@ public sealed record OperationalView
     /// <summary>The state of the working tree against a pending ACCEPT gate.</summary>
     public required WorkingTreeState WorkingTree { get; init; }
 
-    /// <summary>Whether the workspace baseline a recoverable continuation needs is recorded; null when no continuation is pending.</summary>
+    /// <summary>
+    /// Whether a workspace baseline is recorded for the pending recoverable continuation; null when none is pending. False alone does not mean a continue is refused: a due
+    /// review or proof is also continued while the workspace still is the verified candidate.
+    /// </summary>
     public required bool? ContinuationBaselineRecorded { get; init; }
 
     /// <summary>

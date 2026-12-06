@@ -5,6 +5,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Button, Input, Textarea, TextView } from "gpui-base";
 import { theme } from "herdr";
+import { literalMarkdown } from "./lib/text.js";
 
 // What is on screen right now that a click or typing can reach, rebuilt on every render. Only the dev driver (driver.js, off unless install.mjs --driver) reads it: it lets a
 // live acceptance run invoke exactly the handler a click would, without pointer automation on a real display.
@@ -65,9 +66,9 @@ export function para(text, { dim = false, size = 12.8 } = {}) {
   return div().text_size(size).text_color(dim ? t.dim : t.foreground).whitespace_normal().child(String(text ?? ""));
 }
 
-/** Markdown the agent or the model wrote, with links inert: the cockpit never opens anything on a click inside content. */
+/** Markdown the agent or the model wrote, with links inert (the cockpit never opens anything on a click inside content) and no HTML tag or entity read in it: it is shown as written (`raw_html(false)` shows `<name>` as text; `literalMarkdown` keeps `&lt;` as written). Every text of the cockpit that is markdown is drawn here. */
 export function markdown(id, text) {
-  return TextView.markdown(id, String(text ?? "")).on_link_click(() => {}).selectable(true);
+  return TextView.markdown(id, literalMarkdown(text)).raw_html(false).on_link_click(() => {}).selectable(true);
 }
 
 /**

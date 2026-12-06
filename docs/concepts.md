@@ -15,7 +15,7 @@ A task moves through some or all of these stages. Only IMPLEMENT and VERIFY alwa
 | **IMPLEMENT** | The Primary, or a Worker it delegated to ([execution strategy](#execution-strategy)), changes the workspace in its native session, within the task's [scope](#verification-and-evidence). | The agent, within its tool policy. VERIFY judges the changes against the scope. |
 | **VERIFY** | The controller runs the configured checks (build, tests, …) against the working tree. A failure sends the agent a repair turn, up to `maxTurns`. A project left [unchanged](#when-nothing-changes) needs the agent's explicit conclusion first. | The controller. The agent's own claim of success is never evidence. |
 | **REVIEW** | A *fresh* reviewer session inspects the implementation and submits one structured report: pass, or changes required with findings. | A reviewer bound to its own profile. |
-| **PROVE** | The Primary writes a *Proof Contract* (1–8 claims, each tied to evidence: a verification check, a current review pass, or a stated observation). A fresh prover judges every claim, running what the claim needs. | A prover bound to its own profile. |
+| **PROVE** | The Primary writes a *Proof Contract* (1–8 claims, each tied to evidence: a verification check, a current review pass, a stated observation, or a named file to inspect). A fresh prover judges every claim, running what the claim needs. | A prover bound to its own profile. |
 | **ACCEPT** | The result waits for your decision. A task has this stage when the project or the task asks for it, and always when accepting is what [finalizes its specifications](#finalization-what-accept-does-to-the-specifications). Without it the controller completes work that passed verification itself. | You accept, request changes, or abort. |
 
 A reviewer or prover is given authoritative state and the diff-relevant facts, never a transcript. A review or proof pass is never an ACCEPT.
@@ -40,6 +40,27 @@ Rigor is only ever added. A stage that became required stays required for that t
 * **FAIL** means the prover found concrete evidence that a claim does not hold. The Primary repairs it in its original conversation, the change is verified, and a fresh prover proves the result. If the Primary leaves the candidate unchanged it disputes the verdict: exactly one fresh prover re-checks the unchanged candidate. A PASS then continues the run; a second FAIL ends it with the findings (exit 29), not another round.
 * **INCONCLUSIVE** means the claim could not be established, which is not by itself a defect. The Primary gets one opportunity to make it establishable (for example a test or observability), and is told to leave the project unchanged if no justified change exists. If it changes the candidate, verification and a fresh prover follow as usual. If the turn limit comes before that opportunity, the run is BLOCKED as **PROOF INCONCLUSIVE - REPAIR OPPORTUNITY PENDING** (also exit 39), evidence is not yet claimed to be required, and `aw continue` gives the Primary the opportunity. If the Primary leaves the candidate unchanged, the run is BLOCKED as **PROOF INCONCLUSIVE - EVIDENCE REQUIRED** (exit 39) with the per-claim reasons kept in the proof. Once the evidence or condition is available, `aw continue` runs a fresh prover over the same candidate and Proof Contract; it is refused if the workspace is no longer that candidate. Only that explicit continue means the evidence is available; recovering an interrupted run never does, and re-derives the block from the recorded history instead.
 * Neither is ever treated as a pass, and both rules are read from the recorded proofs, so a restart or `aw continue` does not reset them.
+
+## What a proof cites
+
+A proof cites evidence by reference, never by describing it or by counting:
+
+| Reference | What it names | Who creates it |
+|---|---|---|
+| `verification:<check>` | A configured check that passed on the verified candidate | The controller |
+| `review:<id>` | The current passing review | The controller |
+| `command:ev-…` | One command the prover ran, with its output | Recorded as the command ends; the reference is returned to the prover with the result |
+| `file:ev-…` | One file the prover observed, with its exact content | The prover's `observe_file` tool, which returns the content with the reference |
+
+* The ids are minted where the observation is recorded. A command that was refused or never ran has none, so nothing else's reference depends on it.
+* A reference is accepted only when it names an observation recorded in that prover's own session, over the candidate being proven. An unknown or malformed reference, another kind's, one from
+  an earlier proof or from another candidate is refused; the prover gets one correction, with the references it can cite.
+* The proof keeps each cited observation: for a command its text, the output (the first and last 2000 characters of a long one) and the SHA-256 and length of the whole; for a file its path,
+  exact content, SHA-256 and size. `aw status` and the cockpit show what each reference resolves to, whatever happens to the files afterwards.
+* `observe_file` reads one UTF-8 text file inside the workspace, at most 64 KiB (256 KiB of cited files per proof). It follows no link or junction and reads nothing of `.git`. What it
+  cannot capture it refuses; the prover can show a part with a command and cite that.
+* A contract can require a particular file (`file:<path>`) as well as an observation of the prover's choosing.
+* The guarantee is that the evidence cited is exactly the observation the prover chose. Whether that observation establishes the claim is the prover's judgment.
 
 ## Proof Contract first
 

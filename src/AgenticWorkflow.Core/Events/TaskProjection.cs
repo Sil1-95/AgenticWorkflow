@@ -408,7 +408,7 @@ internal static class TaskProjection
             throw new InvalidProofException(
                 $"Proof {proof.Id} names prover profile '{proof.ProverProfile}', but the Prover role is not explicitly bound to it.");
 
-        if (current.ProofReportProblem(proof.Report, proof.ProverCommands.Length) is { } problem)
+        if (current.ProofReportProblem(proof.Report, proof.Observations) is { } problem)
             throw new InvalidProofException($"Proof {proof.Id} refused: {problem}.");
 
         RequireStampedAtEnvelope(envelope, proof.RecordedAt, "proof");

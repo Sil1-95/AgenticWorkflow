@@ -69,7 +69,7 @@ public sealed class ClaudeProofTests : IDisposable
         {
             ["claim_id"] = id,
             ["verdict"] = verdict,
-            ["evidence"] = evidence.Length == 0 ? new[] { "verification:tests", "command:1" } : evidence,
+            ["evidence"] = evidence.Length == 0 ? new[] { "verification:tests", "command:ev-000000000001" } : evidence,
             ["summary"] = "Ran it on an empty file.",
         };
 
@@ -114,12 +114,14 @@ public sealed class ClaudeProofTests : IDisposable
     // ---- the MCP server ---------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_prover_is_offered_exactly_one_workflow_tool_with_a_closed_bounded_schema()
+    public void A_prover_is_offered_one_report_tool_with_a_closed_bounded_schema_and_the_file_observation_tool()
     {
         using var list = Reply("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", ClaudeClarificationServer.Tools.Prove);
 
-        var tool = Assert.Single(list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray());
-        Assert.Equal(AgentProofSubmission.ToolName, tool.GetProperty("name").GetString());
+        var tools = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+        Assert.Equal([AgentProofSubmission.ToolName, AgentFileObservation.ToolName], tools.Select(t => t.GetProperty("name").GetString()!).ToArray());
+        Assert.False(tools[1].GetProperty("inputSchema").GetProperty("additionalProperties").GetBoolean());
+        var tool = tools[0];
 
         var schema = tool.GetProperty("inputSchema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
@@ -171,7 +173,7 @@ public sealed class ClaudeProofTests : IDisposable
         await using var server = new ServerPipe(channel.Directory);
 
         var uncited = Proof(ResultOf("c1", "pass", "verification:tests"));                       // well-formed; the controller will refuse it (no command for an observation)
-        var corrected = Proof(ResultOf("c1", "pass", "verification:tests", "command:1"));
+        var corrected = Proof(ResultOf("c1", "pass", "verification:tests", "command:ev-000000000001"));
 
         var turn1 = DateTime.UtcNow.Ticks;
         channel.MarkSubmissionTurn(turn1);
@@ -196,9 +198,9 @@ public sealed class ClaudeProofTests : IDisposable
 
         // The controller reads one turn at a time: each turn holds exactly one submission, so exactly one proof can ever become durable.
         var inFirstTurn = Assert.Single(channel.CollectProofSubmissions(turn1, turn2));
-        Assert.DoesNotContain("command:1", Assert.Single(inFirstTurn.Claims).Evidence);
+        Assert.DoesNotContain("command:ev-000000000001", Assert.Single(inFirstTurn.Claims).Evidence);
         var inSecondTurn = Assert.Single(channel.CollectProofSubmissions(turn2, null));
-        Assert.Contains("command:1", Assert.Single(inSecondTurn.Claims).Evidence);
+        Assert.Contains("command:ev-000000000001", Assert.Single(inSecondTurn.Claims).Evidence);
 
         using var third = await server.CallAsync(Call(AgentProofSubmission.ToolName, corrected));  // a second correction in the same turn
         Assert.True(IsError(third));

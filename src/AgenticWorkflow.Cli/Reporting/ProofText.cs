@@ -18,6 +18,7 @@ internal static class ProofText
     private const int ShortSessionLength = 8;
     private const int SummaryLimit = 400;
     private const int ClaimLimit = 300;
+    private const int OutputLimit = 200;
 
     /// <summary>True when there is anything to say about PROVE for this task.</summary>
     public static bool Applies(WorkflowTask task) => task.IsProveRequired || !task.ProofContracts.IsEmpty || !task.Proofs.IsEmpty;
@@ -29,7 +30,7 @@ internal static class ProofText
     private static bool OpportunityPending(WorkflowTask task) => ProofInconclusiveBlock.IsBlockedBy(task) && !ProofInconclusiveBlock.AwaitsEvidence(task);
 
     /// <summary>The one-line state: <c>PASS (current)</c>, <c>PASS (STALE)</c>, <c>FAIL</c>, <c>INCONCLUSIVE</c>, <c>none yet</c>.</summary>
-    public static string State(WorkflowTask task) => OpportunityPending(task) ? "INCONCLUSIVE (the working agent's one opportunity to make it establishable is still pending: 'aw continue' gives it; evidence is not yet said to be required)" : AwaitsEvidence(task) ? "INCONCLUSIVE (evidence required; not a failure and not a pass: 'aw continue' runs a fresh prover once it is available)" : task.ProofStatus switch
+    public static string State(WorkflowTask task) => RecoverableContinuation.IsAbortOnly(task) ? FinalState(task) : OpportunityPending(task) ? "INCONCLUSIVE (the working agent's one opportunity to make it establishable is still pending: 'aw continue' gives it; evidence is not yet said to be required)" : AwaitsEvidence(task) ? "INCONCLUSIVE (evidence required; not a failure and not a pass: 'aw continue' runs a fresh prover once it is available)" : task.ProofStatus switch
     {
         ProofStatus.PassedCurrent => "PASS (current)",
         ProofStatus.PassedStale => "PASS (STALE: the task changed since; historical, it cannot complete the run)",
@@ -37,6 +38,17 @@ internal static class ProofText
         ProofStatus.Inconclusive => "INCONCLUSIVE (the working agent has not answered the proof yet)",
         ProofStatus.NotPassedStale => "not passed (STALE: the task changed since; a fresh proof is due after verification)",
         _ => NoneYet(task),
+    };
+
+    /// <summary>The state of a run that can only be aborted: what is on record, with nothing said to be still to come.</summary>
+    private static string FinalState(WorkflowTask task) => task.ProofStatus switch
+    {
+        ProofStatus.PassedCurrent => "PASS (current)",
+        ProofStatus.PassedStale => "PASS (STALE: the task changed since; historical)",
+        ProofStatus.Failed => "FAIL (the findings stand)",
+        ProofStatus.Inconclusive => "INCONCLUSIVE (not a pass)",
+        ProofStatus.NotPassedStale => "not passed (STALE: the task changed since; historical)",
+        _ => "none recorded",
     };
 
     private static string NoneYet(WorkflowTask task)
@@ -130,13 +142,20 @@ internal static class ProofText
             text.AppendLine($"      {Format.Bounded(result.Summary, ClaimLimit)}");
         }
 
-        if (proof.ProverCommands.Length > 0)
+        foreach (var observation in proof.Observations)
         {
-            var number = 1;
+            if (observation.Kind == ProofEvidenceRefKind.File)
+            {
+                text.AppendLine($"    {observation.Reference}: file {Format.Bounded(observation.Subject, ClaimLimit)} as read then ({observation.Length} bytes, sha256 {Short(observation.Digest, 12)}; content in 'aw status --json')");
+                continue;
+            }
 
-            foreach (var command in proof.ProverCommands)
-                text.AppendLine($"    command {number++}: {Format.Bounded(command, ClaimLimit)}");
+            text.AppendLine($"    {observation.Reference}: ran {Format.Bounded(observation.Subject, ClaimLimit)}{(observation.ReportedFailure ? " (reported as failed)" : string.Empty)}");
+            text.AppendLine($"      output: {(observation.Content.Length == 0 ? "(none)" : Format.Bounded(observation.Content, OutputLimit))}");
         }
+
+        foreach (var command in proof.ProverCommands)
+            text.AppendLine($"    prover command: {Format.Bounded(command, ClaimLimit)}");
     }
 
     /// <summary>What the workflow does next about PROVE, or null when nothing about it is pending.</summary>
@@ -144,6 +163,9 @@ internal static class ProofText
     {
         if (!task.IsProveRequired || task.WorkflowState is WorkflowState.Completed or WorkflowState.Cancelled)
             return null;
+
+        if (RecoverableContinuation.IsAbortOnly(task))
+            return $"none: the run is BLOCKED and cannot be continued, so no repair or further proof happens in it; 'aw abort {task.Id}' is what it can still be told";
 
         if (task.IsProofContractMissing && task.ProofStatus is ProofStatus.None or ProofStatus.PassedStale or ProofStatus.NotPassedStale)
             return "the working agent submits a Proof Contract for the current semantics before anything more is implemented (one reminder, then the run blocks), then verification runs" + (task.IsReviewRequired ? ", reviewed" : string.Empty) + " and a fresh prover proves it";

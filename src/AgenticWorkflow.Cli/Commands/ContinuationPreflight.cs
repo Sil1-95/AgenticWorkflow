@@ -113,6 +113,34 @@ internal static class ContinuationPreflight
             : recorded;
 
     /// <summary>
+    /// What a continuation of <paramref name="pending"/> is judged against, or why it is refused. The kept baseline (<paramref name="usable"/>, as
+    /// <see cref="UsableBaseline"/> gives it) is used when there is one. A due REVIEW or PROVE keeps the verified candidate as its baseline once its judge is about to start;
+    /// without one, the workspace as it is now (<paramref name="current"/>) stands for it only while it still is that candidate: a changed workspace is never adopted. Any
+    /// other work needs its kept baseline. The one definition <c>aw continue</c> acts on and <c>aw status</c> reports.
+    /// </summary>
+    public static (ImplementationState? Baseline, ContinuationRefusedException? Refusal) ScopeBaseline(
+        PendingContinuation pending, WorkflowTask task, (ImplementationState? Baseline, string? Problem) usable, ImplementationState current)
+    {
+        if (usable.Baseline is { } kept)
+            return (kept, null);
+
+        if (pending.Kind is HumanInputKind.ReviewPending or HumanInputKind.ProvePending)
+        {
+            return WorkspaceChanges.IsAt(current, task.CurrentImplementationRevision!)
+                ? (current, null)
+                : (null, new ContinuationRefusedException(
+                    ContinuationRefusal.CandidateChanged,
+                    $"The workspace is no longer the verified candidate, so its verification does not apply and nothing was started. Restore the verified files, then 'aw continue {task.Id}'; "
+                    + $"or 'aw abort {task.Id}' cancels the run."));
+        }
+
+        return (null, new ContinuationRefusedException(
+            ContinuationRefusal.BaselineUnavailable,
+            $"The workspace baseline of the requested changes cannot be used ({usable.Problem}), so the retry's scope cannot be judged and it was not started. "
+            + $"Nothing was changed; 'aw abort {task.Id}' cancels the run."));
+    }
+
+    /// <summary>
     /// A recorded conversation that cannot be trusted is refused now: resuming it is unsafe and silently starting fresh would lose the context. (No record at
     /// all is fine: such a run continues in an explicit fresh session.)
     /// </summary>

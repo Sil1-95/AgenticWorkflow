@@ -232,10 +232,11 @@ public sealed class DirectPathHardeningTests
     {
         // The launch request and the launch profile are the only things the runtime sees: neither has room for guidance text.
         // ObservableChecks is a list of typed check specifications the runtime may observe, never free text. Purpose is a two-value enum (implementation or review).
+        // EvidenceCandidate is the identity of the candidate a prover judges, stamped on what it observes.
         // KeepsSpecification is a flag saying the task has specification files in force, which the launch is built for.
         // StartupInteractions (the Herdr cockpit) is a callback the runtime reports a startup wait to when a person is attending; it carries nothing to the agent.
         Assert.Equal(
-            ["KeepsSpecification", "Label", "ObservableChecks", "Profile", "Purpose", "StartupInteractions", "WorkspacePath"],
+            ["EvidenceCandidate", "KeepsSpecification", "Label", "ObservableChecks", "Profile", "Purpose", "StartupInteractions", "WorkspacePath"],
             typeof(AgentSessionRequest).GetProperties().Select(p => p.Name).Order().ToArray());
         Assert.Equal(
             typeof(IReadOnlyList<VerificationCheckSpec>),

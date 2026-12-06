@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Evidence;
+using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Revisions;
 
 namespace AgenticWorkflow.Runtime.Herdr.ClaudeEvidence;
@@ -13,7 +14,7 @@ internal static class ClaudeEvidenceTranslator
 {
     private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
     {
-        "Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "ToolSearch",
+        "Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "ToolSearch", ClaudeEvidenceFormat.FileObservationToolFullName,
     };
 
     private static readonly HashSet<string> MutatingTools = new(StringComparer.Ordinal)
@@ -60,7 +61,7 @@ internal static class ClaudeEvidenceTranslator
             }
         }
 
-        var tracked = events.Where(e => e.Kind is not (ClaudeEvidenceFormat.KindProblem or ClaudeEvidenceFormat.KindClarification or ClaudeEvidenceFormat.KindWhat or ClaudeEvidenceFormat.KindHow or ClaudeEvidenceFormat.KindReclassification or ClaudeEvidenceFormat.KindReviewRequest or ClaudeEvidenceFormat.KindReview or ClaudeEvidenceFormat.KindProveRequest or ClaudeEvidenceFormat.KindProof or ClaudeEvidenceFormat.KindDelegation or ClaudeEvidenceFormat.KindHandback)).ToList();
+        var tracked = events.Where(e => e.Kind is not (ClaudeEvidenceFormat.KindProblem or ClaudeEvidenceFormat.KindClarification or ClaudeEvidenceFormat.KindWhat or ClaudeEvidenceFormat.KindHow or ClaudeEvidenceFormat.KindReclassification or ClaudeEvidenceFormat.KindReviewRequest or ClaudeEvidenceFormat.KindReview or ClaudeEvidenceFormat.KindProveRequest or ClaudeEvidenceFormat.KindProof or ClaudeEvidenceFormat.KindDelegation or ClaudeEvidenceFormat.KindHandback or ClaudeEvidenceFormat.KindFileObservation)).ToList();
 
         if (tracked.Select(e => e.PromptId).Where(p => p is not null).Distinct().Count() > Math.Max(1, controllerTurns))
         {
@@ -72,6 +73,10 @@ internal static class ClaudeEvidenceTranslator
 
         var referenced = new HashSet<RawEvent>(ReferenceEqualityComparer.Instance);
         var activities = new List<ObservedActivity>();
+        var citable = events
+            .Where(e => e is { Kind: ClaudeEvidenceFormat.KindFileObservation, Observation: not null })
+            .Select(e => Citable(ProofEvidenceRefKind.File, e))
+            .ToList();
 
         for (var batchIndex = 0; batchIndex < batches.Count; batchIndex++)
         {
@@ -103,7 +108,7 @@ internal static class ClaudeEvidenceTranslator
                 {
                     // A command that ran always leaves an outcome (success, failure or interruption). The batch lists every call, including one
                     // the guard refused before it started, so a call without an outcome never executed and is no evidence: it gets no activity,
-                    // hence no command number a proof could cite.
+                    // and it has no evidence reference a proof could cite.
                     continue;
                 }
 
@@ -121,7 +126,11 @@ internal static class ClaudeEvidenceTranslator
                         problems.Add($"command_disagreement: tool use {id} was recorded with two different commands");
                     }
 
-                    activities.Add(CommandActivity(id, batchIndex, calls.Count, call, evt, batch, fingerprint));
+                    var activity = CommandActivity(id, batchIndex, calls.Count, call, evt, batch, fingerprint);
+                    activities.Add(activity);
+
+                    if (evt.Observation is not null && activity.Kind == ObservedActivityKind.Command)
+                        citable.Add(Citable(ProofEvidenceRefKind.Command, evt));
                 }
             }
         }
@@ -131,7 +140,27 @@ internal static class ClaudeEvidenceTranslator
             problems.Add($"tool_event_without_batch: tool use {evt.ToolUseId} has no resolved batch");
         }
 
-        return new ObservedTurnEvidence(ClaudeEvidenceFormat.RuntimeName, activities, problems.Distinct().ToList());
+        return new ObservedTurnEvidence(ClaudeEvidenceFormat.RuntimeName, activities, problems.Distinct().ToList())
+        {
+            Citable = [.. citable.OrderBy(c => c.ObservedAt)],
+        };
+    }
+
+    private static CitableObservation Citable(ProofEvidenceRefKind kind, RawEvent record)
+    {
+        var observation = record.Observation!;
+
+        return new CitableObservation(
+            kind,
+            observation.Id,
+            observation.Candidate,
+            new DateTimeOffset(record.AtTicks, TimeSpan.Zero),
+            observation.Subject,
+            observation.Content,
+            observation.Digest,
+            observation.Length,
+            record.Kind == ClaudeEvidenceFormat.KindToolFailure,
+            record.DurationMs);
     }
 
     private static ObservedActivity CommandActivity(

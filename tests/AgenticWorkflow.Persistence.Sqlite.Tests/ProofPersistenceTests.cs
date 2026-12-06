@@ -18,8 +18,22 @@ public sealed class ProofPersistenceTests : IDisposable
     private static ProofClaim Claim(string id = "c1")
         => new(id, "The empty case yields an empty list.", [ProofEvidenceRequirement.Verification("t"), ProofEvidenceRequirement.Observation("run it on an empty file")], "It returns [] and exits 0.");
 
-    private static ProofReport Report(ProofVerdict verdict = ProofVerdict.Pass)
-        => new("Judged.", [new ProofClaimResult("c1", verdict, [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), new ProofEvidenceRef(ProofEvidenceRefKind.Command, "1")], "Because.")]);
+    private const string ObservedContent = "{\"rows\":[]} é\r\n<angle> & \"quoted\"";
+
+    private static ProofObservation Observed(ProofEvidenceRefKind kind, TaskStream stream, string subject, string content)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+
+        return new ProofObservation(kind, ProofEvidenceId.New(), stream.State.CurrentImplementationRevisionId!.Value, At(4), subject, content, ProofObservation.DigestOf(bytes), bytes.Length, false, kind == ProofEvidenceRefKind.Command ? 40 : null);
+    }
+
+    private static void Record(TaskStream stream, int at, string prover, ProofVerdict verdict, bool rerun, long duplicated, long milliseconds)
+    {
+        ProofObservation[] observations = [Observed(ProofEvidenceRefKind.Command, stream, "dotnet run -- empty.csv", "[]"), Observed(ProofEvidenceRefKind.File, stream, "data/empty.json", ObservedContent)];
+        var report = new ProofReport("Judged.", [new ProofClaimResult("c1", verdict, [new ProofEvidenceRef(ProofEvidenceRefKind.Verification, "t"), .. observations.Select(o => o.Reference)], "Because.")]);
+
+        stream.RecordProof(new ProofId(Guid.NewGuid()), report, new ProfileId("p-prover"), prover, "working-agent-1", milliseconds, 1, ["dotnet run -- empty.csv"], rerun, duplicated, observations, At(at));
+    }
 
     private static void Verify(TaskStream stream, int at)
         => stream.RecordVerification(stream.State.CurrentImplementationRevisionId!.Value, [new VerificationCheckResult(new VerificationCheckId("t"), VerificationOutcome.Passed, "ok", 0)], At(at));
@@ -33,10 +47,10 @@ public sealed class ProofPersistenceTests : IDisposable
         stream.RecordProofContract(new ProofContractId(Guid.NewGuid()), "The edge matters.", [Claim()], 1, "working-agent-1", At(2));
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:1"), At(3));
         Verify(stream, 4);
-        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(ProofVerdict.Fail), new ProfileId("p-prover"), "prover-1", "working-agent-1", 1500, 1, ["dotnet run -- empty.csv"], false, 0, At(5));
+        Record(stream, 5, "prover-1", ProofVerdict.Fail, false, 0, 1500);
         stream.RecordImplementationRevision(new ImplementationFingerprint("tree:2"), At(6));
         Verify(stream, 7);
-        stream.RecordProof(new ProofId(Guid.NewGuid()), Report(), new ProfileId("p-prover"), "prover-2", "working-agent-1", 900, 1, ["dotnet run -- empty.csv"], true, 400, At(8));
+        Record(stream, 8, "prover-2", ProofVerdict.Pass, true, 400, 900);
         stream.CompleteVerified(At(9));
         return stream;
     }
@@ -65,7 +79,7 @@ public sealed class ProofPersistenceTests : IDisposable
         await SeedAsync(Proven(forced: false));
 
         Assert.Equal(1L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'proof_contract_recorded' AND payload_schema_version = 1"));
-        Assert.Equal(2L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'proof_recorded' AND payload_schema_version = 1"));
+        Assert.Equal(2L, _db.Scalar<long>("SELECT COUNT(*) FROM task_events WHERE event_kind = 'proof_recorded' AND payload_schema_version = 2"));
 
         var json = LastProofPayload();
         foreach (var name in new[] { "report_hash", "prover_profile", "prover_session", "working_agent_session", "semantic_revision_id", "implementation_revision_id", "verification_run_id", "configured_check_rerun", "duplicated_verification" })

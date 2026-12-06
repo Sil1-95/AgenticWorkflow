@@ -252,6 +252,7 @@ public sealed partial class DirectPathRunner
         {
             Purpose = AgentSessionPurpose.Prove,
             ObservableChecks = _evidence is null ? [] : definition.Checks,
+            EvidenceCandidate = task.CurrentImplementationRevisionId!.Value.ToString(),
         };
 
         await KeepCandidateBaselineAsync(run, before, ct).ConfigureAwait(false);
@@ -274,6 +275,7 @@ public sealed partial class DirectPathRunner
             var active = Stopwatch.StartNew();
             ProofReport? report = null;
             IReadOnlyList<ObservedActivity> commandActivities = [];
+            IReadOnlyList<ProofObservation> cited = [];
             var trustworthy = false;
             string? refused = null;
 
@@ -314,11 +316,16 @@ public sealed partial class DirectPathRunner
                     ? observed!.Activities.Where(a => a.Kind == ObservedActivityKind.Command && !string.IsNullOrWhiteSpace(a.Command)).ToList()
                     : [];
 
-                // The report must resolve against the state it describes. One correction is allowed in the same prover session (a mistaken command number is the usual cause);
+                var citable = trustworthy ? ObservationsOf(observed!) : [];
+
+                // The report must resolve against the state it describes. One correction is allowed in the same prover session (a mistaken reference is the usual cause);
                 // anything still wrong after that is refused and nothing is recorded.
-                var recordedCount = Math.Min(commandActivities.Count, Proof.MaxCommands);
-                if (run.Snapshot!.Task.ProofReportProblem(report, recordedCount) is not { } refusal)
+                if (run.Snapshot!.Task.ProofReportProblem(report, citable) is not { } refusal)
+                {
+                    var references = report.Claims.SelectMany(c => c.Evidence).Where(e => e.IsObservation).Select(e => e.Value).ToHashSet(StringComparer.Ordinal);
+                    cited = [.. citable.Where(o => references.Contains(o.Id))];
                     break;
+                }
 
                 if (attempt == ProverTurns)
                 {
@@ -331,13 +338,13 @@ public sealed partial class DirectPathRunner
 
                 report = null;
                 refused = Bound(refusal, 200);
-                prompt = FollowUp(run, definition, reader, ProofPrompts.Refused(Bound(refusal, 300), recordedCount));
+                prompt = FollowUp(run, definition, reader, ProofPrompts.Refused(Bound(refusal, 300), citable));
             }
 
             active.Stop();
 
             if (!trustworthy)
-                run.Notes.Add("the prover's own commands could not be observed; none are recorded");
+                run.Notes.Add("the prover's own observations could not be trusted; none are recorded or citable");
 
             var commands = commandActivities.Select(a => a.Command!).ToList();
             var rerun = commands.Any(c => definition.Checks.Any(check => CommandForm.Matches(check.Executable, check.Arguments, c)));
@@ -351,7 +358,7 @@ public sealed partial class DirectPathRunner
                 run.Phase = Phases.RecordingProof;
                 run.Snapshot = await CommitAsync(
                     run,
-                    () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, ct)).ConfigureAwait(false);
+                    () => _tasks.RecordProofAsync(run.Snapshot!, report!, proverProfile, proverIdentity, workingAgentIdentity, active.ElapsedMilliseconds, recorded, commands.Count, rerun, duplicatedMilliseconds, cited, ct)).ConfigureAwait(false);
 
                 var proof = run.Snapshot.Task.Proofs[^1];
 
@@ -418,6 +425,33 @@ public sealed partial class DirectPathRunner
         }
 
         return new ProofSubmissionResult(null, submissions.Count == 1 ? submissions[0] : null);
+    }
+
+    /// <summary>
+    /// What the prover's session observed, as the proof model holds it. Each keeps the candidate its recorder stamped on it, so Core judges currency itself; a record that
+    /// names no candidate or does not fit the bounds is not evidence.
+    /// </summary>
+    private static IReadOnlyList<ProofObservation> ObservationsOf(ObservedTurnEvidence evidence)
+    {
+        var observations = new List<ProofObservation>();
+
+        foreach (var seen in evidence.Citable)
+        {
+            if (!Guid.TryParse(seen.Candidate, out var candidate) || observations.Any(o => o.Id == seen.Id))
+                continue;
+
+            try
+            {
+                observations.Add(new ProofObservation(
+                    seen.Kind, seen.Id, new ImplementationRevisionId(candidate), seen.ObservedAt, seen.Subject, seen.Content, seen.Digest, seen.Length, seen.ReportedFailure, seen.DurationMilliseconds));
+            }
+            catch (Exception e) when (e is ArgumentException or DomainException)
+            {
+                // Not citable; a report that names it is refused as unresolved.
+            }
+        }
+
+        return observations;
     }
 
     private static ProofReport BuildProofReport(AgentProofSubmission submission)

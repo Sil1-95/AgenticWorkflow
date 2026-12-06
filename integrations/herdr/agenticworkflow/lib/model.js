@@ -223,10 +223,32 @@ function implementationLines(task) {
   return lines;
 }
 
+/** True when the task is BLOCKED and aborting is all its run can still be told: nothing about it is still to come. The read model says which actions exist. */
+export function isAbortOnly(task) {
+  const actions = task.recovery?.actions;
+  return task.state === "blocked" && !acceptedRecoveryOf(task) && !!actions && !actions.includes("continue");
+}
+
+/** Observed text shown as it is: in a code span, where nothing in it is read as markup. */
+function literal(text) {
+  const runs = text.match(/`+/g) ?? [];
+  const fence = "`".repeat(Math.max(0, ...runs.map((run) => run.length)) + 1);
+  return `${fence} ${text} ${fence}`;
+}
+
+/** What a `command:` or `file:` reference of a proof resolves to, from the observation the round recorded; any other reference as it is. */
+function evidenceLines(reference, round) {
+  const seen = (round.observations ?? []).find((o) => o.kind === reference.kind && o.id === reference.value);
+  if (!seen) return [`      evidence (${reference.kind}): ${oneLine(reference.value, 160)}`];
+  const head = `      evidence (${seen.kind}) \`${seen.kind}:${seen.id}\`:`;
+  if (seen.kind === "file") return [`${head} ${literal(oneLine(seen.subject, 160))} as read then (${seen.length} bytes, sha256 ${String(seen.sha256).slice(0, 12)})`];
+  return [`${head} ran ${literal(oneLine(seen.subject, 160))}${seen.reportedFailure ? " (reported as failed)" : ""} — output: ${seen.content ? literal(oneLine(seen.content, 160)) : "(none)"}`];
+}
+
 function reviewLines(task) {
   const r = task.review;
   if (!r || (r.status === "none" && !r.isDue && !(r.requests ?? []).length)) return null;
-  const lines = [`REVIEW: **${String(r.status).replace(/_/g, " ")}**${r.isDue ? " — due" : ""}${r.reviewerProfile ? ` — reviewer profile \`${r.reviewerProfile}\`` : ""}`];
+  const lines = [`REVIEW: **${String(r.status).replace(/_/g, " ")}**${r.isDue && !isAbortOnly(task) ? " — due" : ""}${r.reviewerProfile ? ` — reviewer profile \`${r.reviewerProfile}\`` : ""}`];
   const round = (r.rounds ?? []).find((x) => x.isCurrent) ?? (r.rounds ?? []).at(-1);
   if (round) {
     lines.push(`Round ${round.round}: ${String(round.verdict).replace(/_/g, " ")}${round.isCurrent ? "" : " (not current)"} — ${oneLine(round.summary, 300)}`);
@@ -238,13 +260,13 @@ function reviewLines(task) {
 function proofLines(task) {
   const p = task.proof;
   if (!p || (p.status === "none" && !p.isDue && !p.isContractMissing && !(p.contracts ?? []).length)) return null;
-  const lines = [`PROVE: **${String(p.status).replace(/_/g, " ")}**${p.isDue ? " — due" : ""}${p.isContractMissing ? " — Proof Contract missing" : ""}${p.proverProfile ? ` — prover profile \`${p.proverProfile}\`` : ""}`];
+  const lines = [`PROVE: **${String(p.status).replace(/_/g, " ")}**${p.isDue && !isAbortOnly(task) ? " — due" : ""}${p.isContractMissing ? " — Proof Contract missing" : ""}${p.proverProfile ? ` — prover profile \`${p.proverProfile}\`` : ""}`];
   const contract = (p.contracts ?? []).find((c) => c.isCurrent) ?? (p.contracts ?? []).at(-1);
   const round = (p.rounds ?? []).find((x) => x.isCurrent) ?? (p.rounds ?? []).at(-1);
   for (const claim of contract?.claims ?? []) {
     const result = (round?.claims ?? []).find((c) => c.claimId === claim.id);
     lines.push(`  - ${claim.statement}${result ? ` — **${String(result.verdict).replace(/_/g, " ")}**: ${oneLine(result.summary, 200)}` : ""}`);
-    for (const e of result?.evidence ?? []) lines.push(`      evidence (${e.kind}): ${oneLine(e.value, 160)}`);
+    for (const e of result?.evidence ?? []) lines.push(...evidenceLines(e, round));
   }
   if (round) lines.push(`Round ${round.round}: ${String(round.verdict).replace(/_/g, " ")} — ${oneLine(round.summary, 300)}`);
   return lines;

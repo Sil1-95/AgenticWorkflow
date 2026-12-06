@@ -12,6 +12,8 @@ Windows x64. Download `AgenticWorkflow-0.3.0-win-x64.zip`, extract it and run `i
   or the cockpit.
 * **Independent assurance.** Reviewers and provers may run the project's own verification and are held to the verified candidate. A failed proof is repaired or re-checked once by a fresh prover; an
   inconclusive one is told apart from a failure and says what evidence is missing.
+* **Proofs cite recorded evidence.** Each command a prover runs and each file it observes gets a reference minted by AgenticWorkflow; a proof cites those, keeps what they resolve to, and
+  cannot cite evidence of an earlier candidate.
 * **Cockpit supervision.** A task is read through Current, Work and History: what needs you, why the workflow is where it is, what is authoritative and who is working.
 * **ACCEPT finalizes the specifications.** The preview says what will be created, replaced and archived. On your ACCEPT of exactly that, the controller (no agent) makes the accepted WHAT and HOW current
   truth and archives the change. A task with an approved WHAT or HOW therefore needs ACCEPT even where it is configured without it.
@@ -34,7 +36,7 @@ Windows x64. Download `AgenticWorkflow-0.3.0-win-x64.zip`, extract it and run `i
 * Runs recorded by 0.2 are not supported. Finish or abort them before updating.
 * WHAT and HOW proposals are files in the project, not text carried by the proposal.
 * A task with an approved WHAT or HOW can no longer complete without ACCEPT, and accepting it from the command line requires `--finalization <fingerprint>`.
-* The task read model printed by `aw status --json` has `schemaVersion` 4.
+* The task read model printed by `aw status --json` has `schemaVersion` 5.
 * The project configuration format is unchanged (`"version": 2`).
 
 # AgenticWorkflow 0.2.0 (Alpha)

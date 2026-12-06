@@ -278,6 +278,17 @@ internal static class Fixture
         // an independent prover proves the contract over the verified, reviewed work
         var prover = new AgenticWorkflow.Core.Roles.ProfileId("p-prover");
         stream.BindRole(Role("prover", "repository_tools"), Profile("p-prover", "Independent prover", "repository_tools"), Local(12), Launch);
+        var observed = new AgenticWorkflow.Core.Proofs.ProofObservation(
+            AgenticWorkflow.Core.Proofs.ProofEvidenceRefKind.Command,
+            "ev-0123456789ab",
+            stream.State.CurrentImplementationRevisionId!.Value,
+            Local(12),
+            "dotnet run -- empty.csv",
+            "[] — ünïcode",
+            new string('a', 64),
+            12,
+            false,
+            null);
         stream.RecordProof(
             new AgenticWorkflow.Core.Identity.ProofId(new Guid(91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
             new AgenticWorkflow.Core.Proofs.ProofReport(
@@ -289,7 +300,7 @@ internal static class Fixture
                         [
                             new AgenticWorkflow.Core.Proofs.ProofEvidenceRef(AgenticWorkflow.Core.Proofs.ProofEvidenceRefKind.Verification, "tests"),
                             new AgenticWorkflow.Core.Proofs.ProofEvidenceRef(AgenticWorkflow.Core.Proofs.ProofEvidenceRefKind.Review, new Guid(82, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0).ToString()),
-                            new AgenticWorkflow.Core.Proofs.ProofEvidenceRef(AgenticWorkflow.Core.Proofs.ProofEvidenceRefKind.Command, "1"),
+                            observed.Reference,
                         ],
                         "Ran it on an empty file."),
                 ]),
@@ -301,6 +312,7 @@ internal static class Fixture
             ["dotnet run -- empty.csv"],
             configuredCheckRerun: false,
             0,
+            [observed],
             Local(12));
 
         // the ACCEPT gate: opened, the human asks for changes (a new semantic revision), the work is verified again, a second gate is accepted
@@ -352,6 +364,7 @@ internal static class Fixture
             [],
             configuredCheckRerun: true,
             300,
+            [],
             Local(16));
         stream.OpenAcceptGate(Local(17));
         stream.AcceptGate(stream.State.PendingGate!.Id, Local(18));

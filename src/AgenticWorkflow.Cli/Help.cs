@@ -138,9 +138,9 @@ internal static class Help
         request a review itself; it can never remove the requirement.
 
         --require prove makes formal PROVE mandatory: the working agent must submit a structured Proof Contract (1-8 claims, each with an acceptance criterion and evidence
-        requirements drawn from a closed vocabulary: verification:<check>, review:current-pass, observation:<description>); after verification passes (and the review passes,
+        requirements drawn from a closed vocabulary: verification:<check>, review:current-pass, observation:<description>, file:<path>); after verification passes (and the review passes,
         when required) a FRESH prover session reads the contract and a deterministic packet, never a transcript, and reports a verdict per claim (pass, fail, inconclusive) citing
-        typed evidence. The overall verdict is derived. It needs a prover profile:
+        typed evidence: what the prover observed is cited by the reference returned with it (command:ev-..., file:ev-...), never by number. The overall verdict is derived. It needs a prover profile:
         --prover-profile or 'roles.prover' in the project configuration (an explicit binding; never another role's profile by default). Without one the run
         is refused before anything starts (a proof an agent asks for mid-run waits for 'aw bind'). A pass lets the run complete or open the ACCEPT gate; a not-passed proof is answered as follows.
         A FAIL resumes the ORIGINAL working conversation with a bounded delta, then re-verifies (and re-reviews) and starts a NEW fresh prover; if the agent leaves the candidate unchanged that is a dispute, which exactly one fresh prover adjudicates (a second FAIL ends the run with the findings). An INCONCLUSIVE proof gives the agent one opportunity to make the claim establishable; if nothing justified can be changed the run is BLOCKED (PROOF INCONCLUSIVE - EVIDENCE REQUIRED, exit 39) and 'aw continue' runs a fresh prover over the same candidate once the evidence or condition is available; if the turn limit came first the block says REPAIR OPPORTUNITY PENDING (also exit 39) and 'aw continue' gives the agent that opportunity. The prover may run commands but implements nothing: if the

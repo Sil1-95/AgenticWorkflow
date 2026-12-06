@@ -425,6 +425,7 @@ public sealed class ClaudeEvidenceChannel : IDisposable
                 Handback = offers.Handback,
                 NoChange = offers.NoChange,
                 TaskContext = offers.TaskContext,
+                EvidenceCandidate = offers.Prove ? offers.EvidenceCandidate : null,
                 Candidates = checks
                     .Select(c => new ChannelCandidate { Executable = c.Executable, Arguments = c.Arguments, WorkingDirectory = c.WorkingDirectory })
                     .ToArray(),
@@ -804,7 +805,13 @@ public sealed class ClaudeEvidenceChannel : IDisposable
         var settings = new Dictionary<string, object> { ["hooks"] = hooks };
 
         // The reader is allowed like the signals and, unlike them, no hook observes it: a read is not something the controller records.
-        string[] allowed = offers.TaskContext ? [.. tools, ClaudeEvidenceFormat.TaskContextToolFullName] : tools;
+        // A prover's file observation is allowed with them: the tool records what it reads itself, so no hook observes it either.
+        string[] allowed =
+        [
+            .. tools,
+            .. offers.TaskContext ? [ClaudeEvidenceFormat.TaskContextToolFullName] : Array.Empty<string>(),
+            .. offers.Prove ? [ClaudeEvidenceFormat.FileObservationToolFullName] : Array.Empty<string>(),
+        ];
 
         if (allowed.Length > 0)
             settings["permissions"] = new { allow = allowed };

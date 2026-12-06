@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -22,8 +21,11 @@ public enum ProofEvidenceRefKind
     /// <summary><c>review:&lt;review-id&gt;</c>: the current passing review.</summary>
     Review,
 
-    /// <summary><c>command:&lt;ordinal&gt;</c>: the Nth command the prover ran in its own session, as the runtime observed it.</summary>
+    /// <summary><c>command:&lt;evidence-id&gt;</c>: one command the prover ran, as it was recorded when it ran (<see cref="ProofObservation"/>).</summary>
     Command,
+
+    /// <summary><c>file:&lt;evidence-id&gt;</c>: one file the prover observed, with the exact content it had then (<see cref="ProofObservation"/>).</summary>
+    File,
 }
 
 /// <summary>A typed, stable reference to evidence a claim result cites. It resolves against the authoritative state or it is refused; prose is never evidence.</summary>
@@ -41,8 +43,8 @@ public sealed record ProofEvidenceRef
         if (value.Length > MaxValueLength || value.Any(char.IsWhiteSpace))
             throw new ArgumentException($"An evidence reference value is a single token of at most {MaxValueLength} characters (was '{value}').", nameof(value));
 
-        if (kind == ProofEvidenceRefKind.Command && !(int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var ordinal) && ordinal >= 1))
-            throw new ArgumentException($"A command reference is the command's ordinal, from 1 (was '{value}').", nameof(value));
+        if (kind is ProofEvidenceRefKind.Command or ProofEvidenceRefKind.File && !ProofEvidenceId.IsValid(value))
+            throw new ArgumentException($"A {KindName(kind)} reference is exactly the evidence id that was returned with the observation, like '{KindName(kind)}:ev-0123456789ab'; commands are not numbered and an id is never made up (was '{value}').", nameof(value));
 
         Kind = kind;
         Value = value;
@@ -52,8 +54,8 @@ public sealed record ProofEvidenceRef
 
     public string Value { get; }
 
-    /// <summary>The ordinal of a command reference; 0 for any other kind.</summary>
-    public int Ordinal => Kind == ProofEvidenceRefKind.Command ? int.Parse(Value, CultureInfo.InvariantCulture) : 0;
+    /// <summary>True for a reference to something the prover observed itself (a command it ran or a file it observed).</summary>
+    public bool IsObservation => Kind is ProofEvidenceRefKind.Command or ProofEvidenceRefKind.File;
 
     public override string ToString() => $"{KindName(Kind)}:{Value}";
 
@@ -61,23 +63,25 @@ public sealed record ProofEvidenceRef
     {
         ProofEvidenceRefKind.Verification => "verification",
         ProofEvidenceRefKind.Review => "review",
+        ProofEvidenceRefKind.File => "file",
         _ => "command",
     };
 
-    /// <summary>Parses <c>verification:tests</c>, <c>review:&lt;id&gt;</c> or <c>command:3</c>.</summary>
+    /// <summary>Parses <c>verification:tests</c>, <c>review:&lt;id&gt;</c>, <c>command:&lt;evidence-id&gt;</c> or <c>file:&lt;evidence-id&gt;</c>.</summary>
     public static ProofEvidenceRef Parse(string? text)
     {
         var parts = (text ?? string.Empty).Trim().Split(':', 2);
 
         if (parts.Length != 2)
-            throw new ArgumentException($"An evidence reference looks like 'verification:<check>', 'review:<id>' or 'command:<n>' (was '{text}').", nameof(text));
+            throw new ArgumentException($"An evidence reference looks like 'verification:<check>', 'review:<id>', 'command:<evidence-id>' or 'file:<evidence-id>' (was '{text}').", nameof(text));
 
         return parts[0].ToLowerInvariant() switch
         {
             "verification" => new ProofEvidenceRef(ProofEvidenceRefKind.Verification, parts[1]),
             "review" => new ProofEvidenceRef(ProofEvidenceRefKind.Review, parts[1]),
             "command" => new ProofEvidenceRef(ProofEvidenceRefKind.Command, parts[1]),
-            _ => throw new ArgumentException($"Unknown evidence reference kind '{parts[0]}'; use 'verification', 'review' or 'command'.", nameof(text)),
+            "file" => new ProofEvidenceRef(ProofEvidenceRefKind.File, parts[1]),
+            _ => throw new ArgumentException($"Unknown evidence reference kind '{parts[0]}'; use 'verification', 'review', 'command' or 'file'.", nameof(text)),
         };
     }
 }

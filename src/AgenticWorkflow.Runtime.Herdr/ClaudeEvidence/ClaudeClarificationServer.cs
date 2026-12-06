@@ -54,7 +54,8 @@ public static class ClaudeClarificationServer
 
     private const string ProveInstructions =
         "You are an independent prover. Establish each claim of the Proof Contract from evidence, then call submit_proof exactly once with one result per claim (pass, fail or "
-        + "inconclusive) citing the evidence behind each. Nothing else records your proof. You cannot and must not change any file.";
+        + "inconclusive) citing the evidence behind each. Every command you run ends its result with its evidence reference, and observe_file returns one for a file you read: "
+        + "copy references exactly, never count commands and never make one up. Nothing else records your proof. You cannot and must not change any file.";
 
     /// <summary>
     /// Accepts one structured report (a review or a proof) per controller turn. The controller may refuse a well-formed report for a reason only it can judge (a proof citing
@@ -171,7 +172,8 @@ public static class ClaudeClarificationServer
                 cancellationToken,
                 channelDirectory is null ? null : () => LatestTurnStart(channelDirectory),
                 channelDirectory is null ? null : () => File.Exists(Path.Combine(channelDirectory, ClaudeEvidenceFormat.ConfigFile)),
-                channelDirectory is null ? null : () => PublishedTaskContext(channelDirectory))
+                channelDirectory is null ? null : () => PublishedTaskContext(channelDirectory),
+                channelDirectory is null ? null : path => EvidenceCapture.File(channelDirectory, path))
             .ConfigureAwait(false);
 
     /// <returns>0 when the client closed the stream.</returns>
@@ -210,7 +212,8 @@ public static class ClaudeClarificationServer
 
     /// <param name="listening">Whether anything can still read what a call records; null means it always can.</param>
     /// <param name="taskContext">What the task context reader serves, asked on every read; null when there is nothing to serve.</param>
-    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null)
+    /// <param name="observeFile">Reads and records a file for a prover (<see cref="EvidenceCapture.File"/>); null when there is no channel to record into.</param>
+    internal static async Task<int> RunAsync(TextReader stdin, TextWriter stdout, Tools tools, CancellationToken cancellationToken, Func<long?>? latestTurnStart = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null, Func<string?, (string Text, bool IsError)>? observeFile = null)
     {
         var raised = false;
         var proposed = false;
@@ -232,7 +235,7 @@ public static class ClaudeClarificationServer
             AllowAgainInLaterTurn(ref proposed, ref whatAcceptedAt, latestTurnStart);
             AllowAgainInLaterTurn(ref proposedHow, ref howAcceptedAt, latestTurnStart);
 
-            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening, taskContext);
+            var reply = Handle(line, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution, listening, taskContext, observeFile);
 
             if (proposed)
                 whatAcceptedAt ??= DateTime.UtcNow.Ticks;
@@ -284,7 +287,7 @@ public static class ClaudeClarificationServer
     }
 
     /// <summary>The server's answer to one JSON-RPC line, or null for a notification (which is never answered).</summary>
-    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null, ExecutionCalls? execution = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null)
+    internal static JsonObject? Handle(string line, Tools tools, ref bool raised, ref bool proposed, ref bool proposedHow, ref bool reported, ReviewCalls? reviews = null, ProveCalls? proves = null, ExecutionCalls? execution = null, Func<bool>? listening = null, Func<TaskContextView?>? taskContext = null, Func<string?, (string Text, bool IsError)>? observeFile = null)
     {
         reviews ??= new ReviewCalls();
         proves ??= new ProveCalls();
@@ -323,6 +326,8 @@ public static class ClaudeClarificationServer
             "tools/call" when listening?.Invoke() == false => Result(id, Text(NotListening, isError: true)),
             "tools/call" when tools.HasFlag(Tools.TaskContext) && request["params"]?["name"]?.GetValue<string>() == AgentTaskContextReader.ToolName
                 => Result(id, CallTaskContext((JsonObject)request["params"]!, taskContext?.Invoke())),
+            "tools/call" when tools.HasFlag(Tools.Prove) && request["params"]?["name"]?.GetValue<string>() == AgentFileObservation.ToolName
+                => Result(id, CallObserveFile((JsonObject)request["params"]!, observeFile)),
             "tools/call" => Result(id, Call(request["params"] as JsonObject, tools, ref raised, ref proposed, ref proposedHow, ref reported, reviews, proves, execution)),
             "ping" => Result(id, new JsonObject()),
             _ => Error(id, -32601, $"method '{method}' is not supported"),
@@ -419,7 +424,10 @@ public static class ClaudeClarificationServer
             list.Add(ProveRequestToolDefinition());
 
         if (tools.HasFlag(Tools.Prove))
+        {
             list.Add(ProofToolDefinition());
+            list.Add(FileObservationToolDefinition());
+        }
 
         if (tools.HasFlag(Tools.Delegation))
             list.Add(DelegationToolDefinition(tools.HasFlag(Tools.DelegationReason)));
@@ -948,6 +956,41 @@ public static class ClaudeClarificationServer
         return Text("Recorded: your Proof Contract will be judged by an independent prover after your work verifies. Carry on with your work as normal; this changes nothing else.", isError: false);
     }
 
+    /// <summary>One file observation of a prover. It can be called any number of times; every successful call records a new observation under a new reference.</summary>
+    private static JsonObject CallObserveFile(JsonObject parameters, Func<string?, (string Text, bool IsError)>? observe)
+    {
+        var arguments = parameters["arguments"] as JsonObject ?? new JsonObject();
+
+        if (arguments.Count != 1 || arguments["path"] is not { } path || path.GetValueKind() != JsonValueKind.String)
+            return Text("Nothing was observed or recorded: give exactly one text, 'path', the file's path relative to the workspace.", isError: true);
+
+        if (observe is null)
+            return Text("Nothing was observed or recorded: this session records no evidence.", isError: true);
+
+        var (text, isError) = observe(path.GetValue<string>());
+
+        return Text(text, isError);
+    }
+
+    private static JsonObject FileObservationToolDefinition() => new()
+    {
+        ["name"] = AgentFileObservation.ToolName,
+        ["description"] =
+            $"Read one text file of the workspace as citable evidence. It returns the exact content (at most {ProofObservation.MaxFileBytes / 1024} KiB, UTF-8) together with its evidence reference "
+            + "'file:ev-...', which you copy into submit_proof to cite it. The content is recorded as read, so a later change of the file does not change the evidence. Reading a file "
+            + "with any other tool gives nothing to cite. It changes nothing in the project.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["path"] = new JsonObject { ["type"] = "string", ["description"] = "The file's path relative to the workspace, for example src/config.json.", ["maxLength"] = ProofFilePath.MaxLength },
+            },
+            ["required"] = new JsonArray("path"),
+            ["additionalProperties"] = false,
+        },
+    };
+
     private static JsonObject CallProof(JsonObject parameters, ProveCalls proves)
     {
         using var document = JsonDocument.Parse((parameters["arguments"] ?? new JsonObject()).ToJsonString());
@@ -1037,7 +1080,7 @@ public static class ClaudeClarificationServer
             {
                 if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
                 {
-                    problem = $"claim '{id}': every evidence entry must be non-blank text like 'verification:<check>', 'review:current-pass' or 'observation:<description>'";
+                    problem = $"claim '{id}': every evidence entry must be non-blank text like 'verification:<check>', 'review:current-pass', 'observation:<description>' or 'file:<relative path>'";
                     return false;
                 }
 
@@ -1078,7 +1121,7 @@ public static class ClaudeClarificationServer
 
     /// <summary>
     /// The structured proof of a well-formed proof call, or the reason it is not one. The verdict of each claim is a closed choice, every evidence reference is typed
-    /// (<c>verification:&lt;check&gt;</c>, <c>review:&lt;id&gt;</c>, <c>command:&lt;n&gt;</c>) and every bound is Core's own (<see cref="ProofReport"/>), so a proof that is recorded can always be turned
+    /// (<c>verification:&lt;check&gt;</c>, <c>review:&lt;id&gt;</c>, <c>command:&lt;evidence-id&gt;</c>, <c>file:&lt;evidence-id&gt;</c>) and every bound is Core's own (<see cref="ProofReport"/>), so a proof that is recorded can always be turned
     /// into a <see cref="ProofReport"/>. Whether the references resolve is the controller's check against the state, not this one's. Nothing is parsed out of prose. Shared with the hook.
     /// </summary>
     internal static bool TryReadProof(JsonElement input, out AgentProofSubmission submission, out string problem)
@@ -1157,7 +1200,7 @@ public static class ClaudeClarificationServer
                 {
                     if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
                     {
-                        problem = $"claim '{claimId}': every evidence reference must be text like 'verification:<check>', 'review:<id>' or 'command:<n>'";
+                        problem = $"claim '{claimId}': every evidence reference must be text like 'verification:<check>', 'review:<id>', 'command:ev-...' or 'file:ev-...'";
                         return false;
                     }
 
@@ -1217,7 +1260,7 @@ public static class ClaudeClarificationServer
                                 ["evidence"] = new JsonObject
                                 {
                                     ["type"] = "array",
-                                    ["description"] = $"1 to {ProofClaim.MaxEvidence} requirements from the closed vocabulary: 'verification:<configured check name>', 'review:current-pass', 'observation:<short description of a targeted observation the prover must make>'.",
+                                    ["description"] = $"1 to {ProofClaim.MaxEvidence} requirements from the closed vocabulary: 'verification:<configured check name>', 'review:current-pass', 'observation:<short description of a targeted observation the prover must make>', 'file:<relative path of a text file the prover must observe>'.",
                                     ["minItems"] = 1,
                                     ["maxItems"] = ProofClaim.MaxEvidence,
                                     ["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = ProofEvidenceRequirement.MaxObservationLength + 20 },
@@ -1266,7 +1309,7 @@ public static class ClaudeClarificationServer
                                 ["evidence"] = new JsonObject
                                 {
                                     ["type"] = "array",
-                                    ["description"] = "Typed references to the evidence behind the verdict: 'verification:<check>', 'review:<id>' or 'command:<n>' (your own n-th shell command, counted from 1).",
+                                    ["description"] = "Typed references to the evidence behind the verdict: 'verification:<check>', 'review:<id>', and 'command:ev-...' or 'file:ev-...' copied exactly from the result of the command or file observation. Never a number, never an invented id.",
                                     ["maxItems"] = ProofClaimResult.MaxEvidenceRefs,
                                     ["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = ProofEvidenceRef.MaxValueLength + 20 },
                                 },

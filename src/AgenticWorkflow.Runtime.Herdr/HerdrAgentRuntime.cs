@@ -731,7 +731,7 @@ public sealed class HerdrAgentRuntime : IAgentRuntime, IExecutionEvidenceSource,
         }
 
         // The channel is bound to the conversation's own id, so a resumed conversation keeps producing evidence (and, if the agent asks, questions) for exactly itself.
-        return ClaudeEvidenceChannel.TryCreate(options, request.WorkspacePath, request.ObservableChecks, conversationReference, OffersOf(options), out failure);
+        return ClaudeEvidenceChannel.TryCreate(options, request.WorkspacePath, request.ObservableChecks, conversationReference, OffersOf(options) with { EvidenceCandidate = request.EvidenceCandidate }, out failure);
     }
 
     private static ChannelOffers OffersOf(ClaudeEvidenceOptions options) => new(

@@ -1,4 +1,5 @@
 using AgenticWorkflow.Application.Execution;
+using AgenticWorkflow.Core.Proofs;
 using AgenticWorkflow.Core.Revisions;
 
 namespace AgenticWorkflow.Application.Evidence;
@@ -69,6 +70,24 @@ public sealed record ObservedActivity
 }
 
 /// <summary>
+/// One observation the runtime recorded when it was made and told the agent the id of: a command and its output, or a file and the exact content read. It is what a proof can
+/// cite. <see cref="Candidate"/> is the identity the controller gave the session for what it judges (<see cref="Execution.AgentSessionRequest.EvidenceCandidate"/>), as the
+/// recorder stamped it on the observation. For a file, <see cref="Subject"/> is the path and <see cref="Content"/> the content; for a command, the command and its output
+/// (an excerpt when long). <see cref="Digest"/> and <see cref="Length"/> describe the whole output or the file's bytes.
+/// </summary>
+public sealed record CitableObservation(
+    ProofEvidenceRefKind Kind,
+    string Id,
+    string Candidate,
+    DateTimeOffset ObservedAt,
+    string Subject,
+    string Content,
+    string Digest,
+    long Length,
+    bool ReportedFailure,
+    long? DurationMilliseconds);
+
+/// <summary>
 /// Everything the runtime reported for ONE agent turn of ONE session, in order. <see cref="Problems"/> lists anything that
 /// makes the record untrustworthy as a whole (a malformed or foreign event, an event outside its session, out-of-order
 /// batches...). Any problem means the controller ignores the whole record.
@@ -76,6 +95,9 @@ public sealed record ObservedActivity
 public sealed record ObservedTurnEvidence(string Runtime, IReadOnlyList<ObservedActivity> Activities, IReadOnlyList<string> Problems)
 {
     public bool IsTrustworthy => Problems.Count == 0;
+
+    /// <summary>What the agent can cite as evidence from this window, in the order observed. Like every record here, it counts only when the record is trustworthy.</summary>
+    public IReadOnlyList<CitableObservation> Citable { get; init; } = [];
 
     public static ObservedTurnEvidence Empty(string runtime) => new(runtime, [], []);
 }

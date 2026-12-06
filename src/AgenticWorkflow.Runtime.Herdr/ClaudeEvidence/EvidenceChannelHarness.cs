@@ -21,6 +21,9 @@ public sealed record ChannelOffers(
     /// <summary>Commands the session's guard refuses besides the product's own (<see cref="ProhibitedCommands"/>).</summary>
     public IReadOnlyList<string> AlsoProhibited { get; init; } = [];
 
+    /// <summary>The candidate a prover's session judges (<see cref="Application.Execution.AgentSessionRequest.EvidenceCandidate"/>); null for every other session.</summary>
+    public string? EvidenceCandidate { get; init; }
+
     /// <summary>True when the session has a tool to report to the workflow with.</summary>
     public bool AnySignal => Clarification || What || How || Reclassification || ReviewRequest || Review || ProveRequest || Prove || Delegation is not null || Handback || NoChange;
 

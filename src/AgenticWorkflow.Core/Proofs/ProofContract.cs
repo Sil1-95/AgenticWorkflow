@@ -15,8 +15,11 @@ public enum ProofEvidenceKind
     /// <summary>The current independent REVIEW, which must have passed. Requiring it never makes REVIEW required: without a current pass the claim cannot pass.</summary>
     Review,
 
-    /// <summary>A bounded description of a claim-specific observation the prover must establish itself, by inspecting the repository or running a command.</summary>
+    /// <summary>A bounded description of a claim-specific observation the prover must establish itself, by running a command or observing a file.</summary>
     Observation,
+
+    /// <summary>One named file of the workspace, which the prover must observe itself.</summary>
+    File,
 }
 
 /// <summary>
@@ -34,7 +37,7 @@ public sealed record ProofEvidenceRequirement
 
     public ProofEvidenceKind Kind { get; }
 
-    /// <summary>The check name for <see cref="ProofEvidenceKind.Verification"/>, the observation for <see cref="ProofEvidenceKind.Observation"/>, null for the review.</summary>
+    /// <summary>The check name for <see cref="ProofEvidenceKind.Verification"/>, the observation for <see cref="ProofEvidenceKind.Observation"/>, the path for <see cref="ProofEvidenceKind.File"/>, null for the review.</summary>
     public string? Subject { get; }
 
     public static ProofEvidenceRequirement Verification(string checkName)
@@ -45,27 +48,33 @@ public sealed record ProofEvidenceRequirement
     public static ProofEvidenceRequirement Observation(string description)
         => new(ProofEvidenceKind.Observation, ProofText.Bounded(description, MaxObservationLength, nameof(description)));
 
-    /// <summary>The persisted/displayed form: <c>verification:tests</c>, <c>review:current-pass</c>, <c>observation:...</c>.</summary>
+    public static ProofEvidenceRequirement File(string path)
+        => new(ProofEvidenceKind.File, ProofFilePath.Normalize(path));
+
+    /// <summary>The persisted/displayed form: <c>verification:tests</c>, <c>review:current-pass</c>, <c>observation:...</c>, <c>file:src/app.cfg</c>.</summary>
     public override string ToString() => Kind switch
     {
         ProofEvidenceKind.Verification => $"verification:{Subject}",
         ProofEvidenceKind.Review => "review:current-pass",
+        ProofEvidenceKind.File => $"file:{Subject}",
         _ => $"observation:{Subject}",
     };
 
-    /// <summary>The requirement from its persisted/typed pieces: kind name (<c>verification</c>, <c>review</c>, <c>observation</c>) and subject.</summary>
+    /// <summary>The requirement from its persisted/typed pieces: kind name (<c>verification</c>, <c>review</c>, <c>observation</c>, <c>file</c>) and subject.</summary>
     public static ProofEvidenceRequirement Parse(string kind, string? subject) => kind switch
     {
         "verification" => Verification(subject ?? string.Empty),
         "review" when string.IsNullOrWhiteSpace(subject) || subject == "current-pass" => CurrentReviewPass(),
         "observation" => Observation(subject ?? string.Empty),
-        _ => throw new ArgumentException($"Unknown evidence requirement '{kind}'; use 'verification', 'review' or 'observation'.", nameof(kind)),
+        "file" => File(subject ?? string.Empty),
+        _ => throw new ArgumentException($"Unknown evidence requirement '{kind}'; use 'verification', 'review', 'observation' or 'file'.", nameof(kind)),
     };
 
     public static string KindName(ProofEvidenceKind kind) => kind switch
     {
         ProofEvidenceKind.Verification => "verification",
         ProofEvidenceKind.Review => "review",
+        ProofEvidenceKind.File => "file",
         _ => "observation",
     };
 }

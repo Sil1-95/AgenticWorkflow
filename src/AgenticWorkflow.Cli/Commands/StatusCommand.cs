@@ -175,7 +175,7 @@ internal sealed class StatusCommand(CliServices services)
         var recoverable = RecoverableContinuation.Find(task);
 
         if (recoverable is not null)
-            AppendRecoverableContinuation(text, store, runId, task, recoverable, recorded, refused);
+            await AppendRecoverableContinuationAsync(text, store, runId, task, recoverable, recorded, refused, cancellationToken).ConfigureAwait(false);
         else
             AppendExecutionState(text, store, runId, task, recovery);
 
@@ -548,10 +548,10 @@ internal sealed class StatusCommand(CliServices services)
     }
 
     /// <summary>
-    /// A run BLOCKED because the continuation of a human's requested changes failed (<see cref="RecoverableContinuation"/>): what work is pending (from the
+    /// A BLOCKED run whose pending work can be continued (<see cref="RecoverableContinuation"/>): what work is pending (from the
     /// replayed stream), what is known about how it can be continued (the run's own files; the conversation id is never printed) and the two actions.
     /// </summary>
-    private void AppendRecoverableContinuation(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, RunOutcomeRecord? recorded, bool refused)
+    private async Task AppendRecoverableContinuationAsync(StringBuilder text, RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, RunOutcomeRecord? recorded, bool refused, CancellationToken cancellationToken)
     {
         text.AppendLine();
         text.AppendLine("Pending work:");
@@ -616,9 +616,16 @@ internal sealed class StatusCommand(CliServices services)
         }
         text.AppendLine();
         text.AppendLine("Continuation:");
-        text.AppendLine("  blocked by a runtime failure; nothing is working on it. The agent may already have changed the workspace.");
+        var awaitsEvidence = ProofInconclusiveBlock.AwaitsEvidence(task);
+        text.AppendLine(awaitsEvidence
+            ? "  the proof is blocked awaiting evidence or an external condition; nothing is working on it."
+            : ProofInconclusiveBlock.IsBlockedBy(task)
+                ? "  the proof was inconclusive and the working agent's one opportunity to make the claim establishable is still pending; nothing is working on it."
+                : "  blocked by a runtime failure; nothing is working on it. The agent may already have changed the workspace.");
         text.AppendLine($"  {DescribeConversation(store, runId, task)}");
-        text.AppendLine($"  {DescribeBaseline(store, runId, pending)}");
+
+        var scope = await DescribeScopeAsync(store, runId, task, pending, cancellationToken).ConfigureAwait(false);
+        text.AppendLine($"  {scope.Line}");
 
         if (recorded?.Continuation is { } last)
             text.AppendLine($"  last continuation: {last}");
@@ -638,7 +645,9 @@ internal sealed class StatusCommand(CliServices services)
         if (JudgeOf(pending.Kind) is { } judge && task.RoleBindings.TryGetValue(judge, out var selected) && !task.HasMaterialized(judge))
             text.AppendLine($"  aw bind {runId} --role {judge} --profile <profile>   (optional: the {judge} never started, so profile '{selected.Profile.Id}' can still be replaced)");
 
-        text.AppendLine($"  aw continue {runId}");
+        if (scope.Continuable)
+            text.AppendLine(awaitsEvidence ? $"  aw continue {runId}   (once the needed evidence is available: a fresh prover proves the same candidate)" : $"  aw continue {runId}");
+
         text.AppendLine($"  aw abort {runId}");
     }
 
@@ -667,13 +676,39 @@ internal sealed class StatusCommand(CliServices services)
         }
     }
 
-    private string DescribeBaseline(RunStore store, TaskId runId, PendingContinuation pending)
+    /// <summary>
+    /// Whether <c>aw continue</c> would accept the pending work as things are now, by the very rule it applies (<see cref="ContinuationPreflight.ScopeBaseline"/>), and what
+    /// it would be judged against. The workspace is looked at only where that rule depends on it.
+    /// </summary>
+    private async Task<(string Line, bool Continuable)> DescribeScopeAsync(RunStore store, TaskId runId, WorkflowTask task, PendingContinuation pending, CancellationToken cancellationToken)
     {
-        var (baseline, problem) = new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey);
+        const string Kept = "scope baseline recorded (the retry is judged against the workspace as it was before this work began)";
 
-        return baseline is not null
-            ? "scope baseline recorded (the retry is judged against the workspace as it was before this work began)"
-            : $"scope baseline unavailable ({problem}); 'aw continue' would be refused";
+        var recorded = new ContinuationBaselineStore(store, services.Clock).Find(runId, pending.BaselineKey);
+
+        try
+        {
+            var settings = ContinuationPreflight.LoadTrustedSettings(services, store, runId);
+            var layout = settings.Specification?.InForceFor(task);
+            var usable = ContinuationPreflight.UsableBaseline(layout, recorded);
+
+            if (usable.Baseline is not null)
+                return (Kept, true);
+
+            var current = await ContinuationPreflight.CaptureWorkspaceAsync(services, settings.Workspace, layout, cancellationToken).ConfigureAwait(false);
+            var (baseline, refusal) = ContinuationPreflight.ScopeBaseline(pending, task, usable, current);
+
+            if (baseline is not null)
+                return ("no scope baseline is needed: the workspace is still the candidate to be judged, and the retry is judged from it", true);
+
+            return refusal!.Reason == ContinuationRefusal.CandidateChanged
+                ? ("the workspace is no longer the verified candidate; 'aw continue' would be refused until the verified files are restored", false)
+                : ($"scope baseline unavailable ({usable.Problem}); 'aw continue' would be refused", false);
+        }
+        catch (Exception e) when (GateCommandErrors.Handles(e))
+        {
+            return ($"'aw continue' would be refused: {Format.Bounded(e.Message, 400)}", false);
+        }
     }
 
     /// <summary>

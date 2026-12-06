@@ -53,6 +53,9 @@ internal static class EventCodec
     /// <summary><c>verification_recorded</c> is written at version 3: each check carries its provenance and the reason it was reused or executed.</summary>
     public const int VerificationPayloadVersion = 3;
 
+    /// <summary><c>proof_recorded</c> is written at version 2: it holds the observations its claims cite, each under a stable evidence id. Version 1 cited commands by number and is not read.</summary>
+    public const int ProofPayloadVersion = 2;
+
     private static readonly JsonSerializerOptions Json = new()
     {
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
@@ -177,7 +180,7 @@ internal static class EventCodec
         {
             Handback = PayloadMapper.ToDto(e.Handback),
         }),
-        ProofRecorded e => Write(EventKinds.ProofRecorded, new ProofRecordedV1
+        ProofRecorded e => Write(EventKinds.ProofRecorded, new ProofRecordedV2
         {
             Proof = PayloadMapper.ToDto(e.Proof),
         }),
@@ -260,7 +263,7 @@ internal static class EventCodec
                     new ExecutionDelegated(PayloadMapper.ToDomain(dto.Delegation))),
                 EventKinds.ExecutionReturned => Read<ExecutionReturnedV1>(json, dto =>
                     new ExecutionReturned(PayloadMapper.ToDomain(dto.Handback))),
-                EventKinds.ProofRecorded => Read<ProofRecordedV1>(json, dto =>
+                EventKinds.ProofRecorded => Read<ProofRecordedV2>(json, dto =>
                     new ProofRecorded(PayloadMapper.ToDomain(dto.Proof))),
                 EventKinds.ReviewRecorded => Read<ReviewRecordedV1>(json, dto =>
                     new ReviewRecorded(PayloadMapper.ToDomain(dto.Review))),
@@ -324,6 +327,7 @@ internal static class EventCodec
             EventKinds.VerificationRecorded => VerificationPayloadVersion,
             EventKinds.ImplementationRevisionRecorded or EventKinds.NoChangeReported => ImplementationPayloadVersion,
             EventKinds.ReclassificationRecorded => ReclassificationPayloadVersion,
+            EventKinds.ProofRecorded => ProofPayloadVersion,
             _ => CurrentPayloadVersion,
         };
 

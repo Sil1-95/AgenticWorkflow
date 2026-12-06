@@ -133,6 +133,14 @@ public static class RecoverableContinuation
         return task.WorkflowState == WorkflowState.Running && PendingHumanInput.Find(task) is not null;
     }
 
+    /// <summary>True when the task is BLOCKED with nothing that can be continued: aborting is the only thing its run can still be told to do.</summary>
+    public static bool IsAbortOnly(WorkflowTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return task.WorkflowState == WorkflowState.Blocked && task.AcceptedPendingCompletion is null && Find(task) is null;
+    }
+
     /// <summary>Why <paramref name="task"/> cannot be recovered, in words for a person, or null when it can.</summary>
     public static ContinuationRefusedException? Refusal(WorkflowTask task)
     {

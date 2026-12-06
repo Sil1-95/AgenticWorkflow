@@ -1,4 +1,5 @@
 using System.Text;
+using AgenticWorkflow.Application.Direct;
 using AgenticWorkflow.Core.Gates;
 using AgenticWorkflow.Core.Lifecycle;
 using AgenticWorkflow.Core.Reviews;
@@ -21,13 +22,23 @@ internal static class ReviewText
     public static bool Applies(WorkflowTask task) => task.IsReviewRequired || !task.Reviews.IsEmpty;
 
     /// <summary>The one-line state: <c>PASS (current)</c>, <c>PASS (STALE)</c>, <c>CHANGES REQUIRED</c>, <c>none yet</c>.</summary>
-    public static string State(WorkflowTask task) => task.ReviewStatus switch
+    public static string State(WorkflowTask task) => RecoverableContinuation.IsAbortOnly(task) ? FinalState(task) : task.ReviewStatus switch
     {
         ReviewStatus.PassedCurrent => "PASS (current)",
         ReviewStatus.PassedStale => "PASS (STALE: the task changed since; historical, it cannot complete the run)",
         ReviewStatus.ChangesRequired => "CHANGES REQUIRED (the working agent has not answered the findings yet)",
         ReviewStatus.ChangesRequiredStale => "CHANGES REQUIRED (STALE: the task changed since; a fresh review is due after verification)",
         _ => task.IsReviewDue ? "none yet (due now)" : "none yet (due after verification)",
+    };
+
+    /// <summary>The state of a run that can only be aborted: what is on record, with nothing said to be still to come.</summary>
+    private static string FinalState(WorkflowTask task) => task.ReviewStatus switch
+    {
+        ReviewStatus.PassedCurrent => "PASS (current)",
+        ReviewStatus.PassedStale => "PASS (STALE: the task changed since; historical)",
+        ReviewStatus.ChangesRequired => "CHANGES REQUIRED (the findings stand)",
+        ReviewStatus.ChangesRequiredStale => "CHANGES REQUIRED (STALE: the task changed since; historical)",
+        _ => "none recorded",
     };
 
     /// <summary>The header lines of <c>aw status</c> that describe the requirement and the reviewer.</summary>
@@ -89,6 +100,9 @@ internal static class ReviewText
     {
         if (!task.IsReviewRequired || task.WorkflowState is WorkflowState.Completed or WorkflowState.Cancelled)
             return null;
+
+        if (RecoverableContinuation.IsAbortOnly(task))
+            return $"none: the run is BLOCKED and cannot be continued, so no repair or further review happens in it; 'aw abort {task.Id}' is what it can still be told";
 
         return task.ReviewStatus switch
         {

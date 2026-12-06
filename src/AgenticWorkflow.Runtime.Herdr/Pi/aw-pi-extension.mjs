@@ -9,7 +9,8 @@
 //      What is refused is decided by the hook alone, the same for every harness. The extension never allows anything Pi would not, and it never answers a Pi prompt
 //      or approves a permission;
 //   5. when the controller asks for it (an independent reviewer or prover), hand the hook every shell command that ran: each as it ends, and all of a turn's again as
-//      one batch when the turn ends, as Claude Code's hooks do. A command that was blocked or never started is not one.
+//      one batch when the turn ends, as Claude Code's hooks do. A command that was blocked or never started is not one. When the hook answers a command with context for
+//      the model (an independent prover's evidence reference), exactly that text is appended to the command's own result.
 // It has no network access of its own, writes only the one launch report beside it (outside the workspace) and runs only the hook executable named in pi-bridge.json.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -78,16 +79,32 @@ async function askGuard(event, ctx) {
   }
 }
 
-// One shell command that ran, as the hook records it: its outcome now, and its place in the turn's batch later.
-function observeCommand(event, ctx) {
+const textOf = (content) => (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
+
+// What the hook asks to be told to the model about a call it recorded, or null.
+function contextOf(output) {
+  try {
+    const context = JSON.parse(output).hookSpecificOutput.additionalContext;
+    return typeof context === "string" && context !== "" ? context : null;
+  } catch {
+    return null;
+  }
+}
+
+// One shell command that ran, as the hook records it: its outcome and output now, and its place in the turn's batch later. The result the model sees is the command's
+// own, followed by whatever the hook said about the record.
+async function observeCommand(event, ctx) {
   const call = { tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId };
   ran.push(call);
-  return runHook({
+  const { output } = await runHook({
     session_id: ctx.sessionManager.getSessionId(),
     hook_event_name: event.isError ? "PostToolUseFailure" : "PostToolUse",
     ...call,
+    tool_response: { content: textOf(event.content) },
     cwd: ctx.cwd,
   });
+  const context = contextOf(output);
+  return context ? { content: [...(event.content ?? []), { type: "text", text: context }] } : undefined;
 }
 
 // The guard is asked, as for a real call, about a command it always refuses: nothing is run.
@@ -135,10 +152,7 @@ export default function (pi) {
     if (recorded.has(event.toolCallId)) return;
     recorded.add(event.toolCallId);
 
-    if (command) {
-      await observeCommand(event, ctx);
-      return;
-    }
+    if (command) return observeCommand(event, ctx);
 
     const { output } = await runHook({
       session_id: ctx.sessionManager.getSessionId(),

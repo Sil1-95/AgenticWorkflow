@@ -80,6 +80,8 @@ the commands you trusted is a local file like the rest of the state: a program r
 * Native conversation and session identifiers are stored in a task's events and operational files. Those of the sessions that took part appear in the local read model, so in
   `aw status --json` and the controller's replies, and the cockpit may use them to attribute work to a session and to find it. They are opaque local identifiers, not provider credentials
   or authorization secrets. Model transcripts are not copied into the read model.
+* A formal proof keeps what it cites: the commands the prover cited with their output (an excerpt when long), and the exact content of the files it cited with `observe_file`. They are in the
+  task's events and read model. A prover that cites a file or a command that prints a secret stores that secret.
 * The controller's log contains operation names, ids, exit codes, protocol versions and error type names, never an objective, answer, feedback, agent output, conversation reference or path
   content.
 * Task text, answers, feedback, project configuration recorded with a task, copies of proposed specification files and workflow results are stored locally and unencrypted

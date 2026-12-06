@@ -552,13 +552,15 @@ public sealed record WorkflowTask
 
     /// <summary>
     /// The reason <paramref name="report"/> cannot be recorded as the proof of the task as it is now, or null when it can: it must cover exactly the claims of the current
-    /// Proof Contract, every evidence reference must resolve against the current verification, the current passing review or the prover's own observed commands
-    /// (<paramref name="observedCommands"/> of them, numbered from 1), and every PASS claim must cite the evidence its contract requires. A runtime calls this to refuse a report at
-    /// its own boundary; Core applies it again on replay.
+    /// Proof Contract, every evidence reference must resolve against the current verification, the current passing review or one of <paramref name="observations"/> (what the
+    /// prover observed, each bound to the implementation revision it was observed against), and every PASS claim must cite the evidence its contract requires. A runtime calls
+    /// this to refuse a report at its own boundary; Core applies it again on replay. It says that a citation is exactly the observation named, never that the observation
+    /// proves the claim.
     /// </summary>
-    public string? ProofReportProblem(ProofReport report, int observedCommands)
+    public string? ProofReportProblem(ProofReport report, IReadOnlyCollection<ProofObservation> observations)
     {
         ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(observations);
 
         if (CurrentProofContract is not { } contract)
             return "there is no Proof Contract for the current semantic revision";
@@ -571,43 +573,56 @@ public sealed record WorkflowTask
         if (unknown.Count > 0)
             return $"the report states result(s) for claim(s) {string.Join(", ", unknown)}, which the Proof Contract does not contain";
 
+        var cited = new Dictionary<string, ProofObservation>(StringComparer.Ordinal);
+
         foreach (var result in report.Claims)
         {
             var claim = contract.Find(result.ClaimId)!;
 
             foreach (var reference in result.Evidence)
             {
-                if (EvidenceRefProblem(reference, observedCommands) is { } problem)
+                if (EvidenceRefProblem(reference, observations) is { } problem)
                     return $"claim {claim.Id}: {problem}";
+
+                if (reference.IsObservation)
+                    cited[reference.Value] = observations.First(o => o.Id == reference.Value);
             }
 
             if (result.Verdict != ProofVerdict.Pass)
                 continue;
 
-            var observations = claim.Evidence.Count(e => e.Kind == ProofEvidenceKind.Observation);
-            var commandRefs = result.Evidence.Count(e => e.Kind == ProofEvidenceRefKind.Command);
-
             foreach (var requirement in claim.Evidence)
             {
-                var cited = requirement.Kind switch
+                var satisfied = requirement.Kind switch
                 {
                     ProofEvidenceKind.Verification => result.Evidence.Any(e => e.Kind == ProofEvidenceRefKind.Verification && e.Value == requirement.Subject),
                     ProofEvidenceKind.Review => result.Evidence.Any(e => e.Kind == ProofEvidenceRefKind.Review),
+                    ProofEvidenceKind.File => result.Evidence.Any(e => e.Kind == ProofEvidenceRefKind.File
+                                                                       && string.Equals(cited[e.Value].Subject, requirement.Subject, StringComparison.OrdinalIgnoreCase)),
                     _ => true,
                 };
 
-                if (!cited)
+                if (!satisfied)
                     return $"claim {claim.Id} passes without citing the required evidence '{requirement}'";
             }
 
-            if (commandRefs < observations)
-                return $"claim {claim.Id} passes with {commandRefs} observed command reference(s) for {observations} required targeted observation(s)";
+            // A named file that satisfies a file requirement is not also one of the targeted observations.
+            var targeted = claim.Evidence.Count(e => e.Kind == ProofEvidenceKind.Observation);
+            var named = claim.Evidence.Count(e => e.Kind == ProofEvidenceKind.File);
+            var observed = result.Evidence.Count(e => e.IsObservation);
+
+            if (targeted > 0 && observed < targeted + named)
+                return $"claim {claim.Id} passes with {observed} observation reference(s) for {targeted} required targeted observation(s){(named > 0 ? $" and {named} named file(s)" : string.Empty)}";
         }
 
-        return null;
+        var fileBytes = cited.Values.Where(o => o.Kind == ProofEvidenceRefKind.File).Sum(o => o.Length);
+
+        return fileBytes > Proof.MaxObservedFileBytes
+            ? $"the cited file observations hold {fileBytes} bytes; one proof keeps at most {Proof.MaxObservedFileBytes}: cite fewer or smaller files"
+            : null;
     }
 
-    private string? EvidenceRefProblem(ProofEvidenceRef reference, int observedCommands)
+    private string? EvidenceRefProblem(ProofEvidenceRef reference, IReadOnlyCollection<ProofObservation> observations)
     {
         switch (reference.Kind)
         {
@@ -625,9 +640,19 @@ public sealed record WorkflowTask
                     : $"'{reference}' does not resolve to the current passing review";
 
             default:
-                return reference.Ordinal <= observedCommands
+                // An id an earlier proof recorded is history, whatever now claims to have observed it.
+                if (Proofs.FirstOrDefault(p => p.Observations.Any(o => o.Id == reference.Value)) is { } earlier)
+                    return $"'{reference}' is evidence of proof round {earlier.Round} (implementation revision {earlier.ImplementationRevisionId}); it cannot be cited again: observe the current candidate";
+
+                if (observations.FirstOrDefault(o => o.Id == reference.Value) is not { } observation)
+                    return $"'{reference}' does not resolve: no such observation was recorded in this prover's session";
+
+                if (observation.Kind != reference.Kind)
+                    return $"'{reference}' does not resolve: that evidence is '{observation.Reference}'";
+
+                return observation.ImplementationRevisionId == CurrentImplementationRevisionId
                     ? null
-                    : $"'{reference}' does not resolve: the prover's session observed {observedCommands} command(s)";
+                    : $"'{reference}' was observed against implementation revision {observation.ImplementationRevisionId}, not the current one ({CurrentImplementationRevisionId?.ToString() ?? "none"}); it is stale";
         }
     }
 

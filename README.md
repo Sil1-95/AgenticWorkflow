@@ -38,7 +38,7 @@ task has a job for them. Each role runs under a profile you chose (harness, mode
 
 | | |
 |---|---|
-| Harnesses | **Claude Code** and **Pi** (tested against Pi 1.6.0), mixed freely across roles |
+| Harnesses | **Claude Code** and **Pi** (tested against Pi 1.8.0), mixed freely across roles |
 | Platform | **Windows x64** (tested on Windows 11) |
 | Toolchains | `dotnet`, `flutter`, and `custom` for any other environment (for example Unity); verification checks are always your own commands, and a `custom` project may start with none (then only your ACCEPT completes a task) |
 | Requires | Windows x64, Git, Herdr with `hc` on `PATH`, Claude Code and/or Pi. The release includes everything else: no .NET SDK, no Node.js, no repository clone. |

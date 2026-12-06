@@ -140,6 +140,12 @@ public sealed record AgentSessionRequest(ProfileId Profile, string WorkspacePath
     public IReadOnlyList<VerificationCheckSpec> ObservableChecks { get; init; } = [];
 
     /// <summary>
+    /// Set for a session whose observations can be cited as evidence (a prover): the identity of the candidate it judges. A runtime stamps it on every observation it records
+    /// for the session (see <c>CitableObservation</c>), so each stays bound to what it was made against. A runtime without that capability ignores it.
+    /// </summary>
+    public string? EvidenceCandidate { get; init; }
+
+    /// <summary>
     /// Set only when a person is attending. A runtime whose agent needs a person while it is still starting (its first-run questions: trust this folder, log in) then keeps
     /// the session alive and reports the wait here instead of failing the start; the person answers it in the agent's own session. Absent, such a startup fails as it always did.
     /// </summary>

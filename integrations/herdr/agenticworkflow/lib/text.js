@@ -167,3 +167,64 @@ export function oneLine(text, max = 90) {
   const flat = String(text ?? "").replace(/\s+/g, " ").trim();
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
+
+/** A backslash before each `&` of one line outside its code spans, so `&lt;` is shown as written and not as `<`. Backslashes already in front are counted, so `\&` stays one escaped `&`. */
+function escapeLine(line) {
+  const escape = (text) => text.replace(/(\\*)&/g, (all, slashes) => (slashes.length % 2 === 0 ? `${slashes}\\&` : all));
+  let out = "";
+  let plain = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      plain += line[i++];
+      continue;
+    }
+    let end = i;
+    while (line[end] === "`") end += 1;
+    const ticks = line.slice(i, end);
+    let close = end;
+    let found = -1;
+    while ((close = line.indexOf(ticks, close)) >= 0) {
+      let after = close + ticks.length;
+      if (line[close - 1] !== "`" && line[after] !== "`") {
+        found = after;
+        break;
+      }
+      close = after;
+    }
+    if (found < 0) {
+      plain += ticks;
+      i = end;
+      continue;
+    }
+    out += escape(plain) + line.slice(i, found);
+    plain = "";
+    i = found;
+  }
+  return out + escape(plain);
+}
+
+/**
+ * Markdown text with no entity read in it (`&lt;` stays `&lt;`). Together with the text view's `raw_html(false)`, which shows `<name>`, `List<string>` or `<script>` as text, what an
+ * agent or a person wrote about a change is shown as it was written, so a decision is never taken over text the cockpit hid. Code spans and fenced blocks are left as they are,
+ * since markdown already shows those literally; the cockpit's own markup is plain markdown. A pure function of the text: the stored artifact is never changed.
+ */
+export function literalMarkdown(text) {
+  let fence = null;
+  return String(text ?? "")
+    .split("\n")
+    .map((line) => {
+      if (fence) {
+        const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+        if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+        return line;
+      }
+      const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (open) {
+        fence = open[1];
+        return line;
+      }
+      return escapeLine(line);
+    })
+    .join("\n");
+}

@@ -135,7 +135,8 @@ The **task context** is a read model projected from the task's history and, for 
 
 It is no second record: nothing in it is summarized, shortened or written by a model, and no event is rewritten for it. An approval that no longer holds stays in the history and is not
 presented as authority, and evidence about an earlier state is never called current. Nothing records whether later work took an earlier change up, so none is dropped; where approved files in
-force settle a point raised before their approval, the files govern. Specification files, project files and command output are not copied into it.
+force settle a point raised before their approval, the files govern. Specification files, project files and command output are not copied into it, and neither are the
+[observations a proof cites](concepts.md#what-a-proof-cites) or their references: those stay with the proof in the history and in the task's read model.
 
 * **A person** reads it with [`aw context`](cli.md#reading-a-tasks-context) or in the cockpit's [Agent context](herdr.md#the-agent-context) card, in any state of the task.
 * **An agent** reads it with `read_task_context`, a read-only tool of the same MCP server that carries the [signals](#common-signal-semantics-harness-specific-attribution). It takes a view
